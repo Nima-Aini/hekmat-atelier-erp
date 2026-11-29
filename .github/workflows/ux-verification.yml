@@ -39,7 +39,8 @@ jobs:
         run: |
           node --import tsx --input-type=module <<'JS'
           import { GoogleGenAI } from "@google/genai";
-          import { geminiModels } from "./src/lib/geminiModel.ts";
+          import { createRequire } from "node:module";
+          const { geminiModels } = createRequire(import.meta.url)("./src/lib/geminiModel.ts");
           const key = process.env.GEMINI_API_KEY;
           if (!key) {
             console.log("Gemini access probe skipped: test secret unavailable.");
