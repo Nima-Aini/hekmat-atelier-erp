@@ -34,6 +34,8 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci --no-audit --no-fund
       - name: Probe live Gemini access with synthetic data
+        id: gemini_probe
+        continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
@@ -83,7 +85,7 @@ jobs:
       - name: Verify desktop and mobile workflows on disposable data
         shell: bash
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ steps.gemini_probe.outcome == 'success' && secrets.GEMINI_API_KEY || '' }}
         run: |
           if [ -z "$GEMINI_API_KEY" ]; then export AI_TEST_GEMINI_URL=http://127.0.0.1:3311; fi
           node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3310 > /tmp/atelier-ui.log 2>&1 &
@@ -94,6 +96,11 @@ jobs:
             sleep 1
           done
           PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/atelier-browser/node_modules/playwright" node scripts/ux-browser-smoke.mjs || { tail -100 /tmp/atelier-ui.log; exit 1; }
+      - name: Require live verification when Gemini is configured
+        if: ${{ !cancelled() && steps.gemini_probe.outcome == 'failure' }}
+        run: |
+          echo 'Live Gemini unavailable. A fixture run cannot satisfy the live release gate.'
+          exit 1
       - name: Upload synthetic browser screenshots
         if: always()
         uses: actions/upload-artifact@v4
