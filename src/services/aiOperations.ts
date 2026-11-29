@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { ApiError, assertUuid } from "@/lib/apiError";
 import { assertAIAdministrator, canAccessPermission, type EmployeeContext } from "@/services/access";
 import type { CustomerProfileData } from "@/lib/customerProfile";
+import { resolveAIReference } from "./aiReferences";
 import { logAuditEvent } from "@/services/audit";
 
 type Module = Record<string, unknown>;
@@ -62,7 +63,7 @@ const highRiskConsequences: Record<string, string> = {
   expense_create: "هزینه ثبت می‌شود و در صورت انتخاب پرداخت، از مانده حساب مالی کسر خواهد شد.",
 };
 
-type Parameters = { targetId?: string; params?: Record<string, string>; input?: Record<string, unknown>; query?: Record<string, string> };
+type Parameters = { targetId?: string; targetRef?: string; params?: Record<string, string>; input?: Record<string, unknown>; query?: Record<string, string> };
 export function isAIReadOperation(operation: string) {
   return Object.hasOwn(AI_OPERATIONS, operation) && AI_OPERATIONS[operation].method === "GET";
 }
@@ -87,7 +88,12 @@ async function dispatch(tool: Operation, parameters: Parameters) {
   const request = new NextRequest(url, { method: tool.method, headers: { "Content-Type": "application/json" }, ...(tool.method !== "GET" ? { body: JSON.stringify(parameters.input || {}) } : {}) });
   const response = await handler(request, { params: Promise.resolve({ ...parameters.params, ...(parameters.targetId ? { id: parameters.targetId } : {}) }) });
   const result = await response.json();
-  if (!response.ok || result.success === false) throw new ApiError(response.status >= 400 ? response.status : 400, result.error || "عملیات انجام نشد.");
+  if (!response.ok || result.success === false) {
+    const message = result.error === "شناسه ارسالی معتبر نیست."
+      ? `یکی از شناسه‌های لازم برای «${tool.label}» نامعتبر است. پیشنهاد را با مشخصات دقیق رکورد دوباره بسازید.`
+      : result.error || "عملیات انجام نشد.";
+    throw new ApiError(response.status >= 400 ? response.status : 400, message, result.code || "AI_OPERATION_HANDLER_REJECTED");
+  }
   return result;
 }
 const customerPreviewLabels = {
@@ -174,9 +180,73 @@ async function prepareRecordUpdate(tool: Operation, parameters: Parameters, conf
   return { comparison, input: { ...reservationDefaults, ...input, expectedRevision: record.updatedAt } };
 }
 
+const targetKinds = {
+  customer_read: "customer", customer_update: "customer", customer_task_create: "customer",
+  contract_read: "contract", contract_update: "contract", contract_approve: "contract",
+  contract_delete_draft: "contract", contract_cancel: "contract",
+  reservation_read: "reservation", reservation_update: "reservation",
+  personnel_read: "personnel", personnel_update: "personnel", wage_pay: "personnel",
+  equipment_read: "equipment", equipment_update: "equipment",
+} as const;
+
+async function resolveOperationParameters(operation: string, parameters: Parameters) {
+  const { targetRef, ...resolved } = parameters;
+  let targetLabel: string | null = null;
+  if (Object.hasOwn(targetKinds, operation)) {
+    const target = await resolveAIReference(targetKinds[operation as keyof typeof targetKinds], "رکورد هدف", parameters.targetId, targetRef);
+    resolved.targetId = target.id;
+    targetLabel = target.label;
+  } else if (resolved.targetId) {
+    throw new ApiError(400, "این عملیات به شناسه رکورد هدف نیاز ندارد.", "AI_UNEXPECTED_TARGET");
+  }
+  const params = { ...resolved.params };
+  if (Object.hasOwn(params, "id")) {
+    throw new ApiError(400, "شناسه رکورد هدف را در targetId بفرستید.", "AI_DUPLICATE_TARGET");
+  }
+  if (operation === "wage_pay") {
+    assertUuid(params.salaryId, "شناسه دستمزد باید از پرونده پرسنل انتخاب شود.", "AI_SALARY_ID_INVALID");
+    const { rows } = await db.execute(sql`SELECT id FROM personnel_salary_records WHERE id=${params.salaryId}::uuid AND personnel_id=${resolved.targetId}::uuid AND voided_at IS NULL`);
+    if (!rows.length) throw new ApiError(404, "دستمزد انتخاب‌شده برای این پرسنل پیدا نشد.", "AI_SALARY_NOT_FOUND");
+  }
+  if (["planning_personnel_assign", "planning_equipment_assign", "planning_rental_create"].includes(operation)) {
+    params.itemId = (await resolveAIReference("item", "آیتم قرارداد", params.itemId)).id;
+  }
+  const input = { ...resolved.input };
+  if (operation === "receipt_create" || operation === "wage_pay" || (operation === "expense_create" && input.paid) || input.accountId || input.accountRef) {
+    const account = await resolveAIReference("account", "حساب مالی", input.accountId, input.accountRef);
+    input.accountId = account.id;
+    targetLabel ??= account.label;
+  }
+  delete input.accountRef;
+  if (operation === "receipt_create" && input.sourceType !== "manual") {
+    const kind = input.sourceType === "contract" ? "contract" : input.sourceType === "daily_visit" ? "visit" : input.sourceType === "reservation" ? "reservation" : null;
+    if (!kind) throw new ApiError(400, "نوع منبع دریافت را مشخص کنید.", "AI_RECEIPT_SOURCE_REQUIRED");
+    const source = await resolveAIReference(kind, "منبع دریافت", input.sourceId, input.sourceRef);
+    input.sourceId = source.id;
+    targetLabel = source.label;
+  }
+  delete input.sourceRef;
+  if (input.projectId) input.projectId = (await resolveAIReference("project", "پروژه مالی", input.projectId)).id;
+  if (input.studioProjectId) input.studioProjectId = (await resolveAIReference("studioProject", "پروژه آتلیه", input.studioProjectId)).id;
+  if (operation === "receipt_create" && input.sourceType === "manual" && input.customerId) {
+    input.customerId = (await resolveAIReference("coreCustomer", "پرونده مالی مشتری", input.customerId)).id;
+  }
+  if (operation === "planning_personnel_assign") input.personnelId = (await resolveAIReference("personnel", "پرسنل", input.personnelId, input.personnelRef)).id;
+  if (operation === "planning_equipment_assign") input.equipmentId = (await resolveAIReference("equipment", "تجهیز", input.equipmentId, input.equipmentRef)).id;
+  delete input.personnelRef;
+  delete input.equipmentRef;
+  return { resolved: { ...resolved, params, input }, targetLabel };
+}
+
 export async function prepareAIOperation(actor: EmployeeContext, operation: string, parameters: Parameters) {
   const tool = await authorize(actor, operation);
   if (JSON.stringify(parameters).length > 30000) throw new ApiError(400, "حجم درخواست بیش از حد مجاز است.");
+  if (!parameters || typeof parameters !== "object" || Array.isArray(parameters) ||
+    [parameters.input, parameters.params, parameters.query].some(value => value != null && (typeof value !== "object" || Array.isArray(value)))) {
+    throw new ApiError(400, "ساختار پیشنهاد دستیار معتبر نیست.", "AI_PROPOSAL_INVALID");
+  }
+  const { resolved, targetLabel } = await resolveOperationParameters(operation, parameters);
+  parameters = resolved;
   if (tool.method === "GET") {
     const query = { ...parameters.query };
     for (const field of ["limit", "pageSize"]) {
@@ -185,7 +255,7 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
     }
     return { result: await dispatch(tool, { ...parameters, query }) };
   }
-  const id = randomUUID();
+  const confirmationId = randomUUID();
   // Never persist credentials or accept arbitrary external destinations.
   if (/password|secret|token|api.?key/i.test(JSON.stringify(parameters))) throw new ApiError(400, "اطلاعات محرمانه را فقط در فرم امن تنظیمات وارد کنید.");
   const change = operation === "customer_update"
@@ -196,20 +266,24 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
     const data = await dispatch({ ...tool, method: "GET" }, parameters);
     preview = data.preview;
   }
-  const stored = { ...parameters, input: { ...(change?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${id}` } };
-  await db.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${id}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
-  return { confirmation: { id, label: tool.label, targetId: parameters.targetId || null, amount: preview?.received ?? parameters.input?.amount ?? null, parameters: { input: change ? undefined : parameters.input }, preview: preview ? Object.fromEntries(Object.entries(preview).filter(([key]) => key !== "token")) : null, comparison: change?.comparison ?? null, requiredPhrase: highRiskConsequences[operation] ? deliberateConfirmation : null, consequences: highRiskConsequences[operation] || "با تأیید، تغییر از مسیر ثبت و اعتبارسنجی برنامه اعمال می‌شود." } };
+  const stored = { ...parameters, input: { ...(change?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
+  await db.transaction(async tx => {
+    await tx.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${confirmationId}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
+  return { confirmation: { id: confirmationId, confirmationId, targetLabel, label: tool.label, targetId: parameters.targetId || null, amount: preview?.received ?? parameters.input?.amount ?? null, parameters: { input: change ? undefined : parameters.input }, preview: preview ? Object.fromEntries(Object.entries(preview).filter(([key]) => key !== "token")) : null, comparison: change?.comparison ?? null, requiredPhrase: highRiskConsequences[operation] ? deliberateConfirmation : null, consequences: highRiskConsequences[operation] || "با تأیید، تغییر از مسیر ثبت و اعتبارسنجی برنامه اعمال می‌شود." } };
 }
-export async function cancelAIOperation(actor: EmployeeContext, id: string) {
+export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
   assertAIAdministrator(actor);
-  assertUuid(id);
-  const cancelled = await db.execute(sql`UPDATE atelier_ai_actions SET status='cancelled', updated_at=now() WHERE id=${id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='pending' AND expires_at > now() RETURNING id`);
-  if (!cancelled.rows.length) throw new ApiError(409, "این پیشنهاد دیگر قابل لغو نیست.");
+  assertUuid(id, "شناسه تأیید معتبر نیست. پیشنهاد تازه‌ای تهیه کنید.", "AI_CONFIRMATION_ID_INVALID");
+  await db.transaction(async tx => {
+    const cancelled = await tx.execute(sql`UPDATE atelier_ai_actions SET status='cancelled', updated_at=now() WHERE id=${id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='pending' AND expires_at > now() RETURNING id, operation`);
+    if (!cancelled.rows.length) throw new ApiError(409, "این پیشنهاد دیگر قابل لغو نیست.", "AI_CONFIRMATION_UNAVAILABLE");
+    await logAuditEvent("AI_OPERATION_CANCELLED", "ai_operation", id, { operation: cancelled.rows[0].operation }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
+  });
 }
 
-export async function executeAIOperation(actor: EmployeeContext, id: string, confirmed: unknown, phrase?: unknown) {
+export async function executeAIOperation(actor: EmployeeContext, id: unknown, confirmed: unknown, phrase?: unknown) {
   assertAIAdministrator(actor);
-  assertUuid(id);
+  assertUuid(id, "شناسه تأیید معتبر نیست. پیشنهاد تازه‌ای تهیه کنید.", "AI_CONFIRMATION_ID_INVALID");
   if (confirmed !== true) throw new ApiError(400, "تأیید صریح عملیات الزامی است.");
   if (phrase !== deliberateConfirmation) {
     const pending = await db.execute(sql`SELECT operation FROM atelier_ai_actions WHERE id=${id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='pending' AND expires_at > now()`);
@@ -220,7 +294,7 @@ export async function executeAIOperation(actor: EmployeeContext, id: string, con
   }
   const claimed = await db.execute(sql`UPDATE atelier_ai_actions SET status='processing', updated_at=now() WHERE id=${id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='pending' AND expires_at > now() RETURNING operation, parameters, target_id`);
   const row = claimed.rows[0] as { operation: string; parameters: Parameters; target_id: string | null } | undefined;
-  if (!row) throw new ApiError(409, "این درخواست منقضی شده، قبلاً اجرا شده یا متعلق به شما نیست. وضعیت رکورد را بررسی کنید.");
+  if (!row) throw new ApiError(409, "این درخواست منقضی شده، قبلاً اجرا شده یا متعلق به شما نیست. وضعیت رکورد را بررسی کنید.", "AI_CONFIRMATION_UNAVAILABLE");
   const context = { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName };
   try {
     const tool = await authorize(actor, row.operation);
@@ -232,7 +306,7 @@ export async function executeAIOperation(actor: EmployeeContext, id: string, con
     return result;
   } catch (error) {
     await db.execute(sql`UPDATE atelier_ai_actions SET status='failed', updated_at=now() WHERE id=${id}::uuid`);
-    await logAuditEvent("AI_OPERATION_FAILED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id, error: error instanceof ApiError ? error.message : "operation_failed" }, context);
+    await logAuditEvent("AI_OPERATION_FAILED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "AI_OPERATION_FAILED" }, context);
     throw error;
   }
 }

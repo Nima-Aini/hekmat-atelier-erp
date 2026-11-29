@@ -137,6 +137,74 @@ try {
  const reservationRead = await (await page.request.get(`${base}/api/atelier/reservations/${reservationId}`)).json();
  assert.equal(reservationRead.reservation.title, "رزرو اصلاح‌شده");
 
+
+ // Reproduce the old downstream error independently of the confirmation UUID.
+ const paymentInput = { sourceType: "manual", title: "دریافت تست دستیار", amount: 1000 };
+ const oldHandler = await page.request.post(`${base}/api/atelier/finance/receipts`, { data: paymentInput });
+ assert.equal(oldHandler.status(), 400);
+ assert.equal((await oldHandler.json()).error, "شناسه ارسالی معتبر نیست.");
+ const missingAccount = await ai("prepare_operation", { operation: "receipt_create", parameters: { input: paymentInput } });
+ assert.equal(missingAccount.status(), 400);
+ assert.equal((await missingAccount.json()).code, "AI_RECORD_REFERENCE_REQUIRED");
+ assert.ok(missingAccount.headers()["x-ai-request-id"]);
+ const invalidConfirmation = await ai("execute_action", { confirmationId: "CTR-invalid", confirmed: true });
+ assert.equal((await invalidConfirmation.json()).code, "AI_CONFIRMATION_ID_INVALID");
+
+ const finance = (await (await page.request.get(`${base}/api/atelier/finance`)).json()).data;
+ const account = finance.accounts[0];
+ assert.ok(account, "Disposable finance account required");
+ const financeProposal = await ai("prepare_operation", { operation: "receipt_create", parameters: { input: { ...paymentInput, accountRef: account.code } } });
+ assert.equal(financeProposal.status(), 200, await financeProposal.text());
+ const receipt = (await financeProposal.json()).confirmation;
+ assert.equal(receipt.parameters.input.accountId, account.id);
+ assert.equal((await ai("execute_action", { confirmationId: receipt.confirmationId, confirmed: true })).status(), 400);
+ const postReceipt = () => ai("execute_action", { confirmationId: receipt.confirmationId, confirmed: true, phrase: receipt.requiredPhrase });
+ assert.equal((await postReceipt()).status(), 200);
+ assert.equal((await postReceipt()).status(), 409);
+
+ for (const resource of [
+  { operation: "personnel_update", path: "personnel", label: "پرسنل تست دستیار", input: { fullName: "پرسنل تست دستیار", mobile: "09120000668" }, field: "notes" },
+  { operation: "equipment_update", path: "equipment", label: "تجهیز تست دستیار", input: { title: "تجهیز تست دستیار", category: "camera" }, field: "notes" },
+ ]) {
+  const created = await page.request.post(`${base}/api/studio/${resource.path}`, { data: resource.input });
+  assert.ok(created.ok(), await created.text());
+  const record = (await created.json())[resource.path];
+  const prepared = await ai("prepare_operation", { operation: resource.operation, parameters: { targetRef: resource.label, input: { [resource.field]: "یادداشت ویرایش‌شده" } } });
+  assert.ok(prepared.ok(), await prepared.text());
+  const change = (await prepared.json()).confirmation;
+  assert.equal(change.targetId, record.id);
+  assert.equal(change.comparison[0].after, "یادداشت ویرایش‌شده");
+  const saved = await ai("execute_action", { confirmationId: change.confirmationId, confirmed: true });
+  assert.ok(saved.ok(), await saved.text());
+  const read = await (await page.request.get(`${base}/api/studio/${resource.path}/${record.id}`)).json();
+  assert.equal(read[resource.path][resource.field], "یادداشت ویرایش‌شده");
+ }
+
+ // Keep the browser's actual confirmation UI and server dispatch in the test.
+ // Supply a deterministic proposal instead of calling the external model.
+ let displayedConfirmation;
+ await page.route("**/api/ai", async route => {
+  if (route.request().postDataJSON().action !== "chat") return route.continue();
+  const prepared = await ai("prepare_operation", { operation: "customer_update", parameters: { targetRef: "09120000666", input: { city: "اصفهان" } } });
+  const body = await prepared.json();
+  displayedConfirmation = body.confirmation;
+  return route.fulfill({ status: prepared.status(), json: { ...body, reply: "پیشنهاد ویرایش شهر مشتری" } });
+ });
+ await page.goto(`${base}/ai`);
+ await page.getByLabel("پرسش از دستیار").fill("شهر مشتری را به اصفهان تغییر بده");
+ await page.getByRole("button", { name: "ارسال", exact: true }).click();
+ const confirm = page.getByRole("button", { name: "تأیید و اعمال تغییرات", exact: true });
+ await confirm.waitFor();
+ assert.equal(displayedConfirmation.targetId, customerId);
+ assert.notEqual(displayedConfirmation.confirmationId, customerId);
+ const sent = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "execute_action");
+ await confirm.click();
+ const executed = await sent;
+ assert.equal(executed.request().postDataJSON().confirmationId, displayedConfirmation.confirmationId);
+ assert.ok(executed.ok(), await executed.text());
+ assert.equal(await customerCity(), "اصفهان");
+ await page.unroute("**/api/ai");
+
  await page.goto(`${base}/contracts`);
  await page.getByRole("button", { name: "قرارداد جدید", exact: true }).click();
  const dialog = page.locator(".app-modal");
