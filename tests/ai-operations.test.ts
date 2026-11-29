@@ -7,6 +7,15 @@ import { employees, auditLogs } from "../src/db/schema";
 import { hasAtelierPermission } from "../src/lib/atelierPermissions";
 import type { EmployeeContext } from "../src/services/access";
 vi.mock("@/services/access", async importOriginal => ({ ...await importOriginal<typeof import("@/services/access")>(), requirePermission: async () => ({ ...actor, permissions: new Set([...actor.permissions, "studio.finance.create_receipt"]) }), canAccessPermission: async (actor: EmployeeContext, permission: string) => hasAtelierPermission(actor.permissions, permission) }));
+vi.mock("@/services/aiProposalSchema", async importOriginal => {
+  const actual = await importOriginal<typeof import("@/services/aiProposalSchema")>();
+  const isMock = (name: string) => name === "test_read" || name === "test_write";
+  return {
+    ...actual,
+    operationSchema: (name: string) => isMock(name) ? {} : actual.operationSchema(name),
+    parseAIParameters: (name: string, value: unknown) => isMock(name) ? value : actual.parseAIParameters(name, value),
+  };
+});
 import { AI_OPERATIONS, prepareAIOperation, executeAIOperation } from "../src/services/aiOperations";
 
 const actor: EmployeeContext = { employeeId: "00000000-0000-4000-8000-000000000071", employeeName: "AI test", roleCode: "admin", permissions: new Set(["ai.use", "studio.customers.edit", "studio.customers.view"]) };
@@ -40,7 +49,7 @@ describe("authenticated AI operations", () => {
   });
   it("requires a deliberate phrase for higher-risk proposals without consuming the pending confirmation", async () => {
     const financeActor = { ...actor, permissions: new Set([...actor.permissions, "studio.finance.create_expense"]) };
-    const prepared = await prepareAIOperation(financeActor, "expense_create", { input: { amount: 1000 } });
+    const prepared = await prepareAIOperation(financeActor, "expense_create", { input: { title: "Expense fixture", category: "general", paid: false, amount: 1000 } });
     const id = prepared.confirmation!.id;
     expect(prepared.confirmation!.requiredPhrase).toBe("تأیید عملیات");
     for (const phrase of [undefined, "بله"]) {
@@ -60,8 +69,8 @@ describe("authenticated AI operations", () => {
     });
     const audits = await db.select().from(auditLogs).where(eq(auditLogs.entityId, id));
     expect(audits.map(row => row.action)).toEqual(expect.arrayContaining(["AI_OPERATION_STARTED", "AI_OPERATION_FAILED"]));
-    await expect(executeAIOperation(financeActor, id, true, "تأیید عملیات")).rejects.toMatchObject({ code: "AI_CONFIRMATION_UNAVAILABLE" });
-    await expect(prepareAIOperation(financeActor, "receipt_create", { input })).rejects.toMatchObject({ code: "AI_RECORD_REFERENCE_REQUIRED" });
+    await expect(executeAIOperation(financeActor, id, true, "تأیید عملیات")).rejects.toMatchObject({ code: "AI_CONFIRMATION_FAILED" });
+    await expect(prepareAIOperation(financeActor, "receipt_create", { input })).rejects.toMatchObject({ code: "AI_INFORMATION_REQUIRED" });
   });
 
   it("rejects an expired confirmation and leaves the operation untouched", async () => {
@@ -69,7 +78,7 @@ describe("authenticated AI operations", () => {
     const id = confirmation!.confirmationId;
     await db.execute(sql`UPDATE atelier_ai_actions SET expires_at=now() - interval '1 second' WHERE id=${id}::uuid`);
     const before = calls;
-    await expect(executeAIOperation(actor, id, true)).rejects.toMatchObject({ code: "AI_CONFIRMATION_UNAVAILABLE" });
+    await expect(executeAIOperation(actor, id, true)).rejects.toMatchObject({ code: "AI_CONFIRMATION_EXPIRED" });
     expect(calls).toBe(before);
   });
 

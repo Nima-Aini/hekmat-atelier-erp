@@ -40,7 +40,10 @@ jobs:
           node "$RUNNER_TEMP/atelier-browser/node_modules/playwright/cli.js" install --with-deps chromium
       - name: Verify desktop and mobile workflows on disposable data
         shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          if [ -z "$GEMINI_API_KEY" ]; then export AI_TEST_GEMINI_URL=http://127.0.0.1:3311; fi
           node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3310 > /tmp/atelier-ui.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT

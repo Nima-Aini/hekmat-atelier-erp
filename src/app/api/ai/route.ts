@@ -18,7 +18,7 @@ export async function POST(req: Request) {
     if (body.action === "operations") return NextResponse.json({ success: true, operations: await availableAIOperations(actor) });
     if (body.action === "prepare_operation") {
       stage = "preparation";
-      return NextResponse.json({ success: true, ...await prepareAIOperation(actor, String(body.operation || ""), body.parameters ?? {}) });
+      return NextResponse.json({ success: true, ...await prepareAIOperation(actor, typeof body.operation === "string" ? body.operation : "", body.parameters ?? {}) });
     }
     if (body.action === "cancel_action") {
       stage = "cancellation";

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
@@ -6,6 +7,40 @@ const base = process.env.UX_BASE_URL || "http://127.0.0.1:3310";
 if (!['127.0.0.1', 'localhost'].includes(new URL(base).hostname) || process.env.UX_DISPOSABLE_DATABASE !== "true") throw new Error("Browser mutation checks require an explicitly disposable local database.");
 if (!process.env.UX_ADMIN_USERNAME || !process.env.UX_ADMIN_PASSWORD) throw new Error("Explicit disposable administrator credentials are required.");
 const browser = await chromium.launch({ executablePath: process.env.UX_CHROMIUM_PATH, headless: true, args: ["--no-sandbox", ...(process.env.UX_SINGLE_PROCESS === "true" ? ["--single-process", "--no-zygote", "--disable-dev-shm-usage", "--disable-gpu", "--disable-software-rasterizer"] : [])] });
+
+const liveGemini = Boolean(process.env.GEMINI_API_KEY);
+const geminiCalls = [];
+let fixture;
+if (!liveGemini) {
+ fixture = createServer(async (request, response) => {
+  try {
+   let body = "";
+   for await (const chunk of request) body += chunk;
+   const data = JSON.parse(body);
+   const schema = data.generationConfig?.responseJsonSchema;
+   assert.equal(data.generationConfig?.responseMimeType, "application/json");
+   assert.equal(schema?.additionalProperties, false);
+   const prompt = JSON.parse(data.contents[0].parts[0].text);
+   const userText = prompt.history.findLast(message => message.role === "user").content;
+   const stage = schema.properties.operation ? "intent" : "details";
+   geminiCalls.push(stage);
+   const analytical = userText.includes("تحلیلی");
+   const nameChange = userText.includes("نام مشتری");
+   const malformed = stage === "details" && nameChange && geminiCalls.filter(call => call === "details").length === 1;
+   const result = stage === "intent"
+    ? { operation: analytical ? "none" : "customer_update", reply: "پاسخ دستیار" }
+    : { reply: "پیشنهاد ویرایش مشتری", parameters: {
+       targetRef: "09120000666",
+       input: malformed ? [{ name: "نام جدید تست" }] : nameChange ? { name: "نام جدید تست" } : { mobile: "09120000667" },
+      } };
+   response.writeHead(200, { "content-type": "application/json" });
+   response.end(JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: JSON.stringify(result) }] }, finishReason: "STOP" }] }));
+  } catch {
+   response.writeHead(400).end();
+  }
+ });
+ await new Promise((resolve, reject) => fixture.once("error", reject).listen(3311, "127.0.0.1", resolve));
+}
 
 async function verifySectionRendering(page, theme) {
  const paths = ["contracts", "customers", "reservations", "calendar", "personnel", "equipment", "finance", "ai", "settings"];
@@ -144,8 +179,8 @@ try {
  assert.equal(oldHandler.status(), 400);
  assert.equal((await oldHandler.json()).error, "شناسه ارسالی معتبر نیست.");
  const missingAccount = await ai("prepare_operation", { operation: "receipt_create", parameters: { input: paymentInput } });
- assert.equal(missingAccount.status(), 400);
- assert.equal((await missingAccount.json()).code, "AI_RECORD_REFERENCE_REQUIRED");
+ assert.equal(missingAccount.status(), 422);
+ assert.equal((await missingAccount.json()).code, "AI_INFORMATION_REQUIRED");
  assert.ok(missingAccount.headers()["x-ai-request-id"]);
  const invalidConfirmation = await ai("execute_action", { confirmationId: "CTR-invalid", confirmed: true });
  assert.equal((await invalidConfirmation.json()).code, "AI_CONFIRMATION_ID_INVALID");
@@ -207,36 +242,75 @@ try {
   }
  }
 
- // Keep the browser's actual confirmation UI and server dispatch in the test.
- // Supply a deterministic proposal instead of calling the external model.
- let displayedConfirmation;
- await page.route("**/api/ai", async route => {
-  if (route.request().postDataJSON().action !== "chat") return route.continue();
-  const prepared = await ai("prepare_operation", { operation: "customer_update", parameters: { targetRef: "09120000666", input: { city: "اصفهان" } } });
-  const body = await prepared.json();
-  displayedConfirmation = body.confirmation;
-  return route.fulfill({ status: prepared.status(), json: { ...body, reply: "پیشنهاد ویرایش شهر مشتری" } });
- });
+ // Run chat through the actual browser, AI route, SDK and database. Only the
+ // provider transport is substituted when a dedicated Gemini test key is absent.
+ const profileNow = async () => (await (await page.request.get(`${base}/api/atelier/customers/${customerId}`)).json()).profile;
+ const original = (await profileNow()).customer;
+ const serviceTitle = "پیگیری آزمایشی مشتری";
+ assert.equal((await profileNow()).schedule.some(item => item.title === serviceTitle), false);
+ const taskProposal = await ai("prepare_operation", { operation: "customer_task_create", parameters: {
+  targetRef: original.mobile, input: { title: serviceTitle, date: "2035-06-21T11:00:00+03:30" },
+ } });
+ assert.ok(taskProposal.ok(), await taskProposal.text());
+ const task = (await taskProposal.json()).confirmation;
+ assert.equal(task.comparison[0].after, serviceTitle);
+ assert.equal((await profileNow()).schedule.some(item => item.title === serviceTitle), false);
+ const taskDone = await ai("execute_action", { confirmationId: task.confirmationId, confirmed: true });
+ assert.ok(taskDone.ok(), await taskDone.text());
+ assert.equal((await profileNow()).schedule.some(item => item.title === serviceTitle), true);
+
+ const duplicate = await page.request.post(`${base}/api/atelier/contracts`, { data: {
+  idempotencyKey: crypto.randomUUID(), projectTypeId: settings.projectTypes[0].id,
+  customerName: original.name, mobile: "09120000669", programDate: "2035-06-25T20:30:00Z",
+  items: [{ title: "رکورد هم‌نام آزمایشی", unitPrice: 10000 }],
+ } });
+ assert.ok(duplicate.ok(), await duplicate.text());
+ const ambiguous = await ai("prepare_operation", { operation: "customer_update", parameters: { targetRef: original.name, input: { city: "یزد" } } });
+ assert.equal(ambiguous.status(), 409);
+ assert.equal((await ambiguous.json()).code, "AI_RECORD_AMBIGUOUS");
+
  await page.goto(`${base}/ai`);
- await page.getByLabel("پرسش از دستیار").fill("شهر مشتری را به اصفهان تغییر بده");
- await page.getByRole("button", { name: "ارسال", exact: true }).click();
+ const ask = async message => {
+  const pending = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "chat", { timeout: 85000 });
+  await page.getByLabel("پرسش از دستیار").fill(message);
+  await page.getByRole("button", { name: "ارسال", exact: true }).click();
+  const answer = await pending;
+  assert.ok(answer.ok(), await answer.text());
+  return answer.json();
+ };
+ const analysis = await ask("یک پاسخ تحلیلی مختصر بر اساس آمار خلاصه بده. هیچ تغییری انجام نده.");
+ assert.ok(analysis.reply);
+ assert.equal(analysis.confirmation, undefined);
  const confirm = page.getByRole("button", { name: "تأیید و اعمال تغییرات", exact: true });
- await confirm.waitFor();
- assert.equal(displayedConfirmation.targetId, customerId);
- assert.notEqual(displayedConfirmation.confirmationId, customerId);
- const sent = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "execute_action");
- await confirm.click();
- const executed = await sent;
- assert.equal(executed.request().postDataJSON().confirmationId, displayedConfirmation.confirmationId);
- assert.ok(executed.ok(), await executed.text());
- assert.equal(await customerCity(), "اصفهان");
- await page.unroute("**/api/ai");
+ for (const [field, value, message] of [
+  ["name", "نام جدید تست", "برای مشتری با شماره 09120000666 فقط نام مشتری را دقیقاً به «نام جدید تست» تغییر بده."],
+  ["mobile", "09120000667", "شماره همراه مشتری با شماره فعلی 09120000666 را به 09120000667 تغییر بده. فقط شماره همراه."],
+ ]) {
+  const prior = (await profileNow()).customer[field];
+  const { confirmation } = await ask(message);
+  await confirm.waitFor();
+  assert.equal(confirmation.targetId, customerId);
+  assert.notEqual(confirmation.confirmationId, customerId);
+  assert.equal(confirmation.comparison[0].before, prior);
+  assert.equal(confirmation.comparison[0].after, value);
+  assert.equal((await profileNow()).customer[field], prior);
+  await page.screenshot({ path: `/tmp/atelier-ai-confirmation-${field}.png` });
+  const sent = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "execute_action");
+  await confirm.click();
+  const executed = await sent;
+  assert.equal(executed.request().postDataJSON().confirmationId, confirmation.confirmationId);
+  assert.ok(executed.ok(), await executed.text());
+  assert.equal((await profileNow()).customer[field], value);
+  await confirm.waitFor({ state: "hidden" });
+ }
+ if (!liveGemini) assert.deepEqual(geminiCalls, ["intent", "intent", "details", "details", "intent", "details"]);
+ console.log(liveGemini ? "AI_BROWSER_PROVIDER=live_gemini" : "AI_BROWSER_PROVIDER=local_sdk_transport_fixture");
 
  await page.goto(`${base}/contracts`);
  await page.getByRole("button", { name: "قرارداد جدید", exact: true }).click();
  const dialog = page.locator(".app-modal");
  await dialog.locator("select").first().selectOption(settings.projectTypes[0].id);
- await dialog.getByLabel("شماره تماس", { exact: false }).fill("09120000666");
+ await dialog.getByLabel("شماره تماس", { exact: false }).fill("09120000667");
  await dialog.getByRole("button", { name: "بارگذاری پرونده با شماره تماس" }).click();
  await page.waitForFunction(() => Array.from(document.querySelectorAll(".app-modal input")).some(input => input.value === "ux-customer@example.com"));
 
@@ -269,4 +343,7 @@ try {
  await verifySectionRendering(page, "dark");
  assert.deepEqual(errors, []);
  console.log("UX browser smoke passed: authentication return URL, appearance persistence, contract deep links, time save/refresh, history and 390px mobile picker.");
-} finally { await browser.close(); }
+} finally {
+ await browser.close();
+ if (fixture) await new Promise(resolve => fixture.close(resolve));
+}
