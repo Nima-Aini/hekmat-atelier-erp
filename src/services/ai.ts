@@ -173,8 +173,23 @@ async function generateStructured<T>(ai: GoogleGenAI, prompt: string, schema: Sc
         },
       });
       output = response.text ?? "";
-    } catch {
-      console.warn("ai.gemini_provider_failed", { stage, model });
+    } catch (error) {
+      const rawStatus = error && typeof error === "object" && "status" in error ? error.status : undefined;
+      const status = typeof rawStatus === "number" && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : undefined;
+      const message = error instanceof Error ? error.message : "";
+      const reason = /API_KEY_INVALID|API key not valid/i.test(message) ? "invalid_key"
+        : /location is not supported/i.test(message) ? "unsupported_location"
+        : /quota|RESOURCE_EXHAUSTED/i.test(message) ? "quota"
+        : /schema|generationConfig/i.test(message) ? "schema_request"
+        : /timeout|timed out|aborted/i.test(message) ? "timeout"
+        : "other";
+      console.warn("ai.gemini_provider_failed", { stage, model, status, reason });
+      if (reason === "invalid_key" || status === 401 || status === 403) {
+        throw new ApiError(503, "سرویس Gemini دسترسی این محیط را نپذیرفت. تنظیمات اتصال را بررسی کنید.", "AI_PROVIDER_ACCESS");
+      }
+      if (reason === "quota" || status === 429) {
+        throw new ApiError(503, "سهمیهٔ سرویس Gemini در دسترس نیست. کمی بعد دوباره تلاش کنید.", "AI_PROVIDER_QUOTA");
+      }
       throw new ApiError(503, "ارتباط با سرویس هوش مصنوعی برقرار نشد. دوباره تلاش کنید.", "AI_PROVIDER_UNAVAILABLE");
     }
     try {
