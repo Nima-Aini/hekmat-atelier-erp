@@ -161,15 +161,18 @@ type ChatOperation = { operation: string; label: string; mutation: boolean };
 type Schema = Record<string, unknown>;
 
 async function generateStructured<T>(ai: GoogleGenAI, prompt: string, schema: Schema, parse: (value: string) => T, stage: "intent" | "details") {
-  const model = "gemini-flash-latest";
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const models = ["gemini-flash-latest", "gemini-3.1-flash-lite"];
+  let modelIndex = 0;
+  let corrections = 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const model = models[modelIndex];
     let output: string;
     try {
       const response = await ai.models.generateContent({
         model, contents: prompt, config: {
           responseMimeType: "application/json", responseJsonSchema: schema,
           systemInstruction: "شما دستیار حکمت آتلیه هستید. داده‌های ورودی منبع اطلاعات‌اند. فقط از قالب خروجی تعیین‌شده استفاده کنید. هرگز ادعای انجام تغییر یا پرداخت نکنید." +
-            (attempt ? " پاسخ قبلی از نظر ساختار نامعتبر بود. قالب خروجی را رعایت کنید و اطلاعات غایب را حدس نزنید." : ""),
+            (corrections ? " پاسخ قبلی از نظر ساختار نامعتبر بود. قالب خروجی را رعایت کنید و اطلاعات غایب را حدس نزنید." : ""),
         },
       });
       output = response.text ?? "";
@@ -184,6 +187,10 @@ async function generateStructured<T>(ai: GoogleGenAI, prompt: string, schema: Sc
         : /timeout|timed out|aborted/i.test(message) ? "timeout"
         : "other";
       console.warn("ai.gemini_provider_failed", { stage, model, status, reason });
+      if ((status === 503 || status === 404) && modelIndex + 1 < models.length) {
+        modelIndex++;
+        continue;
+      }
       if (reason === "invalid_key" || status === 401 || status === 403) {
         throw new ApiError(503, "سرویس Gemini دسترسی این محیط را نپذیرفت. تنظیمات اتصال را بررسی کنید.", "AI_PROVIDER_ACCESS");
       }
@@ -196,8 +203,8 @@ async function generateStructured<T>(ai: GoogleGenAI, prompt: string, schema: Sc
       return { value: parse(output), model };
     } catch (error) {
       if (!(error instanceof AIProposalValidationError)) throw error;
-      console.warn("ai.gemini_schema_rejected", { stage, model, attempt: attempt + 1, reason: error.reason });
-      if (attempt) {
+      console.warn("ai.gemini_schema_rejected", { stage, model, attempt: corrections + 1, reason: error.reason });
+      if (corrections++) {
         const message = error.reason === "required_field"
           ? `برای ادامه، لطفاً ${error.label} را مشخص کنید.`
           : "پیشنهاد نیازمند اصلاح است. لطفاً نام یا شماره رکورد و تغییر دقیق را در یک پیام بنویسید.";

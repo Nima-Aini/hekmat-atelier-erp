@@ -45,15 +45,17 @@ jobs:
             process.exit(0);
           }
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: 20000 } });
+          for (const model of ["gemini-flash-latest", "gemini-3.1-flash-lite"]) {
           try {
             const result = await ai.models.generateContent({
-              model: "gemini-flash-latest", contents: "Respond with the word test.",
+              model, contents: "Respond with the word test.",
               config: { responseMimeType: "application/json", responseJsonSchema: {
                 type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false,
               } },
             });
             if (typeof JSON.parse(result.text).answer !== "string") throw new Error("Invalid JSON response");
-            console.log("Gemini access probe passed.");
+            console.log("Gemini access probe passed", { model });
+            process.exit(0);
           } catch (error) {
             const message = error instanceof Error ? error.message : "";
             const reason = /API_KEY_INVALID|API key not valid/i.test(message) ? "invalid_key"
@@ -65,9 +67,11 @@ jobs:
               : /billing/i.test(message) ? "billing"
               : "other";
             const status = Number.isInteger(error?.status) ? error.status : "unknown";
-            console.error("Gemini access probe failed", { status, reason });
-            process.exitCode = 1;
+            console.error("Gemini access probe failed", { model, status, reason });
+            if (status !== 503 && status !== 404) break;
           }
+          }
+          process.exitCode = 1;
           JS
       - run: npm run build
       - name: Install isolated browser test tools
