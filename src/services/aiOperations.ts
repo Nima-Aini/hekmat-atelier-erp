@@ -345,6 +345,41 @@ export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
   });
 }
 
+async function verifyCommittedAction(operation: string, tool: Operation, parameters: Parameters, result: Record<string, any>) {
+  const input = parameters.input ?? {};
+  if (operation === "customer_update" || Object.hasOwn(profileEdits, operation)) {
+    const saved = await dispatch({ ...tool, method: "GET" }, { targetId: parameters.targetId });
+    const fields = operation === "customer_update" ? customerPreviewLabels : profileEdits[operation].fields;
+    const record = operation === "customer_update" ? saved.profile?.customer : saved[profileEdits[operation].resultKey];
+    return Boolean(record) && Object.keys(fields).every(key => !Object.hasOwn(input, key) || (record[key] ?? null) === input[key]);
+  }
+  if (operation === "settings_update") {
+    const saved = await dispatch({ ...tool, method: "GET" }, {});
+    const expected = (input.config as { identity: Record<string, unknown> }).identity;
+    return Object.entries(expected).every(([key, value]) => saved.config?.identity?.[key] === value);
+  }
+  if (operation === "customer_task_create") {
+    const taskId: unknown = result.task?.id;
+    assertUuidWithMessage(taskId, "شناسهٔ خدمت ثبت‌شده قابل بررسی نیست.");
+    const { rows } = await db.execute(sql`SELECT id FROM studio_customer_tasks WHERE id=${taskId}::uuid AND studio_customer_id=${parameters.targetId}::uuid AND title=${String(input.title)}`);
+    return rows.length === 1;
+  }
+  if (operation === "expense_create") {
+    const expenseId: unknown = result.result?.expense?.id;
+    assertUuidWithMessage(expenseId, "شناسهٔ هزینهٔ ثبت‌شده قابل بررسی نیست.");
+    const { rows } = await db.execute(sql`SELECT id FROM expenses WHERE id=${expenseId}::uuid AND amount=${Number(input.amount)}::numeric AND status='posted'`);
+    if (rows.length !== 1) return false;
+    if (!input.paid) return true;
+  }
+  if (["receipt_create", "expense_create", "wage_pay"].includes(operation)) {
+    const paymentId: unknown = operation === "receipt_create" ? result.payment?.id : result.result?.payment?.id;
+    assertUuidWithMessage(paymentId, "شناسهٔ ثبت مالی قابل بررسی نیست.");
+    const { rows } = await db.execute(sql`SELECT id FROM payments WHERE id=${paymentId}::uuid AND account_id=${String(input.accountId)}::uuid AND amount=${Number(input.amount)}::numeric AND status='completed'`);
+    return rows.length === 1;
+  }
+  return true;
+}
+
 export async function executeAIOperation(actor: EmployeeContext, id: unknown, confirmed: unknown, phrase?: unknown) {
   assertAIAdministrator(actor);
   assertUuidWithMessage(id, "شناسه تأیید معتبر نیست. پیشنهاد تازه‌ای تهیه کنید.", "AI_CONFIRMATION_ID_INVALID");
@@ -369,9 +404,10 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
     throw new ApiError(409, "این تأییدیه پیدا نشد یا به حساب شما تعلق ندارد.", "AI_CONFIRMATION_UNAVAILABLE");
   }
   const context = { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName };
-  let result: unknown;
+  let result: Record<string, unknown>;
+  let tool: Operation;
   try {
-    const tool = await authorize(actor, row.operation);
+    tool = await authorize(actor, row.operation);
     if (!operationSchema(row.operation)) throw new ApiError(422, "این پیشنهاد دیگر در دستیار قابل اجرا نیست.", "AI_OPERATION_UNSUPPORTED");
     if (row.operation === "settings_update" && !Object.hasOwn(row.parameters.input ?? {}, "expectedRevision")) throw new ApiError(409, "برای تنظیمات پیش‌نمایش تازه‌ای تهیه کنید.", "AI_PREVIEW_REQUIRED");
     if ((row.operation === "customer_update" || Object.hasOwn(profileEdits, row.operation)) && !row.parameters.input?.expectedRevision) throw new ApiError(409, "برای این درخواست پیش‌نمایش تازه‌ای تهیه کنید.");
@@ -382,14 +418,21 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
     await logAuditEvent("AI_OPERATION_FAILED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "AI_OPERATION_FAILED" }, context);
     throw error;
   }
+  let verified = false;
+  try {
+    verified = await verifyCommittedAction(row.operation, tool, row.parameters, result);
+  } catch {
+    console.warn("ai.action_verification_unavailable", { confirmationId: id, operation: row.operation });
+  }
   try {
     await db.transaction(async tx => {
       await tx.execute(sql`UPDATE atelier_ai_actions SET status='succeeded', result=${JSON.stringify(result)}::jsonb, updated_at=now() WHERE id=${id}::uuid`);
-      await logAuditEvent("AI_OPERATION_SUCCEEDED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id }, context, tx);
+      await logAuditEvent(verified ? "AI_OPERATION_SUCCEEDED" : "AI_OPERATION_VERIFICATION_INCOMPLETE", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id, verified }, context, tx);
     });
   } catch {
     console.error("ai.action_result_recording_failed", { confirmationId: id, operation: row.operation });
     throw new ApiError(503, "عملیات اجرا شد، اما ثبت نتیجه در تاریخچه انجام نشد. پیش از تکرار، رکورد را بررسی کنید.", "AI_RESULT_RECORDING_FAILED");
   }
-  return result;
+  if (!verified) throw new ApiError(409, "سامانه اجرای عملیات را ثبت کرد، اما نتیجه در بازخوانی تأیید نشد. رکورد را بررسی کنید و عملیات را تکرار نکنید.", "AI_RESULT_VERIFICATION_INCOMPLETE");
+  return { result, outcome: { label: tool.label, verified } };
 }

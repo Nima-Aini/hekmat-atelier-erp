@@ -85,7 +85,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       });
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error || "عملیات انجام نشد.");
-      const content = action === "execute_action" ? "تغییرات تأییدشده اعمال شد." : revise ? "پیشنهاد قبلی لغو شد. تغییرات دلخواه را بنویسید." : "پیشنهاد لغو شد.";
+      const content = action === "execute_action" ? `«${result.outcome?.label || confirmation.label}» اعمال شد و نتیجه در سامانه تأیید شد.` : revise ? "پیشنهاد قبلی لغو شد. تغییرات دلخواه را بنویسید." : "پیشنهاد لغو شد.";
       setMessages(previous => [...previous, { role: "model", content, timestamp: timeLabel() }]);
     } catch (error) {
       appendError(error instanceof Error ? error.message : "خطا در عملیات؛ وضعیت رکورد را بررسی کنید.");

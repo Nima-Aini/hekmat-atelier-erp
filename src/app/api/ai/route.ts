@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     }
     if (body.action === "execute_action") {
       stage = "execution";
-      return NextResponse.json({ success: true, result: await executeAIOperation(actor, body.confirmationId, body.confirmed, body.phrase) });
+      return NextResponse.json({ success: true, ...await executeAIOperation(actor, body.confirmationId, body.confirmed, body.phrase) });
     }
     if (body.projectId != null) assertUuidWithMessage(body.projectId, "شناسه محدوده پروژه معتبر نیست.", "AI_PROJECT_ID_INVALID");
     const allowedProjectIds = body.projectId ? [body.projectId] : null;
