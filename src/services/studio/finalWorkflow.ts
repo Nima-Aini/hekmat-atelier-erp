@@ -2000,23 +2000,35 @@ export async function markRentalAsRented(
   });
 }
 
-export async function getAtelierConfig() {
+export async function getAtelierConfigState() {
   const [settings] = await db
-    .select({ config: systemSettings.atelierConfig })
+    .select({ config: systemSettings.atelierConfig, updatedAt: systemSettings.updatedAt })
     .from(systemSettings)
     .where(eq(systemSettings.id, "main_config"))
     .limit(1);
-  return (settings?.config || {}) as Record<string, unknown>;
+  return { config: (settings?.config || {}) as Record<string, unknown>, revision: settings?.updatedAt?.toISOString() ?? null };
+}
+export async function getAtelierConfig() {
+  return (await getAtelierConfigState()).config;
 }
 export async function saveAtelierConfig(
   actor: EmployeeContext,
   value: unknown,
+  expectedRevision?: string | null,
 ) {
   const config =
     typeof value === "object" && value && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : {};
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('atelier-config', 0))`);
+    if (expectedRevision !== undefined) {
+      const [current] = await tx.select({ updatedAt: systemSettings.updatedAt }).from(systemSettings)
+        .where(eq(systemSettings.id, "main_config")).for("update").limit(1);
+      if ((current?.updatedAt?.toISOString() ?? null) !== expectedRevision) {
+        throw new ApiError(409, "تنظیمات پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه‌ای تهیه کنید.", "AI_RECORD_REVISION_CHANGED");
+      }
+    }
     const [row] = await tx
       .insert(systemSettings)
       .values({ id: "main_config", atelierConfig: config })

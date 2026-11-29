@@ -29,6 +29,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   reports_read: {}, calendar_read: {},
   finance_read: { query: { reportFrom: str("از تاریخ"), reportTo: str("تا تاریخ"), reportPaymentType: str("نوع تراکنش") } },
   settings_read: {},
+  settings_update: { input: { name: str("نام آتلیه"), phone: str("تلفن آتلیه", 50, true), address: str("آدرس آتلیه", 2000, true), printInfo: str("اطلاعات سربرگ", 2000, true) } },
   customer_update: { target: "مشتری", input: {
     name: str("نام مشتری"), mobile: str("شماره همراه", 11), phone: str("تلفن دوم", 200, true),
     email: str("ایمیل", 254, true), storeName: str("نام مجموعه", 200, true), city: str("شهر", 200, true),

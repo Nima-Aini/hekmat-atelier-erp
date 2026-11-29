@@ -260,6 +260,19 @@ try {
  assert.ok(taskDone.ok(), await taskDone.text());
  assert.equal((await profileNow()).schedule.some(item => item.title === serviceTitle), true);
 
+ const readSettings = async () => (await (await page.request.get(`${base}/api/atelier/settings`)).json()).config;
+ const configBefore = await readSettings();
+ const settingProposal = await ai("prepare_operation", { operation: "settings_update", parameters: { input: { address: "نشانی آزمایشی آتلیه" } } });
+ assert.ok(settingProposal.ok(), await settingProposal.text());
+ const settingChange = (await settingProposal.json()).confirmation;
+ assert.deepEqual(await readSettings(), configBefore);
+ assert.equal(settingChange.comparison[0].after, "نشانی آزمایشی آتلیه");
+ const settingDone = await ai("execute_action", { confirmationId: settingChange.confirmationId, confirmed: true });
+ assert.ok(settingDone.ok(), await settingDone.text());
+ const configAfter = await readSettings();
+ assert.equal(configAfter.identity.address, "نشانی آزمایشی آتلیه");
+ assert.deepEqual({ ...configAfter, identity: undefined }, { ...configBefore, identity: undefined });
+
  const duplicate = await page.request.post(`${base}/api/atelier/contracts`, { data: {
   idempotencyKey: crypto.randomUUID(), projectTypeId: settings.projectTypes[0].id,
   customerName: original.name, mobile: "09120000669", programDate: "2035-06-25T20:30:00Z",

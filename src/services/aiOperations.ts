@@ -263,6 +263,21 @@ function validateOperationProposal(operation: string, parameters: unknown): Para
   }
 }
 
+async function prepareSettingsUpdate(tool: Operation, parameters: Parameters) {
+  const { config, revision } = await dispatch({ ...tool, method: "GET" }, {});
+  const identity = config?.identity && typeof config.identity === "object" && !Array.isArray(config.identity) ? config.identity : {};
+  const labels = { name: "نام آتلیه", phone: "تلفن آتلیه", address: "آدرس آتلیه", printInfo: "اطلاعات سربرگ" } as const;
+  const comparison: AIFieldChange[] = [];
+  for (const [key, value] of Object.entries(parameters.input ?? {})) {
+    const field = key as keyof typeof labels;
+    const before = typeof identity[field] === "string" ? identity[field] : null;
+    const after = typeof value === "string" ? value : null;
+    if (before !== after) comparison.push({ field: labels[field], before, after });
+  }
+  if (!comparison.length) throw new ApiError(422, "پیشنهاد شامل تغییری در اطلاعات آتلیه نیست.", "AI_NO_CHANGES");
+  return { comparison, input: { config: { ...config, identity: { ...identity, ...parameters.input } }, expectedRevision: revision } };
+}
+
 function creationComparison(operation: string, input: Record<string, unknown>, accountLabel: string | null): AIFieldChange[] | null {
   if (operation === "customer_task_create") {
     if (input.date && !Number.isFinite(Date.parse(String(input.date)))) {
@@ -304,6 +319,7 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
   if (/password|secret|token|api.?key/i.test(JSON.stringify(parameters))) throw new ApiError(400, "اطلاعات محرمانه را فقط در فرم امن تنظیمات وارد کنید.");
   const change = operation === "customer_update"
     ? await prepareCustomerUpdate(tool, parameters)
+    : operation === "settings_update" ? await prepareSettingsUpdate(tool, parameters)
     : Object.hasOwn(profileEdits, operation) ? await prepareRecordUpdate(tool, parameters, profileEdits[operation]) : null;
   let preview: Record<string, unknown> | null = null;
   if (operation === "contract_cancel") {
@@ -316,7 +332,7 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
     await tx.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${confirmationId}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
     await logAuditEvent("AI_OPERATION_PREPARED", "ai_operation", confirmationId, { operation, target: parameters.targetId || null }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
   });
-  const confirmation: AIConfirmation & { id: string } = { id: confirmationId, confirmationId, targetLabel, label: tool.label, targetId: parameters.targetId || null, amount: preview?.received ?? parameters.input?.amount ?? null, parameters: { input: change ? undefined : parameters.input }, preview: preview ? Object.fromEntries(Object.entries(preview).filter(([key]) => key !== "token")) : null, comparison, requiredPhrase: highRiskConsequences[operation] ? deliberateConfirmation : null, consequences: highRiskConsequences[operation] || "با تأیید، تغییر از مسیر ثبت و اعتبارسنجی برنامه اعمال می‌شود." };
+  const confirmation: AIConfirmation & { id: string } = { id: confirmationId, confirmationId, targetLabel: targetLabel ?? (operation === "settings_update" ? "اطلاعات آتلیه" : null), label: tool.label, targetId: parameters.targetId || null, amount: preview?.received ?? parameters.input?.amount ?? null, parameters: { input: change ? undefined : parameters.input }, preview: preview ? Object.fromEntries(Object.entries(preview).filter(([key]) => key !== "token")) : null, comparison, requiredPhrase: highRiskConsequences[operation] ? deliberateConfirmation : null, consequences: highRiskConsequences[operation] || "با تأیید، تغییر از مسیر ثبت و اعتبارسنجی برنامه اعمال می‌شود." };
   return { confirmation };
 }
 export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
@@ -357,6 +373,7 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
   try {
     const tool = await authorize(actor, row.operation);
     if (!operationSchema(row.operation)) throw new ApiError(422, "این پیشنهاد دیگر در دستیار قابل اجرا نیست.", "AI_OPERATION_UNSUPPORTED");
+    if (row.operation === "settings_update" && !Object.hasOwn(row.parameters.input ?? {}, "expectedRevision")) throw new ApiError(409, "برای تنظیمات پیش‌نمایش تازه‌ای تهیه کنید.", "AI_PREVIEW_REQUIRED");
     if ((row.operation === "customer_update" || Object.hasOwn(profileEdits, row.operation)) && !row.parameters.input?.expectedRevision) throw new ApiError(409, "برای این درخواست پیش‌نمایش تازه‌ای تهیه کنید.");
     await logAuditEvent("AI_OPERATION_STARTED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id }, context);
     result = await dispatch(tool, row.parameters);
