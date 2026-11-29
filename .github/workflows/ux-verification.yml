@@ -37,15 +37,16 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          node --input-type=module <<'JS'
+          node --import tsx --input-type=module <<'JS'
           import { GoogleGenAI } from "@google/genai";
+          import { geminiModels } from "./src/lib/geminiModel.ts";
           const key = process.env.GEMINI_API_KEY;
           if (!key) {
             console.log("Gemini access probe skipped: test secret unavailable.");
             process.exit(0);
           }
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: 20000 } });
-          for (const model of ["gemini-3.1-flash-lite", "gemini-flash-latest"]) {
+          for (const model of geminiModels()) {
           try {
             const result = await ai.models.generateContent({
               model, contents: "Respond with the word test.",

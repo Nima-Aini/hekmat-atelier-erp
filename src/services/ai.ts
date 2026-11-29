@@ -1,3 +1,4 @@
+import { geminiModels } from "@/lib/geminiModel";
 import { GoogleGenAI } from "@google/genai";
 import { db } from "@/db";
 import { systemSettings } from "@/db/schema";
@@ -21,12 +22,6 @@ export interface ChatMessage {
   role: "user" | "model" | "assistant";
   content: string;
 }
-const CANDIDATE_GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-3.1-flash-lite",
-  "gemini-3.7-flash",
-  "gemini-flash-latest",
-];
 
 async function getGeminiApiKey() {
   if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY;
@@ -85,7 +80,7 @@ async function generate(prompt: string, systemInstruction: string) {
     httpOptions: { headers: { "User-Agent": "hekmat-atelier" } },
   });
 
-  for (const model of CANDIDATE_GEMINI_MODELS) {
+  for (const model of geminiModels()) {
     try {
       const response = await ai.models.generateContent({
         model,
@@ -161,7 +156,7 @@ type ChatOperation = { operation: string; label: string; mutation: boolean };
 type Schema = Record<string, unknown>;
 
 async function generateStructured<T>(ai: GoogleGenAI, prompt: string, schema: Schema, parse: (value: string) => T, stage: "intent" | "details") {
-  const models = ["gemini-3.1-flash-lite", "gemini-flash-latest"];
+  const models = geminiModels();
   let modelIndex = 0;
   let corrections = 0;
   for (let attempt = 0; attempt < 3; attempt++) {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Pool } from "pg";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
@@ -6,6 +7,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright")
 const base = process.env.UX_BASE_URL || "http://127.0.0.1:3310";
 if (!['127.0.0.1', 'localhost'].includes(new URL(base).hostname) || process.env.UX_DISPOSABLE_DATABASE !== "true") throw new Error("Browser mutation checks require an explicitly disposable local database.");
 if (!process.env.UX_ADMIN_USERNAME || !process.env.UX_ADMIN_PASSWORD) throw new Error("Explicit disposable administrator credentials are required.");
+const databaseUrl = new URL(process.env.DATABASE_URL || "postgresql://localhost/");
+assert.ok(["localhost", "127.0.0.1"].includes(databaseUrl.hostname) && /^\/atelier_ux(?:_[a-z0-9]+)?$/.test(databaseUrl.pathname), "Browser evidence requires a named disposable loopback database.");
+const auditPool = new Pool({ connectionString: databaseUrl.toString() });
 const browser = await chromium.launch({ executablePath: process.env.UX_CHROMIUM_PATH, headless: true, args: ["--no-sandbox", ...(process.env.UX_SINGLE_PROCESS === "true" ? ["--single-process", "--no-zygote", "--disable-dev-shm-usage", "--disable-gpu", "--disable-software-rasterizer"] : [])] });
 
 const liveGemini = Boolean(process.env.GEMINI_API_KEY);
@@ -314,7 +318,15 @@ try {
   const executed = await sent;
   assert.equal(executed.request().postDataJSON().confirmationId, confirmation.confirmationId);
   assert.ok(executed.ok(), await executed.text());
+  assert.equal((await executed.json()).outcome?.verified, true);
   assert.equal((await profileNow()).customer[field], value);
+  const audit = await auditPool.query(
+   "SELECT action FROM audit_logs WHERE entity_type='ai_operation' AND entity_id=$1",
+   [confirmation.confirmationId],
+  );
+  assert.deepEqual(audit.rows.map(row => row.action).sort(), ["AI_OPERATION_PREPARED", "AI_OPERATION_STARTED", "AI_OPERATION_SUCCEEDED"]);
+  const replay = await ai("execute_action", { confirmationId: confirmation.confirmationId, confirmed: true });
+  assert.equal((await replay.json()).code, "AI_CONFIRMATION_ALREADY_EXECUTED");
   await confirm.waitFor({ state: "hidden" });
  }
  if (!liveGemini) assert.deepEqual(geminiCalls, ["intent", "intent", "details", "details", "intent", "details"]);
@@ -359,5 +371,6 @@ try {
  console.log("UX browser smoke passed: authentication return URL, appearance persistence, contract deep links, time save/refresh, history and 390px mobile picker.");
 } finally {
  await browser.close();
+ await auditPool.end();
  if (fixture) await new Promise(resolve => fixture.close(resolve));
 }
