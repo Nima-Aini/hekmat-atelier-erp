@@ -1,11 +1,12 @@
 "use client";
 
+import type { AIConfirmation, AIConfirmationRequest } from "@/lib/aiActionContract";
 import React, { useEffect, useRef, useState } from "react";
 import { BarChart3, Bot, MessageSquare, RefreshCw, Send, ShieldCheck, Sparkles, Trash2, User, Zap } from "lucide-react";
 
 interface AiAssistantViewProps { selectedProjectId: string | null; }
 interface ChatMsg { role: "user" | "model" | "assistant"; content: string; timestamp?: string; modelUsed?: string; }
-type Confirmation = { confirmationId: string; targetLabel?: string | null; label: string; targetId: string | null; amount: number | null; parameters: { input?: Record<string, unknown> }; consequences: string; preview?: unknown; requiredPhrase?: string | null; comparison?: Array<{ field: string; before: string | null; after: string | null }> };
+
 
 const timeLabel = () => new Date().toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
 const welcome = (): ChatMsg => ({
@@ -22,7 +23,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const [analysisQuestion, setAnalysisQuestion] = useState("");
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<any | null>(null);
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [confirmation, setConfirmation] = useState<AIConfirmation | null>(null);
   const [phrase, setPhrase] = useState("");
   const chatBottomRef = useRef<HTMLDivElement>(null);
 
@@ -73,15 +74,18 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const handleProposal = async (action: "execute_action" | "cancel_action", revise = false) => {
     if (!confirmation || chatLoading) return;
     setChatLoading(true);
+    const payload: AIConfirmationRequest = action === "execute_action"
+      ? { action, confirmationId: confirmation.confirmationId, confirmed: true, phrase }
+      : { action, confirmationId: confirmation.confirmationId };
     try {
       const response = await fetch("/api/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, confirmationId: confirmation.confirmationId, confirmed: action === "execute_action", phrase }),
+        body: JSON.stringify(payload),
       });
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error || "عملیات انجام نشد.");
-      const content = action === "execute_action" ? "تغییرات تأییدشده اعمال شد." : revise ? "پیشنهاد قبلی لغو شد. تغییرات دلخواه را بنویسید." : "پیشنهاد لغو شد.";
+      const content = action === "execute_action" ? `«${result.outcome?.label || confirmation.label}» اعمال شد و نتیجه در سامانه تأیید شد.` : revise ? "پیشنهاد قبلی لغو شد. تغییرات دلخواه را بنویسید." : "پیشنهاد لغو شد.";
       setMessages(previous => [...previous, { role: "model", content, timestamp: timeLabel() }]);
     } catch (error) {
       appendError(error instanceof Error ? error.message : "خطا در عملیات؛ وضعیت رکورد را بررسی کنید.");
