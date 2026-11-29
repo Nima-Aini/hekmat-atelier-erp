@@ -21,7 +21,9 @@ describe("Gemini action contract", () => {
   });
   it("accepts actual editable values and emits the matching schema", () => {
     const reply = '{"reply":"پیش‌نمایش","parameters":{"targetRef":"مشتری تست","input":{"name":"نام جدید","phone":null}}}';
-    expect(parseAIDetail(reply, "customer_update").parameters).toMatchObject({ targetRef: "مشتری تست", input: { name: "نام جدید", phone: null } });
+    const parsed = parseAIDetail(reply, "customer_update").parameters;
+    expect(parsed).toEqual({ targetRef: "مشتری تست", input: { name: "نام جدید", phone: null } });
+    expect(parseAIParameters("customer_update", parsed)).toEqual(parsed);
     expect(JSON.stringify(aiDetailSchema("customer_update"))).not.toContain("targetId");
     expect(JSON.stringify(aiDetailSchema("customer_update"))).toContain("additionalProperties");
   });

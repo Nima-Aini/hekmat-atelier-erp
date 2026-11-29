@@ -111,7 +111,14 @@ export function parseAIParameters(operation: string, value: unknown, model = fal
   }
   const params = spec.params && !model ? fieldValues(data.params, spec.params, "پارامتر مسیر", model) as Record<string, string> : undefined;
   const query = spec.query ? fieldValues(data.query, spec.query, "فیلتر جست‌وجو", model) as Record<string, string> : undefined;
-  return { targetId, targetRef, targetDate, params, input, query };
+  return {
+    ...(targetId !== undefined ? { targetId } : {}),
+    ...(targetRef !== undefined ? { targetRef } : {}),
+    ...(targetDate !== undefined ? { targetDate } : {}),
+    ...(params !== undefined ? { params } : {}),
+    ...(input !== undefined ? { input } : {}),
+    ...(query !== undefined ? { query } : {}),
+  };
 }
 
 const schemaObject = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
