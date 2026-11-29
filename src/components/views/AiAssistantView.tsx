@@ -5,7 +5,7 @@ import { BarChart3, Bot, MessageSquare, RefreshCw, Send, ShieldCheck, Sparkles, 
 
 interface AiAssistantViewProps { selectedProjectId: string | null; }
 interface ChatMsg { role: "user" | "model" | "assistant"; content: string; timestamp?: string; modelUsed?: string; }
-type Confirmation = { id: string; label: string; targetId: string | null; amount: number | null; parameters: { input?: Record<string, unknown> }; consequences: string; preview?: unknown; requiredPhrase?: string | null; comparison?: Array<{ field: string; before: string | null; after: string | null }> };
+type Confirmation = { confirmationId: string; targetLabel?: string | null; label: string; targetId: string | null; amount: number | null; parameters: { input?: Record<string, unknown> }; consequences: string; preview?: unknown; requiredPhrase?: string | null; comparison?: Array<{ field: string; before: string | null; after: string | null }> };
 
 const timeLabel = () => new Date().toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
 const welcome = (): ChatMsg => ({
@@ -43,7 +43,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       });
       const result = await response.json();
       if (!response.ok || !result.success) appendError(result.error || "پاسخی از دستیار دریافت نشد.");
-      else { setMessages(previous => [...previous, { role: "model", content: result.reply + (result.result ? `\n${JSON.stringify(result.result, null, 2)}` : ""), modelUsed: result.modelUsed, timestamp: timeLabel() }]); setConfirmation(result.confirmation || null); setPhrase(""); }
+      else { setMessages(previous => [...previous, { role: "model", content: result.reply + (result.result ? `\n${JSON.stringify(result.result, null, 2)}` : ""), modelUsed: result.modelUsed, timestamp: timeLabel() }]); const proposal = result.confirmation;
+        if (proposal && (typeof proposal.confirmationId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(proposal.confirmationId))) {
+          appendError("شناسه تأیید از سرور دریافت نشد. صفحه را تازه کنید و پیشنهاد را دوباره بسازید.");
+          setConfirmation(null);
+        } else setConfirmation(proposal || null);
+        setPhrase(""); }
     } catch (error) { appendError(error instanceof Error ? error.message : "ارتباط با سرور برقرار نشد."); }
     finally { setChatLoading(false); }
   };
@@ -72,7 +77,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       const response = await fetch("/api/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, confirmationId: confirmation.id, confirmed: action === "execute_action", phrase }),
+        body: JSON.stringify({ action, confirmationId: confirmation.confirmationId, confirmed: action === "execute_action", phrase }),
       });
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error || "عملیات انجام نشد.");
@@ -91,7 +96,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   return <div className="space-y-6">
     {confirmation && <section className="atelier-panel space-y-3 p-5 text-sm">
       <h3 className="font-bold">{confirmation.label}</h3>
-      <p>رکورد {confirmation.targetId || "جدید"}</p>
+      <p>رکورد {confirmation.targetLabel || confirmation.targetId || "جدید"}</p>
       {confirmation.amount != null && <p>مبلغ {Number(confirmation.amount).toLocaleString("fa-IR")} تومان</p>}
       {confirmation.comparison?.length ? <div className="overview-table-scroll">
         <table className="overview-table">

@@ -57,7 +57,11 @@ export function apiError(error: unknown, operation = "انجام عملیات") 
 }
 
 export function assertUuid(value: unknown): asserts value is string {
-  if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) throw new ApiError(400, "شناسه ارسالی معتبر نیست.");
+  assertUuidWithMessage(value);
+}
+
+export function assertUuidWithMessage(value: unknown, message = "شناسه ارسالی معتبر نیست.", code?: string): asserts value is string {
+  if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) throw new ApiError(400, message, code);
 }
 
 export function decimal(value: unknown, label: string, scale = 2, positive = false): string {

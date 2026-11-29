@@ -1,11 +1,12 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { eq, sql } from "drizzle-orm";
 import { db } from "../src/db";
 import { migrateDatabase } from "../src/db/migrate";
 import { employees, auditLogs } from "../src/db/schema";
 import { hasAtelierPermission } from "../src/lib/atelierPermissions";
 import type { EmployeeContext } from "../src/services/access";
-vi.mock("@/services/access", async importOriginal => ({ ...await importOriginal<typeof import("@/services/access")>(), canAccessPermission: async (actor: EmployeeContext, permission: string) => hasAtelierPermission(actor.permissions, permission) }));
+vi.mock("@/services/access", async importOriginal => ({ ...await importOriginal<typeof import("@/services/access")>(), requirePermission: async () => ({ ...actor, permissions: new Set([...actor.permissions, "studio.finance.create_receipt"]) }), canAccessPermission: async (actor: EmployeeContext, permission: string) => hasAtelierPermission(actor.permissions, permission) }));
 import { AI_OPERATIONS, prepareAIOperation, executeAIOperation } from "../src/services/aiOperations";
 
 const actor: EmployeeContext = { employeeId: "00000000-0000-4000-8000-000000000071", employeeName: "AI test", roleCode: "admin", permissions: new Set(["ai.use", "studio.customers.edit", "studio.customers.view"]) };
@@ -45,6 +46,31 @@ describe("authenticated AI operations", () => {
     for (const phrase of [undefined, "بله"]) {
       await expect(executeAIOperation(financeActor, id, true, phrase)).rejects.toMatchObject({ code: "AI_DELIBERATE_CONFIRMATION_REQUIRED" });
     }
+  });
+
+  it("traces a valid legacy confirmation to the downstream missing account and rejects replay", async () => {
+    const financeActor = { ...actor, permissions: new Set([...actor.permissions, "studio.finance.create_receipt"]) };
+    const id = randomUUID();
+    const input = { sourceType: "manual", title: "Legacy test receipt", amount: 1000 };
+    await db.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, parameters, expires_at)
+      VALUES (${id}::uuid, ${actor.employeeId}::uuid, 'receipt_create', ${JSON.stringify({ input })}::jsonb, now() + interval '10 minutes')`);
+    await expect(executeAIOperation(financeActor, id, true, "تأیید عملیات")).rejects.toMatchObject({
+      status: 400,
+      code: "AI_OPERATION_HANDLER_REJECTED",
+    });
+    const audits = await db.select().from(auditLogs).where(eq(auditLogs.entityId, id));
+    expect(audits.map(row => row.action)).toEqual(expect.arrayContaining(["AI_OPERATION_STARTED", "AI_OPERATION_FAILED"]));
+    await expect(executeAIOperation(financeActor, id, true, "تأیید عملیات")).rejects.toMatchObject({ code: "AI_CONFIRMATION_UNAVAILABLE" });
+    await expect(prepareAIOperation(financeActor, "receipt_create", { input })).rejects.toMatchObject({ code: "AI_RECORD_REFERENCE_REQUIRED" });
+  });
+
+  it("rejects an expired confirmation and leaves the operation untouched", async () => {
+    const { confirmation } = await prepareAIOperation(actor, "test_write", {});
+    const id = confirmation!.confirmationId;
+    await db.execute(sql`UPDATE atelier_ai_actions SET expires_at=now() - interval '1 second' WHERE id=${id}::uuid`);
+    const before = calls;
+    await expect(executeAIOperation(actor, id, true)).rejects.toMatchObject({ code: "AI_CONFIRMATION_UNAVAILABLE" });
+    expect(calls).toBe(before);
   });
 
   it("rechecks revoked permission at execution and audits failure", async () => {
