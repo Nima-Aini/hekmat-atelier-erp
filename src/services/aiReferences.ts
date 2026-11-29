@@ -19,6 +19,7 @@ type Lookup = keyof typeof lookups;
 
 export async function resolveAIReference(kind: Lookup, label: string, id: unknown, reference?: unknown) {
   if (id != null && id !== "") {
+    if (typeof reference === "string" && reference.trim()) throw new ApiError(400, `برای ${label} فقط نام یا شناسه را بفرستید.`, "AI_RECORD_REFERENCE_CONFLICT");
     assertUuidWithMessage(id, `شناسه ${label} باید یک UUID معتبر باشد.`, "AI_RECORD_UUID_INVALID");
   } else if (typeof reference !== "string" || !reference.trim() || reference.trim().length > 200) {
     throw new ApiError(400, `برای ادامه، ${label} را با نام دقیق یا شماره ثبت‌شده مشخص کنید.`, "AI_RECORD_REFERENCE_REQUIRED");

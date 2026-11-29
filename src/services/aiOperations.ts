@@ -298,17 +298,25 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
   const row = claimed.rows[0] as { operation: string; parameters: Parameters; target_id: string | null } | undefined;
   if (!row) throw new ApiError(409, "این درخواست منقضی شده، قبلاً اجرا شده یا متعلق به شما نیست. وضعیت رکورد را بررسی کنید.", "AI_CONFIRMATION_UNAVAILABLE");
   const context = { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName };
+  let result: unknown;
   try {
     const tool = await authorize(actor, row.operation);
     if ((row.operation === "customer_update" || Object.hasOwn(profileEdits, row.operation)) && !row.parameters.input?.expectedRevision) throw new ApiError(409, "برای این درخواست پیش‌نمایش تازه‌ای تهیه کنید.");
     await logAuditEvent("AI_OPERATION_STARTED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id }, context);
-    const result = await dispatch(tool, row.parameters);
-    await db.execute(sql`UPDATE atelier_ai_actions SET status='succeeded', result=${JSON.stringify(result)}::jsonb, updated_at=now() WHERE id=${id}::uuid`);
-    await logAuditEvent("AI_OPERATION_SUCCEEDED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id }, context);
-    return result;
+    result = await dispatch(tool, row.parameters);
   } catch (error) {
     await db.execute(sql`UPDATE atelier_ai_actions SET status='failed', updated_at=now() WHERE id=${id}::uuid`);
     await logAuditEvent("AI_OPERATION_FAILED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "AI_OPERATION_FAILED" }, context);
     throw error;
   }
+  try {
+    await db.transaction(async tx => {
+      await tx.execute(sql`UPDATE atelier_ai_actions SET status='succeeded', result=${JSON.stringify(result)}::jsonb, updated_at=now() WHERE id=${id}::uuid`);
+      await logAuditEvent("AI_OPERATION_SUCCEEDED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id }, context, tx);
+    });
+  } catch {
+    console.error("ai.action_result_recording_failed", { confirmationId: id, operation: row.operation });
+    throw new ApiError(503, "عملیات اجرا شد، اما ثبت نتیجه در تاریخچه انجام نشد. پیش از تکرار، رکورد را بررسی کنید.", "AI_RESULT_RECORDING_FAILED");
+  }
+  return result;
 }
