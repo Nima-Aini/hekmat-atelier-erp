@@ -161,7 +161,7 @@ type ChatOperation = { operation: string; label: string; mutation: boolean };
 type Schema = Record<string, unknown>;
 
 async function generateStructured<T>(ai: GoogleGenAI, prompt: string, schema: Schema, parse: (value: string) => T, stage: "intent" | "details") {
-  const models = ["gemini-flash-latest", "gemini-3.1-flash-lite"];
+  const models = ["gemini-3.1-flash-lite", "gemini-flash-latest"];
   let modelIndex = 0;
   let corrections = 0;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -187,7 +187,7 @@ async function generateStructured<T>(ai: GoogleGenAI, prompt: string, schema: Sc
         : /timeout|timed out|aborted/i.test(message) ? "timeout"
         : "other";
       console.warn("ai.gemini_provider_failed", { stage, model, status, reason });
-      if ((status === 503 || status === 404) && modelIndex + 1 < models.length) {
+      if ((status === 502 || status === 503 || status === 504 || status === 404) && modelIndex + 1 < models.length) {
         modelIndex++;
         continue;
       }

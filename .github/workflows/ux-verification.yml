@@ -45,7 +45,7 @@ jobs:
             process.exit(0);
           }
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: 20000 } });
-          for (const model of ["gemini-flash-latest", "gemini-3.1-flash-lite"]) {
+          for (const model of ["gemini-3.1-flash-lite", "gemini-flash-latest"]) {
           try {
             const result = await ai.models.generateContent({
               model, contents: "Respond with the word test.",
@@ -68,7 +68,7 @@ jobs:
               : "other";
             const status = Number.isInteger(error?.status) ? error.status : "unknown";
             console.error("Gemini access probe failed", { model, status, reason });
-            if (status !== 503 && status !== 404) break;
+            if (![404, 502, 503, 504].includes(status)) break;
           }
           }
           process.exitCode = 1;
