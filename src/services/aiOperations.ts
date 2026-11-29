@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
-import { ApiError, assertUuid } from "@/lib/apiError";
+import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
 import { assertAIAdministrator, canAccessPermission, type EmployeeContext } from "@/services/access";
 import type { CustomerProfileData } from "@/lib/customerProfile";
 import { resolveAIReference } from "./aiReferences";
@@ -109,7 +109,7 @@ const customerPreviewLabels = {
 } as const;
 
 async function prepareCustomerUpdate(tool: Operation, parameters: Parameters) {
-  assertUuid(parameters.targetId);
+  assertUuidWithMessage(parameters.targetId);
   const { profile } = await dispatch({ ...tool, method: "GET" }, { targetId: parameters.targetId }) as { profile: CustomerProfileData };
   const customer = profile.customer;
   const comparison: Array<{ field: string; before: string | null; after: string | null }> = [];
@@ -159,7 +159,7 @@ const profileEdits: Record<string, { resultKey: string; fields: Record<string, s
 };
 
 async function prepareRecordUpdate(tool: Operation, parameters: Parameters, config: (typeof profileEdits)[string]) {
-  assertUuid(parameters.targetId);
+  assertUuidWithMessage(parameters.targetId);
   const record = (await dispatch({ ...tool, method: "GET" }, { targetId: parameters.targetId }))[config.resultKey];
   if (typeof record?.updatedAt !== "string") throw new ApiError(409, "نسخه رکورد برای پیش‌نمایش قابل بررسی نیست.");
   const comparison: Array<{ field: string; before: string | null; after: string | null }> = [];
@@ -204,7 +204,7 @@ async function resolveOperationParameters(operation: string, parameters: Paramet
     throw new ApiError(400, "شناسه رکورد هدف را در targetId بفرستید.", "AI_DUPLICATE_TARGET");
   }
   if (operation === "wage_pay") {
-    assertUuid(params.salaryId, "شناسه دستمزد باید از پرونده پرسنل انتخاب شود.", "AI_SALARY_ID_INVALID");
+    assertUuidWithMessage(params.salaryId, "شناسه دستمزد باید از پرونده پرسنل انتخاب شود.", "AI_SALARY_ID_INVALID");
     const { rows } = await db.execute(sql`SELECT id FROM personnel_salary_records WHERE id=${params.salaryId}::uuid AND personnel_id=${resolved.targetId}::uuid AND voided_at IS NULL`);
     if (!rows.length) throw new ApiError(404, "دستمزد انتخاب‌شده برای این پرسنل پیدا نشد.", "AI_SALARY_NOT_FOUND");
   }
@@ -275,7 +275,7 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
 }
 export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
   assertAIAdministrator(actor);
-  assertUuid(id, "شناسه تأیید معتبر نیست. پیشنهاد تازه‌ای تهیه کنید.", "AI_CONFIRMATION_ID_INVALID");
+  assertUuidWithMessage(id, "شناسه تأیید معتبر نیست. پیشنهاد تازه‌ای تهیه کنید.", "AI_CONFIRMATION_ID_INVALID");
   await db.transaction(async tx => {
     const cancelled = await tx.execute(sql`UPDATE atelier_ai_actions SET status='cancelled', updated_at=now() WHERE id=${id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='pending' AND expires_at > now() RETURNING id, operation`);
     if (!cancelled.rows.length) throw new ApiError(409, "این پیشنهاد دیگر قابل لغو نیست.", "AI_CONFIRMATION_UNAVAILABLE");
@@ -285,7 +285,7 @@ export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
 
 export async function executeAIOperation(actor: EmployeeContext, id: unknown, confirmed: unknown, phrase?: unknown) {
   assertAIAdministrator(actor);
-  assertUuid(id, "شناسه تأیید معتبر نیست. پیشنهاد تازه‌ای تهیه کنید.", "AI_CONFIRMATION_ID_INVALID");
+  assertUuidWithMessage(id, "شناسه تأیید معتبر نیست. پیشنهاد تازه‌ای تهیه کنید.", "AI_CONFIRMATION_ID_INVALID");
   if (confirmed !== true) throw new ApiError(400, "تأیید صریح عملیات الزامی است.");
   if (phrase !== deliberateConfirmation) {
     const pending = await db.execute(sql`SELECT operation FROM atelier_ai_actions WHERE id=${id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='pending' AND expires_at > now()`);

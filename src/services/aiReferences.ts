@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
-import { ApiError, assertUuid } from "@/lib/apiError";
+import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
 
 const lookups = {
   customer: sql`SELECT s.id, c.name AS label, c.mobile AS reference FROM studio_customers s JOIN customers c ON c.id=s.customer_id`,
@@ -19,7 +19,7 @@ type Lookup = keyof typeof lookups;
 
 export async function resolveAIReference(kind: Lookup, label: string, id: unknown, reference?: unknown) {
   if (id != null && id !== "") {
-    assertUuid(id, `شناسه ${label} باید یک UUID معتبر باشد.`, "AI_RECORD_UUID_INVALID");
+    assertUuidWithMessage(id, `شناسه ${label} باید یک UUID معتبر باشد.`, "AI_RECORD_UUID_INVALID");
   } else if (typeof reference !== "string" || !reference.trim() || reference.trim().length > 200) {
     throw new ApiError(400, `برای ادامه، ${label} را با نام دقیق یا شماره ثبت‌شده مشخص کنید.`, "AI_RECORD_REFERENCE_REQUIRED");
   }

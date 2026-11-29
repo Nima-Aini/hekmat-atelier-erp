@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ApiError, apiError, assertUuid } from "@/lib/apiError";
+import { ApiError, apiError, assertUuidWithMessage } from "@/lib/apiError";
 import { NextResponse } from "next/server";
 import { assertAIAdministrator, getEmployeeContext } from "@/services/access";
 import { queryAIAssistant, chatWithAI, explainAIReadResult } from "@/services/ai";
@@ -29,7 +29,7 @@ export async function POST(req: Request) {
       stage = "execution";
       return NextResponse.json({ success: true, result: await executeAIOperation(actor, body.confirmationId, body.confirmed, body.phrase) });
     }
-    if (body.projectId != null) assertUuid(body.projectId, "شناسه محدوده پروژه معتبر نیست.", "AI_PROJECT_ID_INVALID");
+    if (body.projectId != null) assertUuidWithMessage(body.projectId, "شناسه محدوده پروژه معتبر نیست.", "AI_PROJECT_ID_INVALID");
     const allowedProjectIds = body.projectId ? [body.projectId] : null;
     const unscoped = allowedProjectIds === null;
     const access = { finance: true, wages: true };

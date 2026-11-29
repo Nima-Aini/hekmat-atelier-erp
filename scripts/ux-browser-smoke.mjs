@@ -189,6 +189,22 @@ try {
   assert.ok(saved.ok(), await saved.text());
   const read = await (await page.request.get(`${base}/api/studio/${resource.path}/${record.id}`)).json();
   assert.equal(read[resource.path][resource.field], "یادداشت ویرایش‌شده");
+  if (resource.path === "personnel") {
+   const payroll = await page.request.post(`${base}/api/studio/personnel/${record.id}/salary`, {
+    data: { salaryType: "per_project", rateAmount: 300, unitsCount: 1 },
+   });
+   assert.ok(payroll.ok(), await payroll.text());
+   const salary = (await payroll.json()).salaryRecord;
+   const payment = await ai("prepare_operation", { operation: "wage_pay", parameters: {
+    targetRef: resource.label, params: { salaryId: salary.id }, input: { accountRef: account.code, amount: 300 },
+   } });
+   assert.ok(payment.ok(), await payment.text());
+   const wage = (await payment.json()).confirmation;
+   const paid = await ai("execute_action", { confirmationId: wage.confirmationId, confirmed: true, phrase: wage.requiredPhrase });
+   assert.ok(paid.ok(), await paid.text());
+   const wageFinance = (await (await page.request.get(`${base}/api/atelier/finance`)).json()).data;
+   assert.equal(Number(wageFinance.accounts.find(row => row.id === account.id).balance), 10450);
+  }
  }
 
  // Keep the browser's actual confirmation UI and server dispatch in the test.

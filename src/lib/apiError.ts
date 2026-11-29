@@ -56,7 +56,11 @@ export function apiError(error: unknown, operation = "انجام عملیات") 
   return NextResponse.json({ success: false, error: message, reference: correlationId }, { status });
 }
 
-export function assertUuid(value: unknown, message = "شناسه ارسالی معتبر نیست.", code?: string): asserts value is string {
+export function assertUuid(value: unknown): asserts value is string {
+  assertUuidWithMessage(value);
+}
+
+export function assertUuidWithMessage(value: unknown, message = "شناسه ارسالی معتبر نیست.", code?: string): asserts value is string {
   if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) throw new ApiError(400, message, code);
 }
 
