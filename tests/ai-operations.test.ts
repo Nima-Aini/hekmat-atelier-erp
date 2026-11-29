@@ -36,7 +36,7 @@ describe("authenticated AI operations", () => {
     const id = prepared.confirmation!.id;
     expect(calls).toBe(0);
     await expect(executeAIOperation(actor, id, false)).rejects.toThrow("تأیید");
-    await expect(executeAIOperation({ ...actor, employeeId: "00000000-0000-4000-8000-000000000072" }, id, true)).rejects.toThrow("متعلق");
+    await expect(executeAIOperation({ ...actor, employeeId: "00000000-0000-4000-8000-000000000072" }, id, true)).rejects.toMatchObject({ code: "AI_CONFIRMATION_UNAVAILABLE" });
     await executeAIOperation(actor, id, true);
     expect(calls).toBe(1);
     await expect(executeAIOperation(actor, id, true)).rejects.toThrow("قبلاً");
@@ -83,11 +83,12 @@ describe("authenticated AI operations", () => {
   });
 
   it("rechecks revoked permission at execution and audits failure", async () => {
+    const before = calls;
     const prepared = await prepareAIOperation(actor, "test_write", {});
     const id = prepared.confirmation!.id;
     await expect(executeAIOperation({ ...actor, permissions: new Set(["ai.use"]) }, id, true)).rejects.toThrow("مجاز");
     const audits = await db.select().from(auditLogs).where(eq(auditLogs.entityId, id));
     expect(audits.some(row => row.action === "AI_OPERATION_FAILED")).toBe(true);
-    expect(calls).toBe(1);
+    expect(calls).toBe(before);
   });
 });
