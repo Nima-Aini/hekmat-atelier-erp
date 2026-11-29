@@ -150,9 +150,11 @@ try {
  const invalidConfirmation = await ai("execute_action", { confirmationId: "CTR-invalid", confirmed: true });
  assert.equal((await invalidConfirmation.json()).code, "AI_CONFIRMATION_ID_INVALID");
 
- const finance = (await (await page.request.get(`${base}/api/atelier/finance`)).json()).data;
- const account = finance.accounts[0];
- assert.ok(account, "Disposable finance account required");
+ const createAccount = await page.request.post(`${base}/api/accounts`, {
+  data: { name: "صندوق تست دستیار", code: "AI-UX-CASH", type: "cash", balance: 10000 },
+ });
+ assert.ok(createAccount.ok(), await createAccount.text());
+ const account = (await createAccount.json()).account;
  const financeProposal = await ai("prepare_operation", { operation: "receipt_create", parameters: { input: { ...paymentInput, accountRef: account.code } } });
  assert.equal(financeProposal.status(), 200, await financeProposal.text());
  const receipt = (await financeProposal.json()).confirmation;
@@ -161,6 +163,15 @@ try {
  const postReceipt = () => ai("execute_action", { confirmationId: receipt.confirmationId, confirmed: true, phrase: receipt.requiredPhrase });
  assert.equal((await postReceipt()).status(), 200);
  assert.equal((await postReceipt()).status(), 409);
+ const expenseProposal = await ai("prepare_operation", { operation: "expense_create", parameters: { input: {
+  title: "هزینه تست دستیار", amount: 250, category: "general", paid: true, accountRef: account.code,
+ } } });
+ assert.ok(expenseProposal.ok(), await expenseProposal.text());
+ const expense = (await expenseProposal.json()).confirmation;
+ const postedExpense = await ai("execute_action", { confirmationId: expense.confirmationId, confirmed: true, phrase: expense.requiredPhrase });
+ assert.ok(postedExpense.ok(), await postedExpense.text());
+ const afterFinance = (await (await page.request.get(`${base}/api/atelier/finance`)).json()).data;
+ assert.equal(Number(afterFinance.accounts.find(row => row.id === account.id).balance), 10750);
 
  for (const resource of [
   { operation: "personnel_update", path: "personnel", label: "پرسنل تست دستیار", input: { fullName: "پرسنل تست دستیار", mobile: "09120000668" }, field: "notes" },
