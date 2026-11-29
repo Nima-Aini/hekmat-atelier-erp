@@ -16,6 +16,7 @@ const sourceFields = {
   sourceId: identifier("شناسه منبع دریافت"),
 };
 const accountFields = { accountRef: str("نام دقیق یا کد حساب"), accountId: identifier("شناسه حساب") };
+const paymentMethod: Field = { ...str("روش دریافت یا پرداخت"), values: ["card_transfer", "cash", "pos", "bank_transfer", "online", "other"] };
 
 export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   customer_read: { target: "مشتری" }, customers_list: { query: paging },
@@ -41,9 +42,9 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
     model: str("مدل", 200, true), serialNumber: str("شماره سریال", 200, true), notes: note,
   } },
   customer_task_create: { target: "مشتری", input: { title: req("عنوان خدمت یا پیگیری", 180), notes: note, date: str("زمان سررسید به قالب ISO 8601", 40, true) } },
-  receipt_create: { input: { ...accountFields, ...sourceFields, amount, title: str("عنوان دریافت آزاد"), notes: note } },
+  receipt_create: { input: { ...accountFields, ...sourceFields, amount, title: str("عنوان دریافت آزاد"), paymentMethod, notes: note } },
   expense_create: { input: { ...accountFields, amount, title: req("عنوان هزینه"), category: req("کد دستهٔ هزینه"), paid: { label: "پرداخت شده", type: "boolean", required: true }, notes: note } },
-  wage_pay: { target: "پرسنل", params: { salaryId: identifier("شناسه دستمزد") }, input: { ...accountFields, amount, notes: note } },
+  wage_pay: { target: "پرسنل", params: { salaryId: identifier("شناسه دستمزد") }, input: { ...accountFields, amount, paymentMethod, notes: note } },
 };
 
 export function operationSchema(name: string) {
@@ -81,7 +82,7 @@ function fieldValues(value: unknown, fields: Record<string, Field>, label: strin
       if (typeof item !== "number" || !Number.isFinite(item) || item <= 0 || item >= 1e13) invalid("positive_amount_expected", field.label);
     } else if (typeof item !== "boolean") invalid("boolean_expected", field.label);
   }
-  return data;
+  return Object.fromEntries(Object.entries(data).map(([key, item]) => [key, typeof item === "string" ? item.trim() : item]));
 }
 
 export function parseAIParameters(operation: string, value: unknown, model = false): AIProposalParameters {

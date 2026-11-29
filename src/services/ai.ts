@@ -36,10 +36,7 @@ async function getGeminiApiKey() {
     .where(eq(systemSettings.id, "main_config"))
     .limit(1);
   const key = process.env.GEMINI_API_KEY || settings?.openaiApiKey;
-  if (!key)
-    throw new Error(
-      "کلید Gemini تنظیم نشده است. مقدار GEMINI_API_KEY را فقط در محیط اجرا یا تنظیمات امن وارد کنید.",
-    );
+  if (!key) throw new ApiError(503, "سرویس Gemini هنوز برای این محیط تنظیم نشده است.", "AI_PROVIDER_NOT_CONFIGURED");
   return key;
 }
 function parseGeminiJson(text: string): Record<string, any> {
@@ -164,7 +161,7 @@ type ChatOperation = { operation: string; label: string; mutation: boolean };
 type Schema = Record<string, unknown>;
 
 async function generateStructured<T>(ai: GoogleGenAI, prompt: string, schema: Schema, parse: (value: string) => T, stage: "intent" | "details") {
-  const model = "gemini-2.5-flash";
+  const model = "gemini-flash-latest";
   for (let attempt = 0; attempt < 2; attempt++) {
     let output: string;
     try {

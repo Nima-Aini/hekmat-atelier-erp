@@ -164,9 +164,10 @@ try {
  } });
  assert.ok(reservationResponse.ok(), await reservationResponse.text());
  const reservationId = (await reservationResponse.json()).reservation.id;
- const reservationProposed = await ai("prepare_operation", { operation: "reservation_update", parameters: { targetId: reservationId, input: { title: "رزرو اصلاح‌شده" } } });
+ const reservationProposed = await ai("prepare_operation", { operation: "reservation_update", parameters: { targetRef: "تست مرورگر", targetDate: "2036-06-21", input: { title: "رزرو اصلاح‌شده" } } });
  assert.equal(reservationProposed.status(), 200, await reservationProposed.text());
  const reservationEdit = (await reservationProposed.json()).confirmation;
+ assert.equal(reservationEdit.targetId, reservationId);
  assert.deepEqual(reservationEdit.comparison, [{ field: "عنوان رزرو", before: "رزرو تست مرورگر", after: "رزرو اصلاح‌شده" }]);
  assert.equal((await ai("execute_action", { confirmationId: reservationEdit.id, confirmed: true })).status(), 200);
  const reservationRead = await (await page.request.get(`${base}/api/atelier/reservations/${reservationId}`)).json();

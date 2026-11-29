@@ -19,7 +19,7 @@ export const AI_OPERATIONS: Record<string, Operation> = {
   projects_list: { label: "مشاهده پروژه‌ها", permission: "studio.view", method: "GET", load: () => import("@/app/api/studio/projects/route") },
   personnel_read: { label: "مشاهده پرونده پرسنل و سوابق دستمزد", permission: "studio.personnel.view", method: "GET", load: () => import("@/app/api/studio/personnel/[id]/route") },
   equipment_read: { label: "مشاهده تجهیز و رزروهای آن", permission: "studio.equipment.view", method: "GET", load: () => import("@/app/api/studio/equipment/[id]/route") },
-  customers_list: { label: "مشاهده مشتریان", permission: "studio.customers.view", method: "GET", load: () => import("@/app/api/atelier/customers/route") },
+  customers_list: { label: "مشاهده مشتریان", permission: "studio.customers.view", method: "GET", load: () => import("@/app/api/studio/customers/route") },
   customer_update: { label: "ویرایش مشتری", permission: "studio.customers.edit", method: "PUT", load: () => import("@/app/api/atelier/customers/[id]/route") },
   customer_task_create: { label: "افزودن کار مشتری", permission: "studio.planning.manage", method: "POST", load: () => import("@/app/api/atelier/customers/[id]/tasks/route") },
   contracts_list: { label: "مشاهده قراردادها", permission: "studio.contract.view", method: "GET", load: () => import("@/app/api/atelier/contracts/route") },
@@ -232,6 +232,10 @@ async function resolveOperationParameters(operation: string, parameters: Paramet
     targetLabel = source.label;
   }
   delete input.sourceRef;
+  if (operation === "expense_create") {
+    const { rows } = await db.execute(sql`SELECT title FROM atelier_expense_categories WHERE code=${String(input.category)} AND active=true`);
+    if (!rows.length) throw new ApiError(422, "دستهٔ هزینه پیدا نشد. کد یکی از دسته‌های فعال را مشخص کنید.", "AI_EXPENSE_CATEGORY_NOT_FOUND");
+  }
   if (input.projectId) input.projectId = (await resolveAIReference("project", "پروژه مالی", input.projectId)).id;
   if (input.studioProjectId) input.studioProjectId = (await resolveAIReference("studioProject", "پروژه آتلیه", input.studioProjectId)).id;
   if (operation === "receipt_create" && input.sourceType === "manual" && input.customerId) {
@@ -275,6 +279,7 @@ function creationComparison(operation: string, input: Record<string, unknown>, a
       { field: direction ? "گردش حساب (تومان)" : "هزینه ثبت‌شده (بدون پرداخت)", before: "۰", after: `${direction}${Number(input.amount).toLocaleString("fa-IR")}` },
       ...(accountLabel ? [{ field: "حساب مالی", before: null, after: accountLabel }] : []),
       ...(input.category ? [{ field: "دسته هزینه", before: null, after: String(input.category) }] : []),
+      ...(input.paymentMethod ? [{ field: "روش ثبت", before: null, after: String(input.paymentMethod) }] : []),
       ...(input.notes ? [{ field: "یادداشت", before: null, after: String(input.notes) }] : []),
     ];
   }
@@ -284,9 +289,8 @@ function creationComparison(operation: string, input: Record<string, unknown>, a
 export async function prepareAIOperation(actor: EmployeeContext, operation: string, proposal: unknown) {
   const tool = await authorize(actor, operation);
   if (JSON.stringify(proposal)?.length > 30000) throw new ApiError(400, "حجم درخواست بیش از حد مجاز است.");
-  let parameters = validateOperationProposal(operation, proposal);
-  const { resolved, targetLabel, accountLabel } = await resolveOperationParameters(operation, parameters);
-  parameters = resolved;
+  const proposalParameters = validateOperationProposal(operation, proposal);
+  const { resolved: parameters, targetLabel, accountLabel } = await resolveOperationParameters(operation, proposalParameters);
   if (tool.method === "GET") {
     const query = { ...parameters.query };
     for (const field of ["limit", "pageSize"]) {
