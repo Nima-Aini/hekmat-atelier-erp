@@ -269,6 +269,8 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
   const stored = { ...parameters, input: { ...(change?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
   await db.transaction(async tx => {
     await tx.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${confirmationId}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
+    await logAuditEvent("AI_OPERATION_PREPARED", "ai_operation", confirmationId, { operation, target: parameters.targetId || null }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
+  });
   return { confirmation: { id: confirmationId, confirmationId, targetLabel, label: tool.label, targetId: parameters.targetId || null, amount: preview?.received ?? parameters.input?.amount ?? null, parameters: { input: change ? undefined : parameters.input }, preview: preview ? Object.fromEntries(Object.entries(preview).filter(([key]) => key !== "token")) : null, comparison: change?.comparison ?? null, requiredPhrase: highRiskConsequences[operation] ? deliberateConfirmation : null, consequences: highRiskConsequences[operation] || "با تأیید، تغییر از مسیر ثبت و اعتبارسنجی برنامه اعمال می‌شود." } };
 }
 export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
