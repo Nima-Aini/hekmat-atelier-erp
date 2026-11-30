@@ -127,7 +127,8 @@ const textSchema = (description: string) => ({ type: "string", description });
 function schemaFields(fields: Record<string, Field>) {
   const entries = Object.entries(fields).filter(([, field]) => !field.internal);
   return schemaObject(Object.fromEntries(entries.map(([key, field]) => [key, {
-    type: field.nullable ? [field.type, "null"] : field.type, description: field.label,
+    type: field.nullable ? [field.type, "null"] : field.type,
+    description: field.label + (field.required ? "" : ". فیلد را فقط در صورت اشاره در درخواست فعلی وارد کن. مقدار null فقط برای درخواست صریح پاک‌کردن است."),
     ...(field.values ? { enum: field.values } : {}),
     ...(field.type === "number" ? { minimum: 0.01, maximum: 9999999999999 } : {}),
   }])), entries.filter(([, field]) => field.required).map(([key]) => key));

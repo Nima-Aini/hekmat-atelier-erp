@@ -163,7 +163,17 @@ export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiReque
   });
   const schema = aiDetailSchema(operation);
   const extract = (context: ChatMessage[]) => ai.generate(request, detailPrompt(context), proposalInstruction,
-    raw => parseAIDetail(raw, operation), schema, "details");
+    raw => {
+      const detail = parseAIDetail(raw, operation);
+      const input = detail.parameters?.input;
+      const askedToClear = context.some(message => message.role === "user" &&
+        /(?:حذف|پاک|خالی|بردار|unset|clear|remove)/iu.test(message.content));
+      if (detail.parameters && input && !askedToClear) {
+        detail.parameters.input = Object.fromEntries(Object.entries(input)
+          .filter(([, value]) => value !== null && (typeof value !== "string" || value.trim())));
+      }
+      return detail;
+    }, schema, "details");
   let details = await extract(current);
   const previous = history[lastUserIndex - 1];
   if (!details.value.parameters && previous && previous.role !== "user" && /[؟?]/.test(previous.content) &&

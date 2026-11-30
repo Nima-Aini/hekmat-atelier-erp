@@ -337,12 +337,14 @@ try {
   ["name", "نام جدید تست", "برای مشتری با شماره 09120000666 فقط نام مشتری را دقیقاً به «نام جدید تست» تغییر بده."],
   ["mobile", "09120000667", "شماره همراه مشتری با شماره فعلی 09120000666 را به 09120000667 تغییر بده. فقط شماره همراه."],
  ]) {
-  const prior = (await profileNow()).customer[field];
+  const customerBefore = (await profileNow()).customer;
+  const prior = customerBefore[field];
   const { confirmation, reply, modelUsed } = await ask(message);
   assert.ok(confirmation, `Expected a proposal for the synthetic ${field} change from ${modelUsed}: ${reply}`);
   await confirm.waitFor();
   assert.equal(confirmation.targetId, customerId);
   assert.notEqual(confirmation.confirmationId, customerId);
+  assert.deepEqual(confirmation.comparison.map(change => change.field), [field === "name" ? "نام مشتری" : "شماره همراه"]);
   assert.equal(confirmation.comparison[0].before, prior);
   assert.equal(confirmation.comparison[0].after, value);
   assert.equal((await profileNow()).customer[field], prior);
@@ -373,7 +375,10 @@ try {
    assert.ok(executed.ok(), await executed.text());
    assert.equal((await executed.json()).outcome?.verified, true);
   }
-  assert.equal((await profileNow()).customer[field], value);
+  const customerAfter = (await profileNow()).customer;
+  assert.equal(customerAfter[field], value);
+  assert.equal(customerAfter.email, customerBefore.email);
+  assert.equal(customerAfter[field === "name" ? "mobile" : "name"], customerBefore[field === "name" ? "mobile" : "name"]);
   const audit = await auditPool.query(
    "SELECT action FROM audit_logs WHERE entity_type='ai_operation' AND entity_id=$1",
    [confirmation.confirmationId],
@@ -391,7 +396,11 @@ try {
  const dialog = page.locator(".app-modal");
  await dialog.locator("select").first().selectOption(settings.projectTypes[0].id);
  await dialog.getByLabel("شماره تماس", { exact: false }).fill("09120000667");
+ const lookup = page.waitForResponse(response => response.url().includes("/api/studio/customers?search=09120000667"));
  await dialog.getByRole("button", { name: "بارگذاری پرونده با شماره تماس" }).click();
+ const listing = await lookup;
+ assert.ok(listing.ok(), await listing.text());
+ assert.ok((await listing.json()).customers.some(customer => customer.id === customerId && customer.mobile === "09120000667"));
  await page.waitForFunction(() => Array.from(document.querySelectorAll(".app-modal input")).some(input => input.value === "ux-customer@example.com"));
 
  await page.goto(`${base}/finance`);
