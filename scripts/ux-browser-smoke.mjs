@@ -298,7 +298,9 @@ try {
  assert.equal(ambiguous.status(), 409);
  assert.equal((await ambiguous.json()).code, "AI_RECORD_AMBIGUOUS");
 
+ const providerStatus = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "provider_status");
  await page.goto(`${base}/ai`);
+ assert.ok((await providerStatus).ok());
  const ask = async message => {
   const pending = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "chat", { timeout: 85000 });
   await page.getByLabel("پرسش از دستیار").fill(message);
@@ -323,7 +325,8 @@ try {
   ["mobile", "09120000667", "شماره همراه مشتری با شماره فعلی 09120000666 را به 09120000667 تغییر بده. فقط شماره همراه."],
  ]) {
   const prior = (await profileNow()).customer[field];
-  const { confirmation } = await ask(message);
+  const { confirmation, reply, modelUsed } = await ask(message);
+  assert.ok(confirmation, `Expected a proposal for the synthetic ${field} change from ${modelUsed}: ${reply}`);
   await confirm.waitFor();
   assert.equal(confirmation.targetId, customerId);
   assert.notEqual(confirmation.confirmationId, customerId);

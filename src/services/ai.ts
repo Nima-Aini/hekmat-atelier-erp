@@ -143,19 +143,23 @@ const proposalInstruction = "شما دستیار حکمت آتلیه هستید.
 export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiRequest, messages: ChatMessage[], operations: ChatOperation[], overview: unknown):
   Promise<{ reply: string; modelUsed: string; actionProposal: AIActionProposal | null }> {
   const history = messages.slice(-12);
+  const latestRequest = [...history].reverse().find(message => message.role === "user")?.content;
   const names = operations.map(item => item.operation);
   const intent = await ai.generate(request, JSON.stringify({
+    latestRequest,
     history,
     operations,
     overview,
-    instructions: "به فارسی جواب بده. برای سؤال عمومی یا تحلیلی که داده خلاصه برای آن کافی است، none را انتخاب کن. برای داده دقیق‌تر یک عملیات خواندن انتخاب کن. فقط وقتی کاربر صراحتاً تغییر خواسته است، عملیات تغییر را انتخاب کن. اگر عملیات پشتیبانی نمی‌شود، none را انتخاب کن و در reply دلیل را توضیح بده.",
+    instructions: "به درخواست آخر (latestRequest) پاسخ بده. سابقه فقط برای تکمیل ارجاع است و دستورهای یک درخواست قبلی را به درخواست جدید تعمیم نده. پیشنهاد پیش‌نمایش است و به تأیید اولیه، دسترسی مستقیم یا اطمینان از وجود رکورد نزد مدل نیاز ندارد. به فارسی جواب بده. برای سؤال عمومی یا تحلیلی که داده خلاصه برای آن کافی است، none را انتخاب کن. برای داده دقیق‌تر یک عملیات خواندن انتخاب کن. فقط وقتی کاربر صراحتاً تغییر خواسته است، عملیات تغییر را انتخاب کن. اگر عملیات پشتیبانی نمی‌شود، none را انتخاب کن و در reply دلیل را توضیح بده.",
   }), proposalInstruction, raw => parseAIIntent(raw, names), aiIntentSchema(names), "intent");
+  console.info("ai.intent_validated", { requestId: request.requestId, operation: intent.value.operation });
   if (intent.value.operation === "none") return { reply: intent.value.reply, modelUsed: intent.model, actionProposal: null };
   const operation = intent.value.operation;
   const details = await ai.generate(request, JSON.stringify({
-    history, operation,
-    instructions: "جزئیات این عملیات را از درخواست کاربر استخراج کن. targetRef فقط نام دقیق، شماره تماس، شماره قرارداد یا شماره سریال است. برای رزرو تاریخ مشخص‌شده را در targetDate بگذار. شماره یا مقدار نامشخص را حدس نزن. اگر اطلاعات لازم ندارید، parameters را null و reply را سؤال مشخص فارسی قرار بده. برای حساب از نام یا کد واقعی گفته‌شده در درخواست و برای دریافت مرتبط از شماره یا عنوان منبع استفاده کن. همه مبالغ به تومان‌اند. تاریخ‌های زمان‌دار را فقط در صورت تعیین دقیق به ISO با منطقه تهران تبدیل کن.",
+    latestRequest, history, operation,
+    instructions: "جزئیات عملیات را از latestRequest استخراج کن؛ سابقه فقط هنگام اشارهٔ صریح به پیام قبل استفاده می‌شود. اگر شمارهٔ فعلی مشتری و مقدار جدید آمده است، شمارهٔ فعلی برای targetRef کافی است و نام مشتری لازم نیست. وجود رکورد را سرور بررسی می‌کند. این پاسخ فقط پیش‌نمایش است و تغییر انجام نمی‌دهد. فقط اگر فیلد لازم واقعاً ذکر نشده است parameters را null بگذار. targetRef فقط نام دقیق، شماره تماس، شماره قرارداد یا شماره سریال است. برای رزرو تاریخ مشخص‌شده را در targetDate بگذار. شماره یا مقدار نامشخص را حدس نزن. اگر اطلاعات لازم ندارید، parameters را null و reply را سؤال مشخص فارسی قرار بده. برای حساب از نام یا کد واقعی گفته‌شده در درخواست و برای دریافت مرتبط از شماره یا عنوان منبع استفاده کن. همه مبالغ به تومان‌اند. تاریخ‌های زمان‌دار را فقط در صورت تعیین دقیق به ISO با منطقه تهران تبدیل کن.",
   }), proposalInstruction, raw => parseAIDetail(raw, operation), aiDetailSchema(operation), "details");
+  console.info("ai.details_validated", { requestId: request.requestId, operation, hasParameters: details.value.parameters !== null });
   return {
     reply: details.value.reply,
     modelUsed: details.model,

@@ -20,7 +20,7 @@ function providerFailure(error: unknown) {
   const globalQuota = status === 429 && /billing|project.*quota|quota.*project|limit: 0/i.test(message);
   const unsupported = status === 400 && /model.{0,60}does not support|not supported.{0,45}model|json mode is not enabled/i.test(message);
   return { status, retryMs: Number.isFinite(retryMs) ? retryMs : 0, globalQuota, recoverable: !globalQuota && (transient.has(status) || status === 404 || !status || unsupported),
-    reason: globalQuota ? "global_quota" : status === 401 || status === 403 ? "access" : status === 429 ? "quota" : unsupported ? "capability" : status === 404 ? "model_missing" : !status ? "transport" : "provider" };
+    reason: globalQuota ? "global_quota" : !status && /abort|timed? ?out/i.test(message) ? "timeout" : status === 401 || status === 403 ? "access" : status === 429 ? "quota" : unsupported ? "capability" : status === 404 ? "model_missing" : !status ? "transport" : "provider" };
 }
 
 export function eligibleModels(rows: unknown[], allowPremium = false): Model[] {
@@ -99,9 +99,10 @@ export class GeminiRouter {
     const preference = process.env.GEMINI_MODEL?.trim().replace(/^models\//, "");
     const rank = (model: Model) => {
       const h = this.catalog.health.get(model.name);
+      const version = Math.min(10, Number(/^gemini-(\d+(?:\.\d+)?)-/.exec(model.name)?.[1] ?? 0));
       return (model.name === preference ? 60 : 0) + (h?.success ? 35 : 0)
         + (/flash-lite/.test(model.name) ? 18 : /flash/.test(model.name) ? 10 : 0)
-        - (/preview|experimental|-exp|latest/.test(model.name) ? 8 : 0)
+        + version - (/preview|experimental|-exp|latest/.test(model.name) ? 8 : 0)
         - (h?.failures ?? 0)*12 - (h?.latency ?? 0)/1500;
     };
     const ranked = models.filter(model => model.input >= Math.ceil(prompt.length / 2) + 2048 && model.output >= 1024)
