@@ -155,10 +155,22 @@ export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiReque
   console.info("ai.intent_validated", { requestId: request.requestId, operation: intent.value.operation });
   if (intent.value.operation === "none") return { reply: intent.value.reply, modelUsed: intent.model, actionProposal: null };
   const operation = intent.value.operation;
-  const details = await ai.generate(request, JSON.stringify({
-    latestRequest, history, operation,
-    instructions: "جزئیات عملیات را از latestRequest استخراج کن؛ سابقه فقط هنگام اشارهٔ صریح به پیام قبل استفاده می‌شود. اگر شمارهٔ فعلی مشتری و مقدار جدید آمده است، شمارهٔ فعلی برای targetRef کافی است و نام مشتری لازم نیست. وجود رکورد را سرور بررسی می‌کند. این پاسخ فقط پیش‌نمایش است و تغییر انجام نمی‌دهد. فقط اگر فیلد لازم واقعاً ذکر نشده است parameters را null بگذار. targetRef فقط نام دقیق، شماره تماس، شماره قرارداد یا شماره سریال است. برای رزرو تاریخ مشخص‌شده را در targetDate بگذار. شماره یا مقدار نامشخص را حدس نزن. اگر اطلاعات لازم ندارید، parameters را null و reply را سؤال مشخص فارسی قرار بده. برای حساب از نام یا کد واقعی گفته‌شده در درخواست و برای دریافت مرتبط از شماره یا عنوان منبع استفاده کن. همه مبالغ به تومان‌اند. تاریخ‌های زمان‌دار را فقط در صورت تعیین دقیق به ISO با منطقه تهران تبدیل کن.",
-  }), proposalInstruction, raw => parseAIDetail(raw, operation), aiDetailSchema(operation), "details");
+  const lastUserIndex = history.findLastIndex(message => message.role === "user");
+  const current = lastUserIndex < 0 ? [] : [history[lastUserIndex]];
+  const detailPrompt = (context: ChatMessage[]) => JSON.stringify({
+    latestRequest, history: context, operation,
+    instructions: "جزئیات عملیات را از latestRequest استخراج کن. فقط فیلدهایی را وارد کن که کاربر برای همین تغییر درخواست کرده است. فیلدهای تغییریافته در درخواست قبلی را به این تغییر اضافه نکن. اگر شمارهٔ فعلی مشتری و مقدار جدید آمده است، شمارهٔ فعلی برای targetRef کافی است و نام مشتری لازم نیست. وجود رکورد را سرور بررسی می‌کند. این پاسخ فقط پیش‌نمایش است. اگر فیلد لازم ذکر نشده است و در سابقهٔ همین درخواست هم وجود ندارد، parameters را null بگذار و سؤال دقیق فارسی بپرس. targetRef فقط نام دقیق، شماره تماس، شماره قرارداد یا شماره سریال است. برای رزرو تاریخ مشخص‌شده را در targetDate بگذار. برای حساب از نام یا کد واقعی گفته‌شده در درخواست و برای دریافت مرتبط از شماره یا عنوان منبع استفاده کن. مبالغ به تومان‌اند. تاریخ‌های زمان‌دار را فقط با اطلاعات کافی به ISO با منطقه تهران تبدیل کن.",
+  });
+  const schema = aiDetailSchema(operation);
+  const extract = (context: ChatMessage[]) => ai.generate(request, detailPrompt(context), proposalInstruction,
+    raw => parseAIDetail(raw, operation), schema, "details");
+  let details = await extract(current);
+  const previous = history[lastUserIndex - 1];
+  if (!details.value.parameters && previous && previous.role !== "user" && /[؟?]/.test(previous.content) &&
+      history.slice(0, lastUserIndex - 1).some(message => message.role === "user") && request.remaining > 0 &&
+      !request.signal?.aborted && request.deadline - Date.now() > 3000) {
+    details = await extract(history);
+  }
   console.info("ai.details_validated", { requestId: request.requestId, operation, hasParameters: details.value.parameters !== null });
   return {
     reply: details.value.reply,
