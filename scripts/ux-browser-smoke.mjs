@@ -18,6 +18,17 @@ let fixture;
 if (!liveGemini) {
  fixture = createServer(async (request, response) => {
   try {
+   if (request.method === "GET") {
+    const url = new URL(request.url, "http://127.0.0.1:3311");
+    assert.equal(url.pathname, "/v1beta/models");
+    const next = url.searchParams.has("pageToken");
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+     models: [{ name: next ? "models/gemini-2-test-flash" : "models/gemini-1-test-flash-lite", supportedGenerationMethods: ["generateContent"] }],
+     ...(next ? {} : { nextPageToken: "fixture-next" }),
+    }));
+    return;
+   }
    let body = "";
    for await (const chunk of request) body += chunk;
    const data = JSON.parse(body);
@@ -296,6 +307,13 @@ try {
   assert.ok(answer.ok(), await answer.text());
   return answer.json();
  };
+ await page.route("**/api/ai", async route => {
+  await route.fulfill({ status: 504, contentType: "text/html", body: "<html><h1>Private upstream details</h1></html>" });
+ }, { times: 1 });
+ await page.getByLabel("پرسش از دستیار").fill("آزمون قطعی درگاه");
+ await page.getByRole("button", { name: "ارسال", exact: true }).click();
+ await page.getByText(/سامانه موقتاً در دسترس نیست/).waitFor();
+ assert.equal(await page.getByText(/Unexpected token|Private upstream details/).count(), 0);
  const analysis = await ask("یک پاسخ تحلیلی مختصر بر اساس آمار خلاصه بده. هیچ تغییری انجام نده.");
  assert.ok(analysis.reply);
  assert.equal(analysis.confirmation, undefined);
@@ -314,11 +332,31 @@ try {
   assert.equal((await profileNow()).customer[field], prior);
   await page.screenshot({ path: `/tmp/atelier-ai-confirmation-${field}.png` });
   const sent = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "execute_action");
+  if (field === "mobile") {
+   await page.route("**/api/ai", async route => {
+    const actual = await route.fetch();
+    assert.ok(actual.ok());
+    assert.equal((await actual.json()).outcome?.verified, true);
+    await route.fulfill({ status: 502, contentType: "text/html", body: "<html>upstream closed</html>" });
+   }, { times: 1 });
+  }
   await confirm.click();
   const executed = await sent;
   assert.equal(executed.request().postDataJSON().confirmationId, confirmation.confirmationId);
-  assert.ok(executed.ok(), await executed.text());
-  assert.equal((await executed.json()).outcome?.verified, true);
+  if (field === "mobile") {
+   assert.equal(executed.status(), 502);
+   const check = page.getByRole("button", { name: "استعلام وضعیت عملیات" });
+   await check.waitFor();
+   assert.equal(await confirm.isDisabled(), true);
+   const checked = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "operation_status");
+   await check.click();
+   const status = await checked;
+   assert.equal(status.request().postDataJSON().confirmationId, confirmation.confirmationId);
+   assert.equal((await status.json()).status, "verified");
+  } else {
+   assert.ok(executed.ok(), await executed.text());
+   assert.equal((await executed.json()).outcome?.verified, true);
+  }
   assert.equal((await profileNow()).customer[field], value);
   const audit = await auditPool.query(
    "SELECT action FROM audit_logs WHERE entity_type='ai_operation' AND entity_id=$1",
