@@ -40,42 +40,24 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           node --import tsx --input-type=module <<'JS'
-          import { GoogleGenAI } from "@google/genai";
           import { createRequire } from "node:module";
-          const { geminiModels } = createRequire(import.meta.url)("./src/lib/geminiModel.ts");
+          const { GeminiRouter, geminiRequest } = createRequire(import.meta.url)("./src/services/geminiRouter.ts");
           const key = process.env.GEMINI_API_KEY;
           if (!key) {
             console.log("Gemini access probe skipped: test secret unavailable.");
             process.exit(0);
           }
-          const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: 20000 } });
-          for (const model of geminiModels()) {
           try {
-            const result = await ai.models.generateContent({
-              model, contents: "Respond with the word test.",
-              config: { responseMimeType: "application/json", responseJsonSchema: {
-                type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false,
-              } },
-            });
-            if (typeof JSON.parse(result.text).answer !== "string") throw new Error("Invalid JSON response");
-            console.log("Gemini access probe passed", { model });
-            process.exit(0);
+            const router = new GeminiRouter(key);
+            const result = await router.generate(geminiRequest(), "Return OK in reply.", "Synthetic test only.", JSON.parse, {
+              type: "object", properties: { reply: { type: "string" } }, required: ["reply"],
+            }, "ci_probe");
+            if (result.value.reply !== "OK") throw new Error("Unexpected synthetic response");
+            console.log("Gemini access probe passed", { model: result.model });
           } catch (error) {
-            const message = error instanceof Error ? error.message : "";
-            const reason = /API_KEY_INVALID|API key not valid/i.test(message) ? "invalid_key"
-              : /location is not supported/i.test(message) ? "unsupported_location"
-              : /quota|RESOURCE_EXHAUSTED/i.test(message) ? "quota"
-              : /schema|generationConfig/i.test(message) ? "schema_request"
-              : /timeout|timed out|aborted/i.test(message) ? "timeout"
-              : /not found|NOT_FOUND/i.test(message) ? "model_not_found"
-              : /billing/i.test(message) ? "billing"
-              : "other";
-            const status = Number.isInteger(error?.status) ? error.status : "unknown";
-            console.error("Gemini access probe failed", { model, status, reason });
-            if (![404, 502, 503, 504].includes(status)) break;
+            console.error("Gemini access probe failed", { code: error?.code ?? "PROBE_FAILED" });
+            process.exitCode = 1;
           }
-          }
-          process.exitCode = 1;
           JS
       - run: npm run build
       - name: Install isolated browser test tools

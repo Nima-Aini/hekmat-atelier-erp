@@ -6,7 +6,7 @@ import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
 import { assertAIAdministrator, canAccessPermission, type EmployeeContext } from "@/services/access";
 import type { CustomerProfileData } from "@/lib/customerProfile";
 import { resolveAIReference } from "./aiReferences";
-import type { AIProposalParameters, AIConfirmation, AIFieldChange } from "@/lib/aiActionContract";
+import type { AIProposalParameters, AIConfirmation, AIConfirmationStatus, AIFieldChange } from "@/lib/aiActionContract";
 import { AIProposalValidationError, operationSchema, parseAIParameters } from "./aiProposalSchema";
 import { logAuditEvent } from "@/services/audit";
 
@@ -435,4 +435,21 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
   }
   if (!verified) throw new ApiError(409, "سامانه اجرای عملیات را ثبت کرد، اما نتیجه در بازخوانی تأیید نشد. رکورد را بررسی کنید و عملیات را تکرار نکنید.", "AI_RESULT_VERIFICATION_INCOMPLETE");
   return { result, outcome: { label: tool.label, verified } };
+}
+
+export async function getAIOperationStatus(actor: EmployeeContext, id: unknown): Promise<AIConfirmationStatus> {
+  assertAIAdministrator(actor);
+  assertUuidWithMessage(id, "شناسه تأیید معتبر نیست. پیشنهاد تازه‌ای تهیه کنید.", "AI_CONFIRMATION_ID_INVALID");
+  const { rows } = await db.execute(sql`
+    SELECT a.status, a.expires_at <= now() AS expired,
+      EXISTS (SELECT 1 FROM audit_logs l WHERE l.entity_id = a.id AND l.entity_type = 'ai_operation'
+        AND l.actor_employee_id = a.actor_id AND l.action = 'AI_OPERATION_SUCCEEDED') AS verified
+    FROM atelier_ai_actions a WHERE a.id = ${id}::uuid AND a.actor_id = ${actor.employeeId}::uuid
+  `);
+  const row = rows[0];
+  if (!row) throw new ApiError(404, "این تأییدیه برای حساب شما پیدا نشد.", "AI_CONFIRMATION_UNAVAILABLE");
+  if (row.status === "succeeded") return row.verified ? "verified" : "unverified";
+  if (row.status === "pending") return row.expired ? "expired" : "pending";
+  if (row.status === "processing" || row.status === "cancelled" || row.status === "failed") return row.status;
+  throw new ApiError(503, "وضعیت عملیات در دسترس نیست.", "AI_CONFIRMATION_STATUS_UNAVAILABLE");
 }

@@ -22,4 +22,5 @@ export type AIConfirmation = {
 };
 export type AIConfirmationRequest =
   | { action: "execute_action"; confirmationId: string; confirmed: true; phrase?: string }
-  | { action: "cancel_action"; confirmationId: string };
+  | { action: "cancel_action" | "operation_status"; confirmationId: string };
+export type AIConfirmationStatus = "pending" | "expired" | "processing" | "cancelled" | "failed" | "verified" | "unverified";

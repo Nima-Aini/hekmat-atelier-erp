@@ -18,6 +18,17 @@ let fixture;
 if (!liveGemini) {
  fixture = createServer(async (request, response) => {
   try {
+   if (request.method === "GET") {
+    const url = new URL(request.url, "http://127.0.0.1:3311");
+    assert.equal(url.pathname, "/v1beta/models");
+    const next = url.searchParams.has("pageToken");
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+     models: [{ name: next ? "models/gemini-2-test-flash" : "models/gemini-1-test-flash-lite", supportedGenerationMethods: ["generateContent"] }],
+     ...(next ? {} : { nextPageToken: "fixture-next" }),
+    }));
+    return;
+   }
    let body = "";
    for await (const chunk of request) body += chunk;
    const data = JSON.parse(body);
@@ -145,6 +156,19 @@ try {
  assert.equal((await ai("cancel_action", { confirmationId: abandoned.id })).status(), 200);
  assert.equal((await ai("execute_action", { confirmationId: abandoned.id, confirmed: true })).status(), 409);
  assert.equal(await customerCity(), beforeCity);
+
+ const expired = (await (await propose("اصفهان")).json()).confirmation;
+ await auditPool.query("UPDATE atelier_ai_actions SET expires_at = now() - interval '1 second' WHERE id=$1", [expired.confirmationId]);
+ assert.equal((await (await ai("operation_status", { confirmationId: expired.confirmationId })).json()).status, "expired");
+ assert.equal((await (await ai("execute_action", { confirmationId: expired.confirmationId, confirmed: true })).json()).code, "AI_CONFIRMATION_EXPIRED");
+ assert.equal(await customerCity(), beforeCity);
+ const unauthenticated = await browser.newContext();
+ try {
+  const response = await unauthenticated.request.post(`${base}/api/ai`, {
+   data: { action: "operation_status", confirmationId: expired.confirmationId }, maxRedirects: 0,
+  });
+  assert.ok([401, 403, 307, 308].includes(response.status()), `Anonymous status endpoint returned ${response.status()}`);
+ } finally { await unauthenticated.close(); }
 
  const stale = (await (await propose("تبریز")).json()).confirmation;
  const competingChange = await page.request.put(`${base}/api/atelier/customers/${customerId}`, { data: { city: "کرج" } });
@@ -287,7 +311,9 @@ try {
  assert.equal(ambiguous.status(), 409);
  assert.equal((await ambiguous.json()).code, "AI_RECORD_AMBIGUOUS");
 
+ const providerStatus = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "provider_status");
  await page.goto(`${base}/ai`);
+ assert.ok((await providerStatus).ok());
  const ask = async message => {
   const pending = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "chat", { timeout: 85000 });
   await page.getByLabel("پرسش از دستیار").fill(message);
@@ -296,6 +322,13 @@ try {
   assert.ok(answer.ok(), await answer.text());
   return answer.json();
  };
+ await page.route("**/api/ai", async route => {
+  await route.fulfill({ status: 504, contentType: "text/html", body: "<html><h1>Private upstream details</h1></html>" });
+ }, { times: 1 });
+ await page.getByLabel("پرسش از دستیار").fill("آزمون قطعی درگاه");
+ await page.getByRole("button", { name: "ارسال", exact: true }).click();
+ await page.getByText(/سامانه موقتاً در دسترس نیست/).waitFor();
+ assert.equal(await page.getByText(/Unexpected token|Private upstream details/).count(), 0);
  const analysis = await ask("یک پاسخ تحلیلی مختصر بر اساس آمار خلاصه بده. هیچ تغییری انجام نده.");
  assert.ok(analysis.reply);
  assert.equal(analysis.confirmation, undefined);
@@ -304,22 +337,48 @@ try {
   ["name", "نام جدید تست", "برای مشتری با شماره 09120000666 فقط نام مشتری را دقیقاً به «نام جدید تست» تغییر بده."],
   ["mobile", "09120000667", "شماره همراه مشتری با شماره فعلی 09120000666 را به 09120000667 تغییر بده. فقط شماره همراه."],
  ]) {
-  const prior = (await profileNow()).customer[field];
-  const { confirmation } = await ask(message);
+  const customerBefore = (await profileNow()).customer;
+  const prior = customerBefore[field];
+  const { confirmation, reply, modelUsed } = await ask(message);
+  assert.ok(confirmation, `Expected a proposal for the synthetic ${field} change from ${modelUsed}: ${reply}`);
   await confirm.waitFor();
   assert.equal(confirmation.targetId, customerId);
   assert.notEqual(confirmation.confirmationId, customerId);
+  assert.deepEqual(confirmation.comparison.map(change => change.field), [field === "name" ? "نام مشتری" : "شماره همراه"]);
   assert.equal(confirmation.comparison[0].before, prior);
   assert.equal(confirmation.comparison[0].after, value);
   assert.equal((await profileNow()).customer[field], prior);
   await page.screenshot({ path: `/tmp/atelier-ai-confirmation-${field}.png` });
   const sent = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "execute_action");
+  if (field === "mobile") {
+   await page.route("**/api/ai", async route => {
+    const actual = await route.fetch();
+    assert.ok(actual.ok());
+    assert.equal((await actual.json()).outcome?.verified, true);
+    await route.fulfill({ status: 502, contentType: "text/html", body: "<html>upstream closed</html>" });
+   }, { times: 1 });
+  }
   await confirm.click();
   const executed = await sent;
   assert.equal(executed.request().postDataJSON().confirmationId, confirmation.confirmationId);
-  assert.ok(executed.ok(), await executed.text());
-  assert.equal((await executed.json()).outcome?.verified, true);
-  assert.equal((await profileNow()).customer[field], value);
+  if (field === "mobile") {
+   assert.equal(executed.status(), 502);
+   const check = page.getByRole("button", { name: "استعلام وضعیت عملیات" });
+   await check.waitFor();
+   assert.equal(await confirm.isDisabled(), true);
+   const checked = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "operation_status");
+   await check.click();
+   const status = await checked;
+   assert.equal(status.request().postDataJSON().confirmationId, confirmation.confirmationId);
+   assert.equal((await status.json()).status, "verified");
+  } else {
+   assert.ok(executed.ok(), await executed.text());
+   assert.equal((await executed.json()).outcome?.verified, true);
+  }
+  const customerAfter = (await profileNow()).customer;
+  assert.equal(customerAfter[field], value);
+  assert.equal(customerAfter.email, customerBefore.email);
+  assert.equal(customerAfter[field === "name" ? "mobile" : "name"], customerBefore[field === "name" ? "mobile" : "name"]);
   const audit = await auditPool.query(
    "SELECT action FROM audit_logs WHERE entity_type='ai_operation' AND entity_id=$1",
    [confirmation.confirmationId],
@@ -337,7 +396,11 @@ try {
  const dialog = page.locator(".app-modal");
  await dialog.locator("select").first().selectOption(settings.projectTypes[0].id);
  await dialog.getByLabel("شماره تماس", { exact: false }).fill("09120000667");
+ const lookup = page.waitForResponse(response => response.url().includes("/api/studio/customers?search=09120000667"));
  await dialog.getByRole("button", { name: "بارگذاری پرونده با شماره تماس" }).click();
+ const listing = await lookup;
+ assert.ok(listing.ok(), await listing.text());
+ assert.ok((await listing.json()).customers.some(customer => customer.id === customerId && customer.mobile === "09120000667"));
  await page.waitForFunction(() => Array.from(document.querySelectorAll(".app-modal input")).some(input => input.value === "ux-customer@example.com"));
 
  await page.goto(`${base}/finance`);
