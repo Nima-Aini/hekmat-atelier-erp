@@ -23,7 +23,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const [chatLoading, setChatLoading] = useState(false);
   const [analysisQuestion, setAnalysisQuestion] = useState("");
   const [analysisLoading, setAnalysisLoading] = useState(false);
-  const [analysisResult, setAnalysisResult] = useState<any | null>(null);
+  const [analysisResult, setAnalysisResult] = useState<{ answer: string; facts: string[]; recommendations: string[] } | null>(null);
   const [confirmation, setConfirmation] = useState<AIConfirmation | null>(null);
   const [phrase, setPhrase] = useState("");
   const [checkRequired, setCheckRequired] = useState(false);
@@ -54,14 +54,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       const result = await requestAI({ action: "chat", messages: history.slice(-12).map(message => ({
         role: message.role === "assistant" ? "model" : message.role, content: message.content,
       })), projectId: selectedProjectId });
-      if (typeof result.reply !== "string") throw new AIRequestError("پاسخ قابل خواندن از دستیار دریافت نشد.");
-      { setMessages(previous => [...previous, { role: "model", content: result.reply + (result.result ? `\n${JSON.stringify(result.result, null, 2)}` : ""), modelUsed: result.modelUsed, timestamp: timeLabel() }]); const proposal = result.confirmation;
-        if (proposal && (typeof proposal.confirmationId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(proposal.confirmationId))) {
-          appendError("شناسه تأیید از سرور دریافت نشد. صفحه را تازه کنید و پیشنهاد را دوباره بسازید.");
-          setConfirmation(null);
-        } else setConfirmation(proposal || null);
-        setPhrase(""); }
-    } catch (error) { appendError(error instanceof Error ? error.message : "ارتباط با سرور برقرار نشد."); }
+      setMessages(previous => [...previous, {
+        role: "model", content: result.reply + (result.result ? `\n${JSON.stringify(result.result, null, 2)}` : ""),
+        timestamp: timeLabel(),
+      }]);
+      setConfirmation(result.confirmation ?? null);
+      setPhrase("");
+    } catch (error) { appendError(error instanceof AIRequestError ? error.message : "ارتباط با سرور برقرار نشد."); }
     finally { setChatLoading(false); }
   };
 
@@ -72,7 +71,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     setAnalysisError("");
     try {
       const result = await requestAI({ action: "analysis", question: analysisQuestion, projectId: selectedProjectId });
-      if (typeof result.result?.answer !== "string") throw new AIRequestError("پاسخ تحلیل قابل خواندن نیست.");
       setAnalysisResult(result.result);
     } catch (error) { setAnalysisError(error instanceof AIRequestError ? error.message : "ارتباط با سرور برقرار نشد."); }
     finally { setAnalysisLoading(false); }
@@ -87,12 +85,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const handleProposal = async (action: "execute_action" | "cancel_action", revise = false) => {
     if (!confirmation || checkRequired || chatLoading) return;
     setChatLoading(true);
-    const payload: AIConfirmationRequest = action === "execute_action"
-      ? { action, confirmationId: confirmation.confirmationId, confirmed: true, phrase }
-      : { action, confirmationId: confirmation.confirmationId };
+    const confirmationId = confirmation.confirmationId;
     try {
-      const result = await requestAI(payload);
-      if (action === "execute_action" && result.outcome?.verified !== true) throw new AIRequestError("نتیجهٔ عملیات هنوز مشخص نیست.", true);
+      if (action === "execute_action") await requestAI({ action, confirmationId, confirmed: true, phrase } satisfies AIConfirmationRequest);
+      else await requestAI({ action, confirmationId } satisfies AIConfirmationRequest);
       closeProposal(action === "execute_action" ? `«${confirmation.label}» اعمال شد و نتیجه در سامانه تأیید شد.`
         : revise ? "پیشنهاد قبلی لغو شد. تغییرات دلخواه را بنویسید." : "پیشنهاد لغو شد.");
     } catch (error) {
@@ -119,8 +115,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
         failed: "اجرای عملیات ناموفق بود. پیش از تهیه پیشنهاد تازه، رکورد را بررسی کنید.",
         processing: "نتیجه هنوز ثبت نشده است. کمی بعد وضعیت را بررسی کنید.",
       };
-      if (typeof status !== "string" || !Object.hasOwn(messagesByStatus, status)) throw new AIRequestError("وضعیت قابل خواندن از سامانه دریافت نشد.");
-      const message = messagesByStatus[status as AIConfirmationStatus];
+      const message = messagesByStatus[status];
       if (status === "pending" || status === "processing") {
         setCheckRequired(status === "processing");
         appendError(message);

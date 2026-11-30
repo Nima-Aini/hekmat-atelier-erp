@@ -157,6 +157,19 @@ try {
  assert.equal((await ai("execute_action", { confirmationId: abandoned.id, confirmed: true })).status(), 409);
  assert.equal(await customerCity(), beforeCity);
 
+ const expired = (await (await propose("اصفهان")).json()).confirmation;
+ await auditPool.query("UPDATE atelier_ai_actions SET expires_at = now() - interval '1 second' WHERE id=$1", [expired.confirmationId]);
+ assert.equal((await (await ai("operation_status", { confirmationId: expired.confirmationId })).json()).status, "expired");
+ assert.equal((await (await ai("execute_action", { confirmationId: expired.confirmationId, confirmed: true })).json()).code, "AI_CONFIRMATION_EXPIRED");
+ assert.equal(await customerCity(), beforeCity);
+ const unauthenticated = await browser.newContext();
+ try {
+  const response = await unauthenticated.request.post(`${base}/api/ai`, {
+   data: { action: "operation_status", confirmationId: expired.confirmationId }, maxRedirects: 0,
+  });
+  assert.ok([401, 403, 307, 308].includes(response.status()), `Anonymous status endpoint returned ${response.status()}`);
+ } finally { await unauthenticated.close(); }
+
  const stale = (await (await propose("تبریز")).json()).confirmation;
  const competingChange = await page.request.put(`${base}/api/atelier/customers/${customerId}`, { data: { city: "کرج" } });
  assert.equal(competingChange.status(), 200);
