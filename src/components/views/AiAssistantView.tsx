@@ -28,11 +28,20 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const [phrase, setPhrase] = useState("");
   const [checkRequired, setCheckRequired] = useState(false);
   const [providerMessage, setProviderMessage] = useState("");
+  const [provider, setProvider] = useState<{ configured: boolean; lastModel: string | null; lastSuccess: string | null } | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
   const [analysisError, setAnalysisError] = useState("");
   const chatBottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { if (mode === "chat") chatBottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, mode]);
+
+  useEffect(() => {
+    let active = true;
+    void requestAI({ action: "provider_status" }).then(({ provider }) => {
+      if (active && typeof provider?.configured === "boolean") setProvider(provider);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const appendError = (message: string) => setMessages(previous => [...previous, { role: "model", content: `⚠️ ${message}`, timestamp: timeLabel() }]);
   const handleSendChat = async (suggestion?: string) => {
@@ -128,7 +137,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     try {
       const { provider } = await requestAI({ action: "test_provider" });
       if (typeof provider?.lastModel !== "string") throw new AIRequestError("نتیجه آزمون قابل خواندن نیست.");
-      setProviderMessage(`اتصال Gemini برقرار است. مدل ${provider.lastModel}.`);
+      setProvider(provider);
+      setProviderMessage("ارتباط با Gemini برقرار است.");
     } catch (error) { setProviderMessage(error instanceof AIRequestError ? error.message : "آزمون ارتباط انجام نشد."); }
     finally { setProviderBusy(false); }
   };
@@ -169,14 +179,18 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       </div>
     </section>
 
-    <div className="flex flex-wrap items-center gap-3">
+    <details className="atelier-panel space-y-3 p-4 text-sm">
+      <summary className="cursor-pointer font-bold">تنظیمات اتصال دستیار</summary>
+      <p>انتخاب خودکار مدل Gemini</p>
+      {provider && <p>{provider.configured ? "کلید اتصال در سرور ثبت شده است." : "کلید اتصال در سرور تنظیم نشده است."}</p>}
+      {provider?.lastSuccess && <p>آخرین اتصال موفق {new Date(provider.lastSuccess).toLocaleString("fa-IR")} · {provider.lastModel}</p>}
       <button className="atelier-button-secondary" disabled={providerBusy} onClick={() => void testProvider()}>آزمون اتصال Gemini</button>
-      {providerMessage && <p role="status" className="text-sm">{providerMessage}</p>}
-    </div>
+      {providerMessage && <p role="status">{providerMessage}</p>}
+    </details>
 
     {mode === "chat" && <section className="flex h-[650px] flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70 shadow-2xl">
       <header className="flex items-center justify-between border-b border-slate-800 bg-slate-950/60 px-4 py-3"><div className="flex items-center gap-2 text-xs"><ShieldCheck className="h-4 w-4 text-emerald-400" /><strong className="text-white">دستیار عملیاتی امن</strong><span className="text-emerald-400">تغییر فقط با تأیید شما</span></div><button onClick={() => setMessages([welcome()])} className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-red-400"><Trash2 className="h-3.5 w-3.5" />گفتگوی جدید</button></header>
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">{messages.map((message, index) => { const user = message.role === "user"; return <div key={`${index}-${message.timestamp}`} className={`flex gap-3 ${user ? "flex-row-reverse" : "flex-row"}`}><div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${user ? "bg-blue-600 text-white" : "border border-purple-500/30 bg-purple-600/30 text-purple-300"}`}>{user ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}</div><div className={`max-w-[85%] rounded-2xl p-3.5 text-xs leading-6 ${user ? "rounded-tr-none bg-blue-600 text-white" : "rounded-tl-none border border-slate-800 bg-slate-950 text-slate-200"}`}><p className="whitespace-pre-wrap">{message.content}</p><div className="mt-2 flex justify-between border-t border-slate-800/50 pt-1 text-[9px] opacity-70"><span>{message.timestamp}</span>{message.modelUsed && <span>{message.modelUsed}</span>}</div></div></div>; })}{chatLoading && <div className="flex items-center gap-2 text-xs text-slate-400"><RefreshCw className="h-4 w-4 animate-spin text-purple-400" />در حال تحلیل داده‌های مجاز…</div>}<div ref={chatBottomRef} /></div>
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">{messages.map((message, index) => { const user = message.role === "user"; return <div key={`${index}-${message.timestamp}`} className={`flex gap-3 ${user ? "flex-row-reverse" : "flex-row"}`}><div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${user ? "bg-blue-600 text-white" : "border border-purple-500/30 bg-purple-600/30 text-purple-300"}`}>{user ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}</div><div className={`max-w-[85%] rounded-2xl p-3.5 text-xs leading-6 ${user ? "rounded-tr-none bg-blue-600 text-white" : "rounded-tl-none border border-slate-800 bg-slate-950 text-slate-200"}`}><p className="whitespace-pre-wrap">{message.content}</p><div className="mt-2 flex justify-between border-t border-slate-800/50 pt-1 text-[9px] opacity-70"><span>{message.timestamp}</span></div></div></div>; })}{chatLoading && <div className="flex items-center gap-2 text-xs text-slate-400"><RefreshCw className="h-4 w-4 animate-spin text-purple-400" />در حال بررسی درخواست شما…</div>}<div ref={chatBottomRef} /></div>
       <div className="flex items-center gap-2 overflow-x-auto border-t border-slate-800/80 bg-slate-950/40 px-4 py-2 text-[11px]"><span className="flex shrink-0 items-center gap-1 text-slate-500"><Zap className="h-3 w-3 text-amber-400" />پرسش سریع:</span>{prompts.map(prompt => <button key={prompt} onClick={() => void handleSendChat(prompt)} className="shrink-0 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 text-slate-300 hover:border-red-700">{prompt}</button>)}</div>
       <form onSubmit={event => { event.preventDefault(); void handleSendChat(); }} className="flex items-center gap-2 border-t border-slate-800 bg-slate-950 p-3"><input aria-label="پرسش از دستیار" placeholder="درباره قرارداد، رزرو، برنامه یا تجهیزات بپرسید…" value={chatInput} onChange={event => setChatInput(event.target.value)} disabled={chatLoading || Boolean(confirmation)} className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs text-white focus:border-red-600 focus:outline-none" /><button type="submit" disabled={chatLoading || Boolean(confirmation) || !chatInput.trim()} className="flex shrink-0 items-center gap-2 rounded-xl bg-red-700 px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50"><Send className="h-4 w-4" />ارسال</button></form>
     </section>}

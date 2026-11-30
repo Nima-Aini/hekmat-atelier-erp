@@ -64,7 +64,7 @@ database_created=1
 
 export APP_ENV=test DB_DRIVER=postgres SECURE_COOKIES=false RESTORE_ALLOW_ACTIVATION=false
 export DATABASE_URL="postgresql://$database:$password@127.0.0.1:5432/$database"
-export GEMINI_MODEL="${GEMINI_MODEL:-gemini-3.1-flash-lite}" GEMINI_API_KEY
+export GEMINI_MODEL="${GEMINI_MODEL:-auto}" GEMINI_API_KEY
 export AUTH_SECRET="$password" INITIAL_ADMIN_USERNAME=ux_admin INITIAL_ADMIN_PASSWORD="$password"
 export UX_ADMIN_USERNAME="$INITIAL_ADMIN_USERNAME" UX_ADMIN_PASSWORD="$INITIAL_ADMIN_PASSWORD" UX_DISPOSABLE_DATABASE=true
 export PLAYWRIGHT_MODULE_PATH="$scratch/browser/node_modules/playwright" BACKUP_LOCAL_PATH="$scratch/backups"

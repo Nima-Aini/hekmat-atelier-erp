@@ -5,17 +5,21 @@ import { AIProposalValidationError } from "./aiProposalSchema";
 
 const origin = "https://generativelanguage.googleapis.com";
 type Model = { name: string; input: number; output: number };
-type Health = { failures: number; until: number; latency?: number; success?: number; reason?: string };
+type Health = { failures: number; until: number; latency?: number; success?: number; failedAt?: number; reason?: string };
 type Catalog = { models: Model[]; expires: number; refreshed?: Promise<Model[]>; health: Map<string, Health> };
 const catalogs = new Map<string, Catalog>();
 const transient = new Set([408, 429, 500, 502, 503, 504]);
 function providerFailure(error: unknown) {
   const raw = error && typeof error === "object" && "status" in error ? error.status : undefined;
   const status = typeof raw === "number" ? raw : 0;
+  const headers = error && typeof error === "object" && "headers" in error ? error.headers : undefined;
+  const retryAfter = headers instanceof Headers ? headers.get("retry-after") : null;
+  const retryMs = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000
+    : retryAfter ? Math.max(0, Date.parse(retryAfter) - Date.now()) : 0;
   const message = error instanceof Error ? error.message : "";
   const globalQuota = status === 429 && /billing|project.*quota|quota.*project|limit: 0/i.test(message);
-  const unsupported = status === 400 && /model.{0,45}does not support|not supported.{0,45}model/i.test(message);
-  return { status, globalQuota, recoverable: !globalQuota && (transient.has(status) || status === 404 || !status || unsupported),
+  const unsupported = status === 400 && /model.{0,60}does not support|not supported.{0,45}model|json mode is not enabled/i.test(message);
+  return { status, retryMs: Number.isFinite(retryMs) ? retryMs : 0, globalQuota, recoverable: !globalQuota && (transient.has(status) || status === 404 || !status || unsupported),
     reason: globalQuota ? "global_quota" : status === 401 || status === 403 ? "access" : status === 429 ? "quota" : unsupported ? "capability" : status === 404 ? "model_missing" : !status ? "transport" : "provider" };
 }
 
@@ -91,6 +95,7 @@ export class GeminiRouter {
   async generate<T>(request: GeminiRequest, prompt: string, instructions: string, parse: (value: string) => T, schema?: Record<string, unknown>, stage = "answer") {
     if (request.signal?.aborted || Date.now() >= request.deadline || request.remaining < 1) throw new ApiError(503, "مهلت پاسخ دستیار به پایان رسید. دوباره تلاش کنید.", "AI_DEADLINE");
     const models = await this.models();
+    if (request.signal?.aborted || Date.now() >= request.deadline) throw new ApiError(503, "مهلت پاسخ دستیار به پایان رسید. دوباره تلاش کنید.", "AI_DEADLINE");
     const preference = process.env.GEMINI_MODEL?.trim().replace(/^models\//, "");
     const rank = (model: Model) => {
       const h = this.catalog.health.get(model.name);
@@ -131,7 +136,7 @@ export class GeminiRouter {
         } catch (error) {
           if (request.signal?.aborted) break;
           const malformed = error instanceof AIProposalValidationError;
-          const failure = malformed ? { status: 0, recoverable: true, reason: error.reason } : providerFailure(error);
+          const failure = malformed ? { status: 0, retryMs: 0, recoverable: true, reason: error.reason } : providerFailure(error);
           console.warn("ai.generation_attempt_failed", { requestId: request.requestId, stage, model: model.name, attempts, ...failure, elapsedMs: Date.now()-started });
           if (!failure.recoverable) throw new ApiError(503, "دستیار موقتاً در دسترس نیست. کمی بعد دوباره تلاش کنید.", failure.reason === "access" ? "AI_PROVIDER_ACCESS" : failure.reason === "global_quota" ? "AI_PROVIDER_QUOTA" : "AI_PROVIDER_UNAVAILABLE");
           if (malformed) {
@@ -140,14 +145,14 @@ export class GeminiRouter {
           }
           const old = this.catalog.health.get(model.name);
           const failures = (old?.failures ?? 0) + 1;
-          this.catalog.health.set(model.name, { ...old, failures, until: Date.now()+Math.min(120_000, 8000 * 2**Math.min(failures-1, 4)), reason: failure.reason });
-          if (failure.status === 404) this.catalog.expires = 0;
+          this.catalog.health.set(model.name, { ...old, failures, until: Date.now() + Math.max(Math.min(120_000, 8000 * 2 ** Math.min(failures - 1, 4)), Math.min(failure.retryMs, 300_000)), failedAt: Date.now(), reason: failure.reason });
+          if (failure.status === 404 || failure.reason === "capability") this.catalog.expires = 0;
           const delay = Math.min(350, 50*2**Math.min(attempts,3)) + Math.floor(Math.random()*60);
           if (request.remaining && request.deadline-Date.now()>delay) await new Promise(resolve=>setTimeout(resolve,delay));
         }
       }
     }
-    if (invalid) throw new ApiError(422, invalid.reason === "required_field" ? `برای ادامه، لطفاً ${invalid.label} را مشخص کنید.` : "پیشنهاد نیازمند اصلاح است. نام یا شماره رکورد و تغییر دقیق را در یک پیام بنویسید.", "AI_PROPOSAL_NEEDS_REVISION");
+    if (invalid && (stage === "intent" || stage === "details")) throw new ApiError(422, invalid.reason === "required_field" ? `برای ادامه، لطفاً ${invalid.label} را مشخص کنید.` : "پیشنهاد نیازمند اصلاح است. نام یا شماره رکورد و تغییر دقیق را در یک پیام بنویسید.", "AI_PROPOSAL_NEEDS_REVISION");
     throw new ApiError(503, "ارتباط با دستیار موقتاً برقرار نشد. لطفاً دوباره تلاش کنید.", "AI_PROVIDER_UNAVAILABLE");
   }
 }
