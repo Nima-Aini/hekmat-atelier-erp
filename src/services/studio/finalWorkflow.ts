@@ -118,7 +118,7 @@ type ContractInput = {
 const customFieldTypes = ["text", "textarea", "number", "time", "date"] as const;
 type CustomFieldType = typeof customFieldTypes[number];
 type CustomField = { key: string; label: string; type: CustomFieldType; required: boolean };
-function normalizeProjectFields(value: unknown): CustomField[] {
+export function normalizeProjectFields(value: unknown): CustomField[] {
   if (!Array.isArray(value) || value.length > 30) throw new ApiError(400, "حداکثر ۳۰ فیلد اختصاصی معتبر است.");
   const fields = value.map((field) => {
     if (!field || typeof field !== "object" || Array.isArray(field)) throw new ApiError(400, "ساختار فیلد اختصاصی معتبر نیست.");
@@ -504,12 +504,15 @@ export async function createPendingContract(
     }
     const customerType = type.code;
     if (value.expectedCatalog !== undefined) {
-      const expected = value.expectedCatalog as { id?: unknown; name?: string; description?: string | null; price?: string };
-      assertUuid(expected?.id);
-      const catalog = await tx.execute(sql`SELECT name,description,base_price FROM studio_catalog WHERE id=${expected.id}::uuid AND active FOR SHARE`);
-      const row = catalog.rows[0];
-      if (!row || row.name !== expected.name || row.description !== expected.description || Number(row.base_price) !== Number(expected.price)) {
-        throw new ApiError(409, "خدمت یا قیمت پکیج پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+      const expectedRows = value.expectedCatalog;
+      if (!Array.isArray(expectedRows) || expectedRows.length !== items.length || expectedRows.length > 10) throw new ApiError(400, "فهرست اقلام پیش‌نمایش معتبر نیست.");
+      for (const expected of [...expectedRows].sort((a, b) => String(a?.id).localeCompare(String(b?.id)))) {
+        assertUuid(expected?.id);
+        const catalog = await tx.execute(sql`SELECT name,description,base_price FROM studio_catalog WHERE id=${expected.id}::uuid AND active FOR SHARE`);
+        const row = catalog.rows[0];
+        if (!row || row.name !== expected.name || row.description !== expected.description || Number(row.base_price) !== Number(expected.price)) {
+          throw new ApiError(409, "خدمت یا قیمت پکیج پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+        }
       }
     }
     const customer = value.customerRevision !== undefined

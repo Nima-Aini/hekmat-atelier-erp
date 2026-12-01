@@ -6,7 +6,7 @@ import type { AIFieldChange } from "@/lib/aiActionContract";
 import { formatMoney, getBusinessDateTimeParts, parseReportDateParam, tehranDateTimeToUtc } from "@/lib/dateUtils";
 import { normalizeBusinessText, resolveBusinessPeriod } from "./aiBusinessReads";
 import { resolveAIReference } from "./aiReferences";
-import { assertReservationTimeSlot, calculateContractPricing, listProjectTypes, previewContractTypeMetadata } from "./studio/finalWorkflow";
+import { assertReservationTimeSlot, calculateContractPricing, listProjectTypes, normalizeProjectFields, previewContractTypeMetadata } from "./studio/finalWorkflow";
 
 export const creationOperations = ["customer_create", "reservation_create", "contract_create", "personnel_create", "equipment_create"] as const;
 export type CreationOperation = typeof creationOperations[number];
@@ -43,6 +43,12 @@ function dateLabel(date: Date) {
   return new Intl.DateTimeFormat("fa-IR", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Tehran" }).format(date);
 }
 
+export async function contractTypeSelection(value: string) {
+  const reference = normalizeBusinessText(value);
+  const types = (await listProjectTypes()).filter(type => normalizeBusinessText(type.title) === reference || type.code === reference);
+  if (types.length !== 1) throw new ApiError(422, "نوع قرارداد را با عنوان دقیق یکی از انواع فعال تنظیمات مشخص کنید.");
+  return { type: types[0], fields: normalizeProjectFields(types[0].fieldSchema) };
+}
 export async function getCreationPreview(operation: CreationOperation, provided: Record<string, unknown>) {
   let input: Record<string, unknown>;
   let comparison: AIFieldChange[];
@@ -74,18 +80,37 @@ export async function getCreationPreview(operation: CreationOperation, provided:
       input = { ...customer, title: provided.title, date: date.toISOString(), notes: provided.notes, strictTimeSlot: true };
       comparison.push(item("عنوان رزرو", String(provided.title)));
     } else {
-      const reference = normalizeBusinessText(String(provided.projectTypeRef));
-      const types = (await listProjectTypes()).filter(type => normalizeBusinessText(type.title) === reference || type.code === reference);
-      if (types.length !== 1) throw new ApiError(422, "نوع قرارداد را با عنوان دقیق یکی از انواع فعال تنظیمات مشخص کنید.");
-      const type = types[0];
-      previewContractTypeMetadata(type.fieldSchema, {});
-      const { rows } = await db.execute(sql`SELECT id, name, description, base_price FROM studio_catalog
-        WHERE active AND kind IN ('service', 'package') AND lower(trim(name)) = lower(${String(provided.itemRef)}) LIMIT 2`);
-      if (rows.length !== 1) throw new ApiError(422, "نام دقیق و یکتای یک خدمت یا پکیج فعال را مشخص کنید.");
-      const catalog = rows[0];
-      const { items, total } = calculateContractPricing([{ title: catalog.name, description: catalog.description, quantity: 1, unitPrice: catalog.base_price }]);
-      input = { ...customer, expectedCatalog: { id: catalog.id, name: catalog.name, description: catalog.description, price: String(catalog.base_price) }, projectTypeId: type.id, programDate: date.toISOString(), items, executionLocation: provided.executionLocation, notes: provided.notes };
-      comparison.push(item("نوع قرارداد", type.title), item("خدمت یا پکیج", String(catalog.name)), item("مبلغ کل", formatMoney(total)), item("وضعیت", "پیش‌قرارداد؛ بدون دریافت وجه"));
+      const { type, fields } = await contractTypeSelection(String(provided.projectTypeRef));
+      let suppliedMetadata: unknown = {};
+      if (provided.metadataJson) {
+        try { suppliedMetadata = JSON.parse(String(provided.metadataJson)); }
+        catch { throw new ApiError(422, "فیلدهای اختصاصی قرارداد معتبر نیستند."); }
+      }
+      if (!suppliedMetadata || typeof suppliedMetadata !== "object" || Array.isArray(suppliedMetadata)) throw new ApiError(422, "فیلدهای اختصاصی قرارداد معتبر نیستند.");
+      const typeMetadata = Object.fromEntries(fields.flatMap(field => {
+        const value = (suppliedMetadata as Record<string, unknown>)[field.key];
+        if (typeof value !== "string" || !value.trim()) return [];
+        const dateValue = field.type === "date" ? parseReportDateParam(value) : null;
+        return [[field.key, dateValue ? dateValue.toISOString() : field.type === "number" || field.type === "time" ? normalizeBusinessText(value) : value.trim()]];
+      }));
+      previewContractTypeMetadata(type.fieldSchema, typeMetadata);
+      const catalogRows = (name: string) => db.execute(sql`SELECT id, name, description, base_price FROM studio_catalog
+        WHERE active AND kind IN ('service', 'package') AND lower(trim(name)) = lower(${name}) LIMIT 2`);
+      const reference = String(provided.itemRef);
+      const exact = (await catalogRows(reference)).rows;
+      const selections = exact.length ? [exact] : await Promise.all(reference.split(/[,،]/).map(name => name.trim()).filter(Boolean).slice(0, 11)
+        .map(async name => (await catalogRows(name)).rows));
+      if (!selections.length || selections.length > 10 || selections.some(rows => rows.length !== 1)) {
+        throw new ApiError(422, "نام دقیق و یکتای یک تا ده خدمت یا پکیج فعال را مشخص کنید.");
+      }
+      const catalog = selections.map(rows => rows[0]);
+      if (new Set(catalog.map(row => row.id)).size !== catalog.length) throw new ApiError(422, "خدمت یا پکیج تکراری وارد شده است.");
+      const { items, total } = calculateContractPricing(catalog.map(row => ({ title: row.name, description: row.description, quantity: 1, unitPrice: row.base_price })));
+      input = { ...customer, expectedCatalog: catalog.map(row => ({ id: row.id, name: row.name, description: row.description, price: String(row.base_price) })),
+        projectTypeId: type.id, programDate: date.toISOString(), typeMetadata, items, executionLocation: provided.executionLocation, notes: provided.notes };
+      comparison.push(item("نوع قرارداد", type.title), ...catalog.map((row, i) => item(`قلم ${i + 1}`, `${String(row.name)} · ${formatMoney(String(row.base_price))}`)),
+        ...fields.filter(field => Object.hasOwn(typeMetadata, field.key)).map(field => item(field.label, field.type === "date" ? dateLabel(new Date(typeMetadata[field.key])) : typeMetadata[field.key])),
+        item("مبلغ کل", formatMoney(total)), item("وضعیت", "پیش‌قرارداد؛ بدون دریافت وجه"));
       if (provided.executionLocation) comparison.push(item("محل اجرا", String(provided.executionLocation)));
     }
     input.customerRevision = { studioId: target.id, ...customer };

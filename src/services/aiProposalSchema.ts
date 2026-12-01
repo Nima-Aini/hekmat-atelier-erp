@@ -35,7 +35,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
     title: req("عنوان رزرو", 180), customerRef: req("نام یا شماره مشتری"), date: req("تاریخ و ساعت رزرو", 100), notes: note,
   } },
   contract_create: { input: {
-    customerRef: req("نام یا شماره مشتری"), projectTypeRef: req("نوع قرارداد"), itemRef: req("نام خدمت یا پکیج"),
+    customerRef: req("نام یا شماره مشتری"), projectTypeRef: req("نوع قرارداد"), itemRef: req("نام خدمت یا پکیج", 600), metadataJson: { ...str("فیلدهای اختصاصی قرارداد", 6000), internal: true },
     date: req("تاریخ و ساعت برنامه", 100), executionLocation: str("محل اجرا", 2000, true), notes: note,
   } },
   customer_update: { target: "مشتری", input: {

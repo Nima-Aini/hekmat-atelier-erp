@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { ApiError } from "@/lib/apiError";
 import { assertAIAdministrator, canAccessPermission, type EmployeeContext } from "./access";
 import { normalizeBusinessText } from "./aiBusinessReads";
-import { isCreation, normalizeIranianPhone, type CreationOperation } from "./aiCreations";
+import { contractTypeSelection, isCreation, normalizeIranianPhone, type CreationOperation } from "./aiCreations";
 import { AmbiguousAIReference, findAIReferenceMatches } from "./aiReferences";
 import { AI_OPERATIONS, prepareAIOperation } from "./aiOperations";
 
@@ -43,20 +43,36 @@ async function loadDraft(actor: EmployeeContext) {
   const row = rows[0] as unknown as { id: string; operation: DraftOperation; parameters: Record<string, string>; revision: string };
   return { id: row.id, operation: row.operation, values: row.parameters, revision: row.revision };
 }
-function pendingField(draft: Draft) {
-  return Object.keys(questions[draft.operation]).find(key => !draft.values[key]);
+async function fieldsForDraft(draft: Draft) {
+  const fields = { ...questions[draft.operation] };
+  if (draft.operation === "contract_create" && draft.values.projectTypeRef) {
+    try {
+      const { fields: configured } = await contractTypeSelection(draft.values.projectTypeRef);
+      for (const field of configured) {
+        if (field.required) fields[`meta:${field.key}`] = `${field.label} را وارد کنید.`;
+      }
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      // The persisted contract type may have been changed or disabled.
+      delete draft.values.projectTypeRef;
+    }
+  }
+  return fields;
+}
+function pendingField(draft: Draft, fields = questions[draft.operation]) {
+  return Object.keys(fields).find(key => !draft.values[key]);
 }
 type DraftChoice = { id: string; label: string; hint: string };
-function draftView(draft: Draft, message?: string, choices?: DraftChoice[]) {
-  const missing = pendingField(draft);
-  return { id: draft.id, label: headlines[draft.operation], choices, reply: message ?? (missing ? questions[draft.operation][missing] : "اطلاعات لازم جمع شده است. پیش‌نمایش را بررسی کنید.") };
+function draftView(draft: Draft, message?: string, choices?: DraftChoice[], fields = questions[draft.operation]) {
+  const missing = pendingField(draft, fields);
+  return { id: draft.id, label: headlines[draft.operation], choices, reply: message ?? (missing ? fields[missing] : "اطلاعات لازم جمع شده است. پیش‌نمایش را بررسی کنید.") };
 }
 export async function activeCreationDraft(actor: EmployeeContext) {
   assertAIAdministrator(actor);
   const draft = await loadDraft(actor);
   if (!draft) return null;
   await allowDraft(actor, draft.operation);
-  return draftView(draft);
+  return draftView(draft, undefined, undefined, await fieldsForDraft(draft));
 }
 export async function cancelCreationDraft(actor: EmployeeContext) {
   assertAIAdministrator(actor);
@@ -79,9 +95,10 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
   const draft = await loadDraft(actor);
   if (!draft || draft.id !== draftId) throw new ApiError(409, "پیش‌نویس این گفتگو تغییر کرده یا منقضی شده است. صفحه را تازه کنید.");
   await allowDraft(actor, draft.operation);
-  const current = pendingField(draft);
+  let fields = await fieldsForDraft(draft);
+  const current = pendingField(draft, fields);
   const correction = text.match(/^اصلاح\s+([^:：]+)[:：]\s*(.+)$/u);
-  const key = correction ? Object.keys(questions[draft.operation]).find(name => questions[draft.operation][name].startsWith(correction[1].trim())) : current;
+  const key = correction ? Object.keys(fields).find(name => fields[name].startsWith(correction[1].trim())) : current;
   if (correction && !key) return { draft: draftView(draft, "عنوان فیلد را بررسی کنید. می‌توانید پیش‌نویس را لغو کنید و از ابتدا شروع کنید.") };
   if (selectedCustomer) {
     if (!draft.values.customerRef) throw new ApiError(409, "پیشنهاد انتخاب مشتری در این پیش‌نویس در دسترس نیست.");
@@ -91,7 +108,10 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
     draft.values.customerRef = chosen.reference;
   } else if (key) {
     const value = (correction?.[2] ?? text).trim();
-    if (!value || value.length > 200) return { draft: draftView(draft, "پاسخ کوتاه‌تری برای این فیلد وارد کنید.") };
+    if (!value || value.length > (key === "itemRef" ? 600 : key.startsWith("meta:") ? 1000 : 200)) return { draft: draftView(draft, "پاسخ کوتاه‌تری برای این فیلد وارد کنید.") };
+    if (key === "projectTypeRef" && draft.values.projectTypeRef !== value) {
+      for (const field of Object.keys(draft.values)) if (field.startsWith("meta:")) delete draft.values[field];
+    }
     const combination = key === "customerRef"
       ? normalizeBusinessText(value).match(/^(?:برای\s+)?(.+?)[،,]\s*((?:امروز|فردا|دیروز|\d{4}[/-]).*ساعت.+)$/u)
       : null;
@@ -102,12 +122,13 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
       draft.values[key] = key === "title" ? value.replace(/^برای\s+/u, "") : key === "customerRef" ? value.replace(/^برای\s+/u, "") : value;
     }
   }
+  fields = await fieldsForDraft(draft);
   const { rows } = await db.execute(sql`UPDATE atelier_ai_actions SET parameters=${JSON.stringify(draft.values)}::jsonb,
     updated_at=now(), expires_at=now() + interval '30 minutes'
     WHERE id=${draft.id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='conversation_draft'
     AND expires_at > now() AND xmin::text=${draft.revision} RETURNING xmin::text AS revision`);
   if (!rows.length) throw new ApiError(409, "پیش‌نویس تغییر کرده است. آخرین وضعیت آن را دوباره بررسی کنید.");
-  if (pendingField(draft)) return { draft: draftView(draft) };
+  if (pendingField(draft, fields)) return { draft: draftView(draft, undefined, undefined, fields) };
 
   // Only one concurrent request may promote this draft to a confirmation.
   const claim = await db.execute(sql`UPDATE atelier_ai_actions SET status='conversation_preparing'
@@ -117,7 +138,10 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
   try {
     const prepared = await prepareAIOperation(actor, draft.operation, draft.operation === "customer_update"
       ? { targetRef: draft.values.customerRef, input: { mobile: normalizeIranianPhone(draft.values.mobile) } }
-      : { input: draft.values });
+      : { input: draft.operation === "contract_create" ? {
+        ...Object.fromEntries(Object.entries(draft.values).filter(([key]) => !key.startsWith("meta:"))),
+        metadataJson: JSON.stringify(Object.fromEntries(Object.entries(draft.values).filter(([key]) => key.startsWith("meta:")).map(([key, value]) => [key.slice(5), value]))),
+      } : draft.values });
     await db.execute(sql`DELETE FROM atelier_ai_actions WHERE id=${draft.id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='conversation_preparing'`);
     return { draft: null, ...prepared };
   } catch (error) {
@@ -128,7 +152,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
       return { draft: draftView(draft, "کدام مشتری را انتخاب می‌کنید؟", choices) };
     }
     if (!(error instanceof ApiError)) throw error;
-    const fields = Object.keys(questions[draft.operation]).map(field => questions[draft.operation][field].split(" ")[0]);
-    return { draft: draftView(draft, `${error.message} برای اصلاح، «اصلاح ${fields.join("، ")}: مقدار جدید» را با عنوان یک فیلد وارد کنید.`) };
+    const titles = Object.values(fields).map(label => label.replace(/ چیست.*$| را وارد کنید.*$| را مشخص کنید.*$/u, ""));
+    return { draft: draftView(draft, `${error.message} قالب اصلاح «اصلاح عنوان فیلد: مقدار جدید» است. فیلدها: ${titles.join("، ")}.`) };
   }
 }
