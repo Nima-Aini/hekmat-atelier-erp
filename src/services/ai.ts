@@ -106,13 +106,13 @@ export async function queryAIAssistant(
   ];
   const metrics = {
     projects: context.reports.projects,
-    crm: context.reports.crm,
+    leads: context.reports.crm,
     finance: context.reports.finance,
     today: context.dashboard.today,
     attention: context.dashboard.attention,
     financeCenter: context.financeCenter,
   };
-  const instruction = `شما دستیار فقط‌خواندنی «حکمت آتلیه» هستید. فقط با واژگان فارسی محصول درباره قراردادهای امروز، برنامه‌های فردا، رزروهای نزدیک، تجهیزات اجاره‌ای، پرسنل درگیر و مانده مشتریان توضیح دهید. واژه‌های فنی و نام بخش‌های قدیمی را به کاربر نشان ندهید. هرگز ادعای تغییر داده، ارسال پیامک یا ثبت مالی نکنید. پاسخ JSON با answer، facts، recommendations و assumptions باشد.`;
+  const instruction = `شما دستیار فقط‌خواندنی «حکمت آتلیه» هستید. فقط با واژگان فارسی محصول درباره قراردادهای امروز، برنامه‌های فردا، رزروهای نزدیک، تجهیزات اجاره‌ای، پرسنل درگیر و مانده مشتریان توضیح دهید. واژه‌های فنی و نام بخش‌های قدیمی را به کاربر نشان ندهید. آمار leads سرنخ فروش است و شمار مشتریان نیست. جمع کل قراردادها و مالی بدون بازه را به ماه جاری نسبت ندهید. هرگز ادعای تغییر داده، ارسال پیامک یا ثبت مالی نکنید. پاسخ JSON با answer، facts، recommendations و assumptions باشد.`;
   const result = await router().generate(request,
     `پرسش: ${question.trim()}\nحقایق: ${facts.join("\n")}\nداده scoped: ${JSON.stringify(metrics)}`,
     instruction, raw => parseAnswer(raw, "answer"), answerSchema, "analysis",
@@ -150,7 +150,7 @@ export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiReque
     history,
     operations,
     overview,
-    instructions: "به درخواست آخر (latestRequest) پاسخ بده. سابقه فقط برای تکمیل ارجاع است و دستورهای یک درخواست قبلی را به درخواست جدید تعمیم نده. پیشنهاد پیش‌نمایش است و به تأیید اولیه، دسترسی مستقیم یا اطمینان از وجود رکورد نزد مدل نیاز ندارد. به فارسی جواب بده. برای سؤال عمومی یا تحلیلی که داده خلاصه برای آن کافی است، none را انتخاب کن. برای داده دقیق‌تر یک عملیات خواندن انتخاب کن. فقط وقتی کاربر صراحتاً تغییر خواسته است، عملیات تغییر را انتخاب کن. اگر عملیات پشتیبانی نمی‌شود، none را انتخاب کن و در reply دلیل را توضیح بده.",
+    instructions: "به درخواست آخر (latestRequest) پاسخ بده. سابقه فقط برای تکمیل ارجاع است و دستورهای یک درخواست قبلی را به درخواست جدید تعمیم نده. پیشنهاد پیش‌نمایش است و به تأیید اولیه، دسترسی مستقیم یا اطمینان از وجود رکورد نزد مدل نیاز ندارد. به فارسی جواب بده. آمار leads سرنخ فروش است، نه شمار پرونده مشتری. آمار مالی بدون بازه را به ماه جاری نسبت نده. برای سؤال عمومی یا تحلیلی که داده خلاصه برای آن کافی است، none را انتخاب کن. برای داده دقیق‌تر یک عملیات خواندن انتخاب کن. فقط وقتی کاربر صراحتاً تغییر خواسته است، عملیات تغییر را انتخاب کن. اگر عملیات پشتیبانی نمی‌شود، none را انتخاب کن و در reply دلیل را توضیح بده.",
   }), proposalInstruction, raw => parseAIIntent(raw, names), aiIntentSchema(names), "intent");
   console.info("ai.intent_validated", { requestId: request.requestId, operation: intent.value.operation });
   if (intent.value.operation === "none") return { reply: intent.value.reply, modelUsed: intent.model, actionProposal: null };
@@ -202,7 +202,7 @@ export async function chatWithAI(
   const context = includeOverview ? await atelierContext(coreIds, actorId, unscoped, access) : null;
   const overview = context ? projectReadResult({
     today: context.dashboard.today, attention: context.dashboard.attention,
-    projects: context.reports.projects, crm: context.reports.crm,
+    projects: context.reports.projects, leads: context.reports.crm,
     finance: context.reports.finance, financeCenter: context.financeCenter,
   }) : null;
   return buildAIChatProposal(router(), request, messages, operations, overview);

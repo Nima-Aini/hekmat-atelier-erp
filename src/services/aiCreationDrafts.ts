@@ -5,6 +5,7 @@ import { ApiError } from "@/lib/apiError";
 import { assertAIAdministrator, canAccessPermission, type EmployeeContext } from "./access";
 import { normalizeBusinessText } from "./aiBusinessReads";
 import { isCreation, type CreationOperation } from "./aiCreations";
+import { AmbiguousAIReference, findAIReferenceMatches } from "./aiReferences";
 import { AI_OPERATIONS, prepareAIOperation } from "./aiOperations";
 
 const questions: Record<CreationOperation, Record<string, string>> = {
@@ -26,7 +27,7 @@ export function recognizeCreation(text: string): CreationOperation | undefined {
 }
 async function allowDraft(actor: EmployeeContext, operation: CreationOperation) {
   assertAIAdministrator(actor);
-  if (!await canAccessPermission(actor, AI_OPERATIONS[operation].permission)) throw new ApiError(403, "دسترسی ثبت این رکورد را ندارید.");
+  if (!actor.permissions.has("*") || !await canAccessPermission(actor, AI_OPERATIONS[operation].permission)) throw new ApiError(403, "دسترسی ثبت این رکورد را ندارید.");
 }
 async function loadDraft(actor: EmployeeContext) {
   const { rows } = await db.execute(sql`SELECT id, operation, parameters, xmin::text AS revision FROM atelier_ai_actions
@@ -38,9 +39,10 @@ async function loadDraft(actor: EmployeeContext) {
 function pendingField(draft: Draft) {
   return Object.keys(questions[draft.operation]).find(key => !draft.values[key]);
 }
-function draftView(draft: Draft, message?: string) {
+type DraftChoice = { id: string; label: string; hint: string };
+function draftView(draft: Draft, message?: string, choices?: DraftChoice[]) {
   const missing = pendingField(draft);
-  return { id: draft.id, label: headlines[draft.operation], reply: message ?? (missing ? questions[draft.operation][missing] : "اطلاعات لازم جمع شده است. پیش‌نمایش را بررسی کنید.") };
+  return { id: draft.id, label: headlines[draft.operation], choices, reply: message ?? (missing ? questions[draft.operation][missing] : "اطلاعات لازم جمع شده است. پیش‌نمایش را بررسی کنید.") };
 }
 export async function activeCreationDraft(actor: EmployeeContext) {
   assertAIAdministrator(actor);
@@ -65,19 +67,33 @@ export async function startCreationDraft(actor: EmployeeContext, operation: Crea
   return draftView(draft);
 }
 
-export async function continueCreationDraft(actor: EmployeeContext, text: string) {
+export async function continueCreationDraft(actor: EmployeeContext, draftId: string, text: string, selectedCustomer?: string) {
   assertAIAdministrator(actor);
   const draft = await loadDraft(actor);
-  if (!draft) return null;
+  if (!draft || draft.id !== draftId) throw new ApiError(409, "پیش‌نویس این گفتگو تغییر کرده یا منقضی شده است. صفحه را تازه کنید.");
   await allowDraft(actor, draft.operation);
   const current = pendingField(draft);
   const correction = text.match(/^اصلاح\s+([^:：]+)[:：]\s*(.+)$/u);
   const key = correction ? Object.keys(questions[draft.operation]).find(name => questions[draft.operation][name].startsWith(correction[1].trim())) : current;
   if (correction && !key) return { draft: draftView(draft, "عنوان فیلد را بررسی کنید. می‌توانید پیش‌نویس را لغو کنید و از ابتدا شروع کنید.") };
-  if (key) {
+  if (selectedCustomer) {
+    if (draft.operation === "customer_create" || !draft.values.customerRef) throw new ApiError(409, "پیشنهاد انتخاب مشتری در این پیش‌نویس در دسترس نیست.");
+    const matches = await findAIReferenceMatches("customer", "مشتری", undefined, draft.values.customerRef);
+    const chosen = matches.find(match => match.id === selectedCustomer);
+    if (!chosen?.reference) throw new ApiError(409, "مشتری انتخاب‌شده دیگر در دسترس نیست.");
+    draft.values.customerRef = chosen.reference;
+  } else if (key) {
     const value = (correction?.[2] ?? text).trim();
     if (!value || value.length > 200) return { draft: draftView(draft, "پاسخ کوتاه‌تری برای این فیلد وارد کنید.") };
-    draft.values[key] = value;
+    const combination = key === "customerRef"
+      ? normalizeBusinessText(value).match(/^(?:برای\s+)?(.+?)[،,]\s*((?:امروز|فردا|دیروز|\d{4}[/-]).*ساعت.+)$/u)
+      : null;
+    if (combination) {
+      draft.values.customerRef = combination[1].trim();
+      draft.values.date = combination[2].trim();
+    } else {
+      draft.values[key] = key === "title" ? value.replace(/^برای\s+/u, "") : key === "customerRef" ? value.replace(/^برای\s+/u, "") : value;
+    }
   }
   const { rows } = await db.execute(sql`UPDATE atelier_ai_actions SET parameters=${JSON.stringify(draft.values)}::jsonb,
     updated_at=now(), expires_at=now() + interval '30 minutes'
@@ -98,6 +114,10 @@ export async function continueCreationDraft(actor: EmployeeContext, text: string
   } catch (error) {
     await db.execute(sql`UPDATE atelier_ai_actions SET status='conversation_draft' WHERE id=${draft.id}::uuid
       AND actor_id=${actor.employeeId}::uuid AND status='conversation_preparing'`);
+    if (error instanceof AmbiguousAIReference && error.kind === "customer") {
+      const choices = error.matches.map(match => ({ id: match.id, label: match.label, hint: match.reference ? `پایان شماره ${match.reference.slice(-4)}` : "" }));
+      return { draft: draftView(draft, "کدام مشتری را انتخاب می‌کنید؟", choices) };
+    }
     if (!(error instanceof ApiError)) throw error;
     const fields = Object.keys(questions[draft.operation]).map(field => questions[draft.operation][field].split(" ")[0]);
     return { draft: draftView(draft, `${error.message} برای اصلاح، «اصلاح ${fields.join("، ")}: مقدار جدید» را با عنوان یک فیلد وارد کنید.`) };

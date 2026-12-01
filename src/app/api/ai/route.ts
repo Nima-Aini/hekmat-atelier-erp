@@ -6,7 +6,7 @@ import { queryAIAssistant, chatWithAI, explainAIReadResult, geminiStatus, testGe
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
 import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startCreationDraft } from "@/services/aiCreationDrafts";
-import { readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
+import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
 import { geminiRequest } from "@/services/geminiRouter";
 
 export async function POST(req: Request) {
@@ -29,6 +29,12 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => { throw new ApiError(400, "درخواست دستیار معتبر نیست.", "AI_REQUEST_INVALID"); });
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "درخواست دستیار معتبر نیست.");
     if (body.action === "draft_status") return json({ success: true, draft: await activeCreationDraft(actor) });
+    if (body.action === "draft_choice") {
+      assertUuidWithMessage(body.draftId);
+      assertUuidWithMessage(body.customerId);
+      const next = await continueCreationDraft(actor, body.draftId, "", body.customerId);
+      return json({ success: true, ...next, reply: next.draft?.reply ?? "پیش‌نمایش آماده است." });
+    }
     if (body.action === "draft_cancel") {
       await cancelCreationDraft(actor);
       return json({ success: true });
@@ -64,7 +70,9 @@ export async function POST(req: Request) {
     if (body.action === "business_page") {
       const read = body.kind === "customers" && (body.search == null || typeof body.search === "string" && body.search.length <= 200)
         ? { kind: "customers" as const, search: body.search as string | undefined }
-        : body.kind === "debtors" ? { kind: "debtors" as const } : null;
+        : body.kind === "debtors" ? { kind: "debtors" as const }
+          : isBusinessCollection(body.kind) && (body.filter === undefined || ["today", "tomorrow", "upcoming", "active", "signed", "draft", "cancelled", "maintenance"].includes(body.filter))
+            ? { kind: body.kind, filter: body.filter as string | undefined } : null;
       if (!read || !Number.isInteger(body.page) || body.page < 1 || body.page > 10000) throw new ApiError(400, "صفحهٔ درخواستی معتبر نیست.");
       return json({ success: true, business: await readBusinessInformation(actor, read, allowedProjectIds, body.page) });
     }
@@ -90,8 +98,8 @@ export async function POST(req: Request) {
           const draft = await startCreationDraft(actor, creation);
           return json({ success: true, draft, reply: draft.reply });
         }
-        if (!creation && !/[؟?]|چند|کدام|را نشان|را نمایش|را بگو|تغییر بده|ویرایش کن|حذف کن|ثبت کن|ایجاد کن/.test(latest)) {
-          const next = await continueCreationDraft(actor, latest);
+        if (typeof body.draftId === "string" && !creation && !/[؟?]|چند|کدام|را نشان|را نمایش|را بگو|تغییر بده|ویرایش کن|حذف کن|ثبت کن|ایجاد کن|^سلام$|^ممنون$/.test(latest)) {
+          const next = await continueCreationDraft(actor, body.draftId, latest);
           if (next) return json({ success: true, ...next, reply: next.draft?.reply ?? "پیش‌نمایش آماده است." });
         }
       }

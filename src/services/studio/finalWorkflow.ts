@@ -111,6 +111,8 @@ type ContractInput = {
   paymentMethod?: unknown;
   customerDetails?: unknown;
   expectedRevision?: unknown;
+  customerRevision?: unknown;
+  expectedCatalog?: unknown;
 };
 
 const customFieldTypes = ["text", "textarea", "number", "time", "date"] as const;
@@ -405,6 +407,16 @@ export function previewContractTypeMetadata(fieldSchema: unknown, metadata: Reco
   validateProjectMetadata(metadata, fields, true);
 }
 
+async function matchConfirmedCustomer(tx: Transaction, revision: unknown, name: string, mobile: string) {
+  if (!revision || typeof revision !== "object" || !("studioId" in revision)) throw new ApiError(400, "مرجع مشتری معتبر نیست.");
+  const studioId = revision.studioId;
+  assertUuid(studioId);
+  const [customer] = await tx.select({ id: customers.id, name: customers.name, mobile: customers.mobile }).from(studioCustomers)
+    .innerJoin(customers, eq(studioCustomers.customerId, customers.id)).where(eq(studioCustomers.id, studioId)).for("share").limit(1);
+  if (!customer || customer.name !== name || customer.mobile !== mobile) throw new ApiError(409, "پروندهٔ مشتری پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+  return { id: studioId, customerId: customer.id };
+}
+
 export async function createPendingContract(
   actor: EmployeeContext,
   value: ContractInput,
@@ -491,7 +503,18 @@ export async function createPendingContract(
       if (!account) throw new ApiError(404, "حساب دریافت فعال یافت نشد.");
     }
     const customerType = type.code;
-    const customer = await createStudioCustomer(
+    if (value.expectedCatalog !== undefined) {
+      const expected = value.expectedCatalog as { id?: unknown; name?: string; description?: string | null; price?: string };
+      assertUuid(expected?.id);
+      const catalog = await tx.execute(sql`SELECT name,description,base_price FROM studio_catalog WHERE id=${expected.id}::uuid AND active FOR SHARE`);
+      const row = catalog.rows[0];
+      if (!row || row.name !== expected.name || row.description !== expected.description || Number(row.base_price) !== Number(expected.price)) {
+        throw new ApiError(409, "خدمت یا قیمت پکیج پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+      }
+    }
+    const customer = value.customerRevision !== undefined
+      ? await matchConfirmedCustomer(tx, value.customerRevision, customerName, mobile)
+      : await createStudioCustomer(
       { name: customerName, mobile, customerType },
       tx,
       true,
@@ -1375,7 +1398,7 @@ export async function assertReservationTimeSlot(date: Date, client: typeof db | 
 
 export async function saveReservation(
   actor: EmployeeContext,
-  value: SimpleMoneyInput & { strictTimeSlot?: boolean; expectedRevision?: unknown; status?: unknown; ownerEmployeeId?: unknown; assignedPersonnelId?: unknown; viewerEmployeeIds?: unknown; sharedPersonnelIds?: unknown; managerPersonnelIds?: unknown },
+  value: SimpleMoneyInput & { strictTimeSlot?: boolean; customerRevision?: unknown; expectedRevision?: unknown; status?: unknown; ownerEmployeeId?: unknown; assignedPersonnelId?: unknown; viewerEmployeeIds?: unknown; sharedPersonnelIds?: unknown; managerPersonnelIds?: unknown },
   id?: string,
 ) {
   if (id) await (await import("./reservationAccess")).assertReservationManage(actor, id);
@@ -1406,13 +1429,14 @@ export async function saveReservation(
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`reservation:${key}`}, 0))`);
       const [prior] = await tx.select().from(studioReservations).where(eq(studioReservations.idempotencyKey, key)).limit(1);
       if (prior) { await (await import("./reservationAccess")).assertReservationAccess(actor, prior.id); return { ...prior, remainingAmount: Number(prior.price) - Number(prior.paidAmount) }; }
+      const customer = value.customerRevision !== undefined ? await matchConfirmedCustomer(tx, value.customerRevision, vals.customerName, vals.mobile) : null;
       if (value.strictTimeSlot === true) {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"reservation-slot:" + vals.reservedAt.toISOString()}, 0))`);
         await assertReservationTimeSlot(vals.reservedAt, tx);
       }
       [row] = await tx
         .insert(studioReservations)
-        .values({ ...vals, price: "0", paidAmount: "0", idempotencyKey: key, financialStatus: "not_applicable", status: "pending", createdById: actor.employeeId })
+        .values({ ...vals, ...(customer ? { customerId: customer.customerId } : {}), price: "0", paidAmount: "0", idempotencyKey: key, financialStatus: "not_applicable", status: "pending", createdById: actor.employeeId })
         .returning();
     }
     if (!row) throw new ApiError(404, "رزرو یافت نشد.");

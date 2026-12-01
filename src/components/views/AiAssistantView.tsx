@@ -3,7 +3,7 @@
 import type { AIConfirmation, AIConfirmationRequest, AIConfirmationStatus } from "@/lib/aiActionContract";
 import type { BusinessResult } from "@/lib/aiBusinessContract";
 import { BusinessResultCard } from "./AiBusinessResultCard";
-import { AIRequestError, requestAI } from "@/lib/aiApiClient";
+import { AIRequestError, requestAI, type DraftView } from "@/lib/aiApiClient";
 import React, { useEffect, useRef, useState } from "react";
 import { BarChart3, Bot, MessageSquare, RefreshCw, Send, ShieldCheck, Sparkles, Trash2, User, Zap } from "lucide-react";
 
@@ -27,7 +27,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<{ answer: string; facts: string[]; recommendations: string[]; business?: BusinessResult } | null>(null);
   const [confirmation, setConfirmation] = useState<AIConfirmation | null>(null);
-  const [draft, setDraft] = useState<{ id: string; label: string; reply: string } | null>(null);
+  const [draft, setDraft] = useState<DraftView | null>(null);
   const [phrase, setPhrase] = useState("");
   const [checkRequired, setCheckRequired] = useState(false);
   const [providerMessage, setProviderMessage] = useState("");
@@ -57,7 +57,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     try {
       const result = await requestAI({ action: "chat", messages: history.slice(-12).map(message => ({
         role: message.role === "assistant" ? "model" : message.role, content: message.content,
-      })), projectId: selectedProjectId });
+      })), projectId: selectedProjectId, draftId: draft?.id });
       setMessages(previous => [...previous, {
         role: "model", content: result.reply, business: result.business,
         timestamp: timeLabel(),
@@ -149,6 +149,15 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     {draft && <section className="atelier-panel space-y-2 p-4 text-sm">
       <h3 className="font-bold">{draft.label}</h3>
       <p>{draft.reply}</p>
+      {draft.choices?.map(choice => <button key={choice.id} type="button" className="atelier-button-secondary ml-2" disabled={chatLoading} onClick={async () => {
+        setChatLoading(true);
+        try {
+          const result = await requestAI({ action: "draft_choice", draftId: draft.id, customerId: choice.id });
+          setDraft(result.draft ?? null);
+          setConfirmation(result.confirmation ?? null);
+        } catch (error) { appendError(error instanceof AIRequestError ? error.message : "انتخاب مشتری انجام نشد."); }
+        finally { setChatLoading(false); }
+      }}>{choice.label} {choice.hint}</button>)}
       <button type="button" className="atelier-button-secondary" disabled={chatLoading} onClick={async () => {
         setChatLoading(true);
         try { await requestAI({ action: "draft_cancel" }); setDraft(null); }

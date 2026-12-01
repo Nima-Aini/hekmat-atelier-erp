@@ -207,6 +207,57 @@ try {
  assert.match(debtors.business.table.rows[0][2], /۴۳۲/);
  await page.getByRole("cell", { name: groundedNames[0], exact: true }).last().waitFor();
  await page.screenshot({ path: "/tmp/atelier-grounded-debtors.png" });
+ const contractList = await askGrounded("فهرست قراردادها را نمایش بده");
+ assert.equal(contractList.business.table.rows[0][0], contractSaved.contract.contractNumber);
+ const reservationCount = await askGrounded("چند رزرو داریم؟");
+ assert.match(reservationCount.reply, /۱ رکورد/);
+ const financeAccount = await page.request.post(`${base}/api/accounts`, {
+  data: { name: "صندوق آزمایش گزارش بازه‌ای", code: "AI-PERIOD", type: "cash", balance: 0 },
+ });
+ assert.ok(financeAccount.ok(), await financeAccount.text());
+ const reportAccountId = (await financeAccount.json()).account.id;
+ for (const [paidAt, amount] of [["2026-09-10T12:00:00Z", 12000], ["2026-10-10T12:00:00Z", 34000]]) {
+  const deposit = await page.request.post(`${base}/api/atelier/finance/receipts`, {
+   data: { sourceType: "manual", accountId: reportAccountId, title: "دریافت مصنوعی آزمون بازه", amount, paidAt, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
+  });
+  assert.ok(deposit.ok(), await deposit.text());
+ }
+ const report = await askGrounded("گزارش مالی از 2026/09/01 تا 2026/09/30");
+ const canonicalReport = await page.request.get(`${base}/api/atelier/finance?reportFrom=2026-09-01&reportTo=2026-09-30`);
+ assert.ok(canonicalReport.ok(), await canonicalReport.text());
+ const canonicalTotals = (await canonicalReport.json()).data.reports.totals;
+ assert.equal(canonicalTotals.collected, 12000);
+ assert.match(report.business.metrics.find(metric => metric.label === "وجه دریافت‌شده").value, /۱۲[٬,]۰۰۰/);
+ for (let i = 0; i < 22; i++) {
+  const created = await page.request.post(`${base}/api/studio/customers`, { data: { name: `مشتری آزمون صفحه‌بندی ${i}`, mobile: `091255519${String(i).padStart(2, "0")}` } });
+  assert.ok(created.ok(), await created.text());
+ }
+ const largeList = await askGrounded("فهرست همه مشتری‌ها");
+ assert.equal(largeList.business.table.total, 27);
+ assert.equal(largeList.business.table.rows.length, 25);
+ const continuation = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "business_page");
+ await page.getByRole("button", { name: "نمایش بیشتر", exact: true }).click();
+ const more = await continuation;
+ assert.ok(more.ok(), await more.text());
+ const remaining = (await more.json()).business.table;
+ assert.equal(remaining.rows.length, 2);
+ assert.equal(remaining.total, 27);
+ assert.equal(new Set([...largeList.business.table.rows, ...remaining.rows].flat()).size, 27);
+ const duplicateFixture = await page.request.post(`${base}/api/studio/customers`, {
+  data: { name: groundedNames[1], mobile: "09125551999" },
+ });
+ assert.ok(duplicateFixture.ok(), await duplicateFixture.text());
+ await askGrounded("رزرو جدید ثبت کن");
+ await askGrounded("برای سارا محمدی، ۱۴۱۵/۰۳/۲۲ ساعت ۴ عصر");
+ const ambiguous = await askGrounded("رزرو آزمایشی انتخاب مشتری");
+ assert.equal(ambiguous.draft.choices.length, 2);
+ const choiceResponse = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "draft_choice");
+ await page.getByRole("button", { name: /سارا محمدی پایان شماره ۳۳۳۱|سارا محمدی پایان شماره 1331/ }).click();
+ const choice = await (await choiceResponse).json();
+ assert.ok(choice.confirmation?.comparison.some(row => row.after === "09125551331"));
+ await page.getByRole("button", { name: "لغو", exact: true }).click();
+ await page.getByRole("button", { name: "تأیید و اعمال تغییرات", exact: true }).waitFor({ state: "hidden" });
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_reservations WHERE title=$1", ["رزرو آزمایشی انتخاب مشتری"])).rows[0].count, 0);
  console.log("AI_GROUNDED_BROWSER=passed");
  const response = await page.request.post(`${base}/api/atelier/contracts`, { data: { idempotencyKey: crypto.randomUUID(), projectTypeId: settings.projectTypes[0].id, customerName: "تست مرورگر", mobile: "09120000666", programDate: "2035-06-20T20:30:00Z", items: [{ title: "تست", unitPrice: 10000 }] } });
  const body = await response.json(); assert.equal(body.success, true, JSON.stringify(body));

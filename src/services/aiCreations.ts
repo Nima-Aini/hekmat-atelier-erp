@@ -76,7 +76,7 @@ export async function getCreationPreview(operation: CreationOperation, provided:
       if (rows.length !== 1) throw new ApiError(422, "نام دقیق و یکتای یک خدمت یا پکیج فعال را مشخص کنید.");
       const catalog = rows[0];
       const { items, total } = calculateContractPricing([{ title: catalog.name, description: catalog.description, quantity: 1, unitPrice: catalog.base_price }]);
-      input = { ...customer, projectTypeId: type.id, programDate: date.toISOString(), items, executionLocation: provided.executionLocation, notes: provided.notes };
+      input = { ...customer, expectedCatalog: { id: catalog.id, name: catalog.name, description: catalog.description, price: String(catalog.base_price) }, projectTypeId: type.id, programDate: date.toISOString(), items, executionLocation: provided.executionLocation, notes: provided.notes };
       comparison.push(item("نوع قرارداد", type.title), item("خدمت یا پکیج", String(catalog.name)), item("مبلغ کل", formatMoney(total)), item("وضعیت", "پیش‌قرارداد؛ بدون دریافت وجه"));
       if (provided.executionLocation) comparison.push(item("محل اجرا", String(provided.executionLocation)));
     }

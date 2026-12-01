@@ -2,10 +2,11 @@ import { and, eq, exists, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { customers, studioCustomers, studioProjects } from "@/db/schema";
 import { ApiError } from "@/lib/apiError";
-import type { BusinessRead, BusinessResult } from "@/lib/aiBusinessContract";
+import type { BusinessCollection, BusinessRead, BusinessResult } from "@/lib/aiBusinessContract";
 import { formatDateRangeJalali, formatMoney, formatNumber, getBusinessDateTimeParts, getBusinessWeekday, getEndOfDayJalali, getJalaliMonthLength, getJalaliPresetRange, getStartOfDayJalali, gregorianToJalali, jalaliToGregorian, parseReportDateParam, tehranDateTimeToUtc, toLatinDigits } from "@/lib/dateUtils";
 import { assertAIAdministrator, canAccessPermission, getScopedProjectIds, type EmployeeContext } from "./access";
 import { getAtelierFinanceCenter } from "./studio/financeCenter";
+import { readAICollection } from "./aiBusinessCollections";
 import { listStudioCustomers } from "./studio/customerService";
 
 export const normalizeBusinessText = (text: string) => toLatinDigits(text)
@@ -21,6 +22,16 @@ export function recognizeBusinessRead(message: string): BusinessRead | undefined
     ?? text.match(/مشتری\s+(?:به نام|بنام|با نام)\s+(.+?)(?:\s+(?:را|رو))?\s+(?:پیدا کن|جستجو کن)[؟?!.]*$/);
   if (search?.[1] && search[1].length <= 200) return { kind: "customers", search: search[1] };
   if (customerWord.test(text) && /(?:اسم|نام)\s+(?:همه\s*[ٔی]?\s*)?مشتری|فهرست|لیست|همه مشتری/.test(text)) return { kind: "customers" };
+  const collection = [[/قرارداد/, "contracts"], [/رزرو/, "reservations"], [/پرسنل|کارکنان/, "personnel"], [/تجهیزات|تجهیز داریم/, "equipment"]] as const;
+  const found = collection.find(([pattern]) => pattern.test(text))?.[1];
+  if (found && /چند|شمار|تعداد|فهرست|لیست|نمایش|بگو|داریم/.test(text) &&
+      !/بدهی|مانده|سود|حقوق|دستمزد|تعارض|تداخل|نیاز|تحلیل|گزارش مالی|خالی|آزاد/.test(text)) {
+    const filter = found === "contracts" ? /لغو|ابطال/.test(text) ? "cancelled" : /پیش قرارداد|پیش‌نویس|پیش نویس/.test(text) ? "draft" :
+      /فعال|تأیید|تایید/.test(text) ? "signed" : /امروز/.test(text) ? "today" : /فردا/.test(text) ? "tomorrow" : /آینده|نزدیک/.test(text) ? "upcoming" : undefined
+      : found === "reservations" ? /امروز/.test(text) ? "today" : /فردا/.test(text) ? "tomorrow" : /آینده|نزدیک/.test(text) ? "upcoming" : undefined
+      : found === "personnel" && /فعال/.test(text) ? "active" : found === "equipment" && /سرویس|تعمیر/.test(text) ? "maintenance" : undefined;
+    return { kind: found, count: /چند|تعداد|شمار/.test(text), filter };
+  }
   if (/وضعیت مالی|عملکرد مالی|گزارش مالی|جریان نقد|دریافتی|پرداختی|سودآوری|درآمد|هزینه ها/.test(text)) return { kind: "finance", period: text };
 }
 
@@ -62,8 +73,15 @@ export function resolveBusinessPeriod(question: string) {
 }
 
 const pageSize = 25;
+const collections: BusinessCollection[] = ["contracts", "reservations", "personnel", "equipment"];
+export function isBusinessCollection(kind: unknown): kind is BusinessCollection {
+  return typeof kind === "string" && collections.some(collection => collection === kind);
+}
 export async function readBusinessInformation(actor: EmployeeContext, read: BusinessRead, projectIds: string[] | null, page = 1): Promise<BusinessResult> {
   assertAIAdministrator(actor);
+  if (read.kind === "contracts" || read.kind === "reservations" || read.kind === "personnel" || read.kind === "equipment") {
+    return readAICollection(actor, read, projectIds, page, pageSize);
+  }
   const customerRead = read.kind === "customer_count" || read.kind === "customers";
   if (!await canAccessPermission(actor, customerRead ? "studio.customers.view" : "studio.finance.view", projectIds?.[0])) {
     throw new ApiError(403, "دسترسی مشاهدهٔ این اطلاعات را ندارید.");
@@ -114,6 +132,9 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
         rows: rows.slice((page - 1) * pageSize, page * pageSize).map(row => [row.name, formatNumber(row.count), formatMoney(row.total), row.due ? formatDateRangeJalali(row.due, row.due) : "تعیین نشده", formatMoney(row.overdue)]) },
     };
   }
+  if (read.kind !== "finance") throw new ApiError(400, "نوع گزارش معتبر نیست.");
+  if (!await canAccessPermission(actor, "studio.finance.reports", projectIds?.[0])) throw new ApiError(403, "دسترسی مشاهدهٔ گزارش مالی را ندارید.");
+  const canProfit = await canAccessPermission(actor, "studio.finance.profit_view", projectIds?.[0]);
   const range = resolveBusinessPeriod(read.period);
   const finance = await getAtelierFinanceCenter(projectIds, !projectIds, range);
   const totals = finance.reports.totals;
@@ -122,7 +143,8 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
     metrics: [
       { label: "درآمد شناسایی‌شدهٔ قراردادها", value: formatMoney(totals.recognizedRevenue) },
       { label: "وجه دریافت‌شده", value: formatMoney(totals.collected) }, { label: "وجه پرداخت‌شده", value: formatMoney(totals.paid) },
-      { label: "هزینه ثبت‌شده", value: formatMoney(totals.postedExpenses) }, { label: "سود برآوردی قراردادها", value: formatMoney(totals.estimatedContractProfit) },
+      { label: "هزینه ثبت‌شده", value: formatMoney(totals.postedExpenses) },
+      ...(canProfit ? [{ label: "سود برآوردی قراردادها", value: formatMoney(totals.estimatedContractProfit) }] : []),
       { label: "خالص جریان وجه نقد", value: formatMoney(totals.collected - totals.paid) },
       ...(!projectIds ? [{ label: "مانده حساب‌ها در زمان گزارش", value: formatMoney(finance.summary.liquidity) }] : []),
     ],

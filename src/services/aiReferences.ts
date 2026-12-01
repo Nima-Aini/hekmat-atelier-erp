@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { parseReportDateParam, toLatinDigits } from "@/lib/dateUtils";
+import { parseReportDateParam } from "@/lib/dateUtils";
 import { db } from "@/db";
 import { normalizeBusinessText } from "./aiBusinessReads";
 import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
@@ -19,7 +19,14 @@ const lookups = {
 };
 type Lookup = keyof typeof lookups;
 
-export async function resolveAIReference(kind: Lookup, label: string, id: unknown, reference?: unknown, date?: string) {
+type ReferenceMatch = { id: string; label: string; reference: string | null };
+export class AmbiguousAIReference extends ApiError {
+  constructor(public readonly kind: Lookup, public readonly matches: ReferenceMatch[], message: string) {
+    super(409, message, "AI_RECORD_AMBIGUOUS");
+  }
+}
+
+export async function findAIReferenceMatches(kind: Lookup, label: string, id: unknown, reference?: unknown, date?: string): Promise<ReferenceMatch[]> {
   if (id != null && id !== "") {
     if (typeof reference === "string" && reference.trim()) throw new ApiError(400, `برای ${label} فقط نام یا شناسه را بفرستید.`, "AI_RECORD_REFERENCE_CONFLICT");
     assertUuidWithMessage(id, `شناسه ${label} باید یک UUID معتبر باشد.`, "AI_RECORD_UUID_INVALID");
@@ -39,17 +46,18 @@ export async function resolveAIReference(kind: Lookup, label: string, id: unknow
   const exact = sql`(${name}=lower(${referenceText}) OR ${ref}=lower(${referenceText})
     ${/^09\d{9}$/.test(phone) ? sql`OR regexp_replace(${ref}, '[^0-9+]', '', 'g') IN (${phone}, ${"+98" + phone.slice(1)}, ${"0098" + phone.slice(1)}, ${"98" + phone.slice(1)})` : sql``}
     ${reservationName ? sql`OR ${reservationName}=lower(${referenceText})` : sql``})`;
-  const query = (match: ReturnType<typeof sql>) => db.execute(sql`SELECT id, label FROM (${lookups[kind]}) AS records WHERE ${match} ${dateFilter} ORDER BY id LIMIT 2`);
+  const query = (match: ReturnType<typeof sql>) => db.execute(sql`SELECT id, label, reference FROM (${lookups[kind]}) AS records WHERE ${match} ${dateFilter} ORDER BY id LIMIT 8`);
   const initial = await query(typeof id === "string" && id ? sql`id=${id}::uuid` : exact);
   const allowPartial = ["customer", "coreCustomer", "contract", "reservation", "personnel", "equipment", "studioProject"].includes(kind);
   const rows = initial.rows.length || id || !allowPartial || referenceText.length < 2 || /^[-+() 0-9]+$/.test(referenceText)
     ? initial.rows : (await query(sql`(strpos(${name}, lower(${referenceText})) > 0
       ${reservationName ? sql`OR strpos(${reservationName}, lower(${referenceText})) > 0` : sql``})`)).rows;
-  if (rows.length !== 1) {
-    throw new ApiError(rows.length ? 409 : 404, rows.length
-      ? `چند رکورد برای ${label} پیدا شد. ${kind === "reservation" ? "شماره تماس و تاریخ رزرو را مشخص کنید." : "شماره تماس، کد یا شناسهٔ دقیق رکورد انتخابی را مشخص کنید."}`
-      : `${label} در سوابق فعال سامانه پیدا نشد. نام یا شماره را بررسی کنید.`,
-    rows.length ? "AI_RECORD_AMBIGUOUS" : "AI_RECORD_NOT_FOUND");
-  }
-  return { id: String(rows[0].id), label: String(rows[0].label) };
+  return rows.map(row => ({ id: String(row.id), label: String(row.label), reference: typeof row.reference === "string" ? row.reference : null }));
+}
+
+export async function resolveAIReference(kind: Lookup, label: string, id: unknown, reference?: unknown, date?: string) {
+  const matches = await findAIReferenceMatches(kind, label, id, reference, date);
+  if (!matches.length) throw new ApiError(404, `${label} در سوابق فعال سامانه پیدا نشد. نام یا شماره را بررسی کنید.`, "AI_RECORD_NOT_FOUND");
+  if (matches.length > 1) throw new AmbiguousAIReference(kind, matches, `چند رکورد برای ${label} پیدا شد. شماره تماس یا کد رکورد موردنظر را مشخص کنید.`);
+  return { id: matches[0].id, label: matches[0].label };
 }
