@@ -38,7 +38,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   daily_visit_create: { input: { customerRef: req("نام یا شماره مشتری"), title: req("عنوان یا آیتم فعال مراجعه", 180), date: req("تاریخ و ساعت مراجعه", 100), notes: note } },
   customer_create: { input: { name: req("نام مشتری", 180), mobile: req("شماره همراه", 32) } },
   reservation_create: { input: {
-    title: req("عنوان رزرو", 180), customerRef: req("نام یا شماره مشتری"), date: req("تاریخ و ساعت رزرو", 100), duration: str("مدت رزرو به دقیقه", 32), notes: note,
+    title: req("عنوان رزرو", 180), customerRef: req("نام یا شماره مشتری"), date: req("تاریخ و ساعت رزرو", 100), duration: str("مدت رزرو به دقیقه", 32), personnelRef: str("پرسنل رزرو"), equipmentRefs: str("نام تجهیزات رزرو جدا با ویرگول", 500), managerRefs: str("مدیران رزرو جدا با ویرگول", 500), notes: note,
   } },
   contract_create: { input: {
     customerRef: req("نام یا شماره مشتری"), projectTypeRef: req("نوع قرارداد"), itemRef: str("نام خدمت یا پکیج", 600), manualTitle: str("عنوان قلم دستی", 160), manualAmount: str("قیمت قلم دستی به تومان", 60), discount: str("تخفیف ثابت به تومان", 60), discountPercent: str("درصد تخفیف", 12), expectedDeposit: str("بیعانه موردانتظار به تومان", 60), installmentDates: str("تاریخ صریح هر قسط به ترتیب، جداشده با ویرگول", 900), metadataJson: { ...str("فیلدهای اختصاصی قرارداد", 6000), internal: true },
@@ -51,7 +51,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   } },
   contract_approve: { target: "پیش‌قرارداد", input: { ...accountFields, paymentMethod, depositReceipt: str("مبلغ بیعانه‌ای که صریحاً درخواست ثبت دریافت آن شده است", 60) } },
   contract_cancel: { target: "قرارداد", input: { reason: req("دلیل ابطال", 2000) } },
-  contract_update: { target: "قرارداد", input: { notes: note, executionLocation: str("محل اجرا", 2000, true) } },
+  contract_update: { target: "قرارداد", input: { notes: note, executionLocation: str("محل اجرا", 2000, true), programDate: str("تاریخ و ساعت شروع برنامه", 100), programEndDate: str("تاریخ و ساعت پایان برنامه", 100), termsAndConditions: str("شرایط قرارداد", 2000, true) } },
   reservation_update: { target: "رزرو", dated: true, input: { title: str("عنوان رزرو", 180), date: str("تاریخ و ساعت جدید رزرو", 100), notes: note } },
   personnel_create: { input: { fullName: req("نام کامل پرسنل", 180), mobile: req("شماره همراه", 32), primaryRole: req("نقش کاری", 80) } },
   equipment_create: { input: { title: req("نام تجهیز", 180), category: req("دستهٔ تجهیز", 80) } },
@@ -61,6 +61,9 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
     model: str("مدل", 200, true), serialNumber: str("شماره سریال", 200, true), notes: note,
   } },
   customer_task_create: { target: "مشتری", input: { title: req("عنوان خدمت یا پیگیری", 180), notes: note, date: str("زمان سررسید به قالب ISO 8601", 40, true) } },
+  customer_task_update: { target: "مشتری", input: { taskRef: req("عنوان پیگیری موجود", 180), title: str("عنوان جدید", 180),
+    status: { ...choice("وضعیت پیگیری", ["pending", "done", "cancelled"]), required: false }, notes: note, date: str("موعد پیگیری", 100, true) } },
+  installment_pay: { target: "قرارداد", input: { ...accountFields, amount, installmentRef: req("عنوان دقیق قسط یا شماره قسط"), paymentMethod: { ...paymentMethod, required: true } } },
   receipt_create: { input: { ...accountFields, ...sourceFields, amount, title: str("عنوان دریافت آزاد"), paymentMethod, notes: note } },
   expense_create: { input: { ...accountFields, amount, title: req("عنوان هزینه"), category: req("کد دستهٔ هزینه"), paid: { label: "پرداخت شده", type: "boolean", required: true }, notes: note } },
   wage_pay: { target: "پرسنل", params: { salaryId: identifier("شناسه دستمزد") }, input: { ...accountFields, amount, paymentMethod, notes: note } },

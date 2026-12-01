@@ -4,9 +4,8 @@ import { db } from "@/db";
 import { ApiError } from "@/lib/apiError";
 import { assertAIAdministrator, canAccessPermission, type EmployeeContext } from "./access";
 import { normalizeBusinessText } from "./aiBusinessReads";
-import { contractTypeSelection, isCreation, normalizeIranianPhone, readCreationDate, type CreationOperation } from "./aiCreations";
+import { contractTypeSelection, getCreationPreview, isCreation, normalizeIranianPhone, readCreationDate, type CreationOperation } from "./aiCreations";
 import { AmbiguousAIReference, findAIReferenceMatches } from "./aiReferences";
-import { assertReservationTimeSlot } from "./studio/finalWorkflow";
 import { getBusinessDateTimeParts } from "@/lib/dateUtils";
 import { AI_OPERATIONS, prepareAIOperation } from "./aiOperations";
 
@@ -109,17 +108,16 @@ export function startContractFields(text: string) {
 async function reservationAlternatives(draft: Draft) {
   if (!draft.values.date) return [];
   const start = readCreationDate(draft.values.date);
-  const duration = Number(draft.values.duration || 0);
   const businessDay = getBusinessDateTimeParts(start);
   const options = [];
   for (let steps = 1; steps <= 12 && options.length < 3; steps++) {
     const option = new Date(+start + steps * 30 * 60000);
     if (getBusinessDateTimeParts(option).day !== businessDay.day) break;
     try {
-      await assertReservationTimeSlot(option, db, undefined, duration ? new Date(+option + duration * 60000) : null);
+      await getCreationPreview("reservation_create", { ...draft.values, date: option.toISOString() });
       options.push({ id: option.toISOString(), label: option.toLocaleTimeString("fa-IR", { timeZone: "Asia/Tehran", hour: "2-digit", minute: "2-digit" }), hint: "", kind: "time" as const });
     } catch (error) {
-      if (!(error instanceof ApiError) || error.code !== "AI_RESERVATION_TIME_CONFLICT") throw error;
+      if (!(error instanceof ApiError) || !["AI_RESERVATION_TIME_CONFLICT", "PERSONNEL_SCHEDULE_CONFLICT", "EQUIPMENT_ALREADY_RESERVED"].includes(error.code ?? "")) throw error;
     }
   }
   return options;
@@ -168,7 +166,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
   fields = await fieldsForDraft(draft);
   const current = pendingField(draft, fields);
   const correctionFields = draft.operation === "contract_create" ? { ...optionalContract, ...fields } :
-    draft.operation === "reservation_create" ? { duration: "مدت", ...fields } : fields;
+    draft.operation === "reservation_create" ? { duration: "مدت", personnelRef: "پرسنل", equipmentRefs: "تجهیزات", managerRefs: "مدیران", ...fields } : fields;
   const correction = text.match(/^اصلاح\s+([^:：]+)[:：]\s*(.+)$/u);
   const key = correction ? Object.keys(correctionFields).find(name => correctionFields[name].startsWith(correction[1].trim())) : supplied ? undefined : current;
   if (correction && !key) return { draft: draftView(draft, "عنوان فیلد را بررسی کنید. می‌توانید پیش‌نویس را لغو کنید و از ابتدا شروع کنید.") };
@@ -232,9 +230,9 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
       return { draft: draftView(draft, "کدام مشتری را انتخاب می‌کنید؟", choices) };
     }
     if (!(error instanceof ApiError)) throw error;
-    if (error.code === "AI_RESERVATION_TIME_CONFLICT" && draft.operation === "reservation_create") {
+    if (["AI_RESERVATION_TIME_CONFLICT", "PERSONNEL_SCHEDULE_CONFLICT", "EQUIPMENT_ALREADY_RESERVED"].includes(error.code ?? "") && draft.operation === "reservation_create") {
       const options = await reservationAlternatives(draft);
-      if (options.length) return { draft: draftView(draft, "این زمان پر است. گزینه‌های زیر در برنامهٔ رزرو تداخل ندارند.", options) };
+      if (options.length) return { draft: draftView(draft, "در این زمان رزرو فعال یا تداخل منابع وجود دارد. گزینه‌های زیر در برنامهٔ رزرو و منابع تداخل ندارند.", options) };
     }
     const titles = Object.values(fields).map(label => label.replace(/ چیست.*$| را وارد کنید.*$| را مشخص کنید.*$/u, ""));
     return { draft: draftView(draft, `${error.message} قالب اصلاح «اصلاح عنوان فیلد: مقدار جدید» است. فیلدها: ${titles.join("، ")}.`) };

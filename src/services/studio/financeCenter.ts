@@ -84,7 +84,7 @@ export async function getAtelierFinanceCenter(
     const project = contracts.find((row) => row.contract.id === contract.id);
     const coreId = project?.invoice?.projectId || null;
     const revenue = n(invoice?.grandTotal || contract.totalAmount), costs = coreId ? projectCosts.get(coreId) || 0 : 0;
-    return { contractId: contract.id, contractNumber: contract.contractNumber, projectTitle, projectType, revenue, costs, profit: revenue - costs, margin: revenue ? ((revenue - costs) / revenue) * 100 : 0 };
+    return { contractId: contract.id, createdAt: contract.createdAt, contractNumber: contract.contractNumber, projectTitle, projectType, revenue, costs, profit: revenue - costs, margin: revenue ? ((revenue - costs) / revenue) * 100 : 0 };
   });
   const sourceByInvoice = new Map<string, { type: string; id: string; title: string }>();
   for (const { contract, projectTitle } of contracts) if (contract.invoiceId) sourceByInvoice.set(contract.invoiceId, { type: "contract", id: contract.id, title: `${contract.contractNumber} — ${projectTitle}` });
@@ -97,7 +97,7 @@ export async function getAtelierFinanceCenter(
   const rentalDebt = expenseSources.filter((row) => row.sourceType === "rental").reduce((sum, row) => sum + (expenseById.get(row.expenseId)?.remainingAmount || 0), 0);
   const receivableSources = [
     ...contracts.filter((row) => row.invoice && n(row.invoice.balanceDue) > 0).map((row) => ({ sourceType: "contract", sourceId: row.contract.id, title: `${row.contract.contractNumber} — ${row.customerName || row.projectTitle}`, remainingAmount: n(row.invoice!.balanceDue), dueDate: row.invoice!.dueDate })),
-    ...visits.filter((row) => row.invoiceId && n(row.price) > n(row.paidAmount)).map((row) => ({ sourceType: "daily_visit", sourceId: row.id, title: `مراجعه: ${row.title} — ${row.customerName}`, remainingAmount: n(row.price) - n(row.paidAmount), dueDate: row.visitDate })),
+    ...visits.filter((row) => (!allowed || includeUnassigned) && row.invoiceId && n(row.price) > n(row.paidAmount)).map((row) => ({ sourceType: "daily_visit", sourceId: row.id, title: `مراجعه: ${row.title} — ${row.customerName}`, remainingAmount: n(row.price) - n(row.paidAmount), dueDate: row.visitDate })),
   ];
   const receivable = receivableSources.reduce((sum, row) => sum + row.remainingAmount, 0);
   const sourceExpense = (sourceType: string, sourceId: string) => { const link = expenseSources.find((row) => row.sourceType === sourceType && row.sourceId === sourceId); return link ? expenseList.find((row) => row.id === link.expenseId) : undefined; };

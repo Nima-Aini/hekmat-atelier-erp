@@ -63,4 +63,61 @@ export function presentBusinessDetail(operation: string, value: unknown, questio
     return { reply: `رزرو ${display(r.title)}.`, source: "رزروها", asOf,
       metrics: [{ label: "مشتری", value: display(r.customerName) }, { label: "تاریخ رزرو", value: time(r.reservedAt) }, { label: "وضعیت", value: status(String(r.status)) }] };
   }
+  const objects = (value: unknown) => Array.isArray(value) ? value.flatMap(row => {
+    const item = dataObject(row);
+    return item ? [item] : [];
+  }) : [];
+  const number = (value: unknown) => typeof value === "number" || (typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value)) ? formatMoney(value) : "—";
+  const list = (source: string, columns: string[], rows: string[][], exactTotal?: number): BusinessResult => {
+    const table = detailTable(columns, rows);
+    if (exactTotal !== undefined && exactTotal >= rows.length) table.total = exactTotal;
+    return { reply: rows.length ? `${rows.length.toLocaleString("fa-IR")} رکورد از ${source} دریافت شد.` : "در این محدوده رکوردی پیدا نشد.", source, asOf, table };
+  };
+  const page = dataObject(data.pagination);
+  const total = typeof page?.total === "number" ? page.total : undefined;
+  if (operation === "personnel_read") {
+    const person = dataObject(data.personnel);
+    if (!person) return;
+    if (/دستمزد|حقوق|پرداخت/.test(question)) return list("دستمزد پرسنل", ["نوع", "مبلغ", "وضعیت"],
+      objects(person.salaryRecords).map(r => [display(r.salaryType), number(r.totalCalculated), status(String(r.paymentStatus))]));
+    return { source: "پرسنل", asOf, reply: display(person.fullName), metrics: [{ label: "نقش", value: display(person.primaryRole) }, { label: "شماره همراه", value: display(person.mobile) }] };
+  }
+  if (operation === "equipment_read") {
+    const equipment = dataObject(data.equipment);
+    if (!equipment) return;
+    return { ...list("آفیش تجهیز", ["پروژه", "شروع", "پایان", "وضعیت"], objects(equipment.reservations).map(r =>
+      [display(r.projectTitle), time(r.reservedFrom), time(r.reservedTo), status(String(r.status))])),
+      metrics: [{ label: "تجهیز", value: display(equipment.title) }, { label: "وضعیت", value: status(String(equipment.status)) }] };
+  }
+  if (operation === "projects_list") return list("پروژه‌ها", ["شماره", "عنوان", "تاریخ", "وضعیت"], objects(data.projects).map(r =>
+    [display(r.projectNumber), display(r.title), time(r.eventDate), status(String(r.status))]), total);
+  if (operation === "contracts_list") return list("قراردادها", ["شماره", "اجرای برنامه", "وضعیت"], objects(data.contracts).map(r =>
+    [display(r.contractNumber), time(r.programDate), status(String(r.status))]), total);
+  if (operation === "reservations_list") return list("رزروها", ["عنوان", "زمان", "وضعیت"], objects(data.reservations).map(r =>
+    [display(r.title), time(r.reservedAt), status(String(r.status))]));
+  if (operation === "personnel_list") return list("پرسنل", ["نام", "نقش", "وضعیت"], objects(data.personnel).map(r =>
+    [display(r.fullName), display(r.primaryRole), status(String(r.status))]), total);
+  if (operation === "equipment_list") return list("تجهیزات", ["نام", "دسته", "وضعیت"], objects(data.equipment).map(r =>
+    [display(r.title), display(r.category), status(String(r.status))]), total);
+  if (operation === "daily_visits_list") return list("مراجعات روزانه", ["عنوان", "تاریخ", "وضعیت"], objects(data.visits).map(r =>
+    [display(r.title), time(r.visitDate), status(String(r.status))]));
+  if (operation === "calendar_read") return list("تقویم", ["روز", "شماره قرارداد", "عنوان"], objects(dataObject(data.calendar)?.days).flatMap(day =>
+    objects(day.contracts).map(r => [time(day.date), display(r.contractNumber), display(dataObject(r.project)?.title)])));
+  if (operation === "planning_list") return list("برنامه‌ریزی", ["قرارداد", "آیتم", "پرسنل", "تعداد تجهیز", "تعداد اجاره"],
+    objects(dataObject(data.planning)?.contracts).flatMap(c => objects(c.items).map(r =>
+      [display(c.contractNumber), display(r.title), objects(r.personnelAssignments).map(p => display(p.personnelName)).join("، ") || "—",
+        String(objects(r.equipmentAssignments).length), String(objects(r.rentalRequirements).length)])));
+  if (operation === "settings_read") {
+    const identity = dataObject(dataObject(data.config)?.identity);
+    return { ...list("تنظیمات کسب‌وکار", ["نوع پروژه", "وضعیت"], objects(data.projectTypes).map(r => [display(r.title), r.active ? "فعال" : "غیرفعال"])),
+      ...(identity ? { metrics: [{ label: "نام آتلیه", value: display(identity.name) }, { label: "شماره تماس", value: display(identity.phone) }] } : {}) };
+  }
+  if (operation === "reports_read") {
+    const reports = dataObject(data.reports);
+    const projects = dataObject(reports?.projects);
+    return { reply: "خلاصهٔ آمار ثبت‌شده در سامانه.", source: "گزارش‌ها", asOf,
+      metrics: Object.entries({ total: "تعداد کل پروژه", active: "پروژهٔ فعال", completed: "پروژهٔ تکمیل‌شده" }).flatMap(([key, label]) =>
+        typeof projects?.[key] === "number" ? [{ label, value: projects[key].toLocaleString("fa-IR") }] : []) };
+  }
+
 }

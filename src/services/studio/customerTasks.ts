@@ -28,7 +28,11 @@ export async function saveCustomerTask(customerId: string, input: Record<string,
     if (!existing) throw new ApiError(404, "کار یافت نشد.");
     if (existing.studioProjectId) await requireStudioProjectAccess(existing.studioProjectId, "studio.planning.manage");
     return db.transaction(async tx => {
-      const changes: Record<string, unknown> = { status: String(input.status ?? existing.status), updatedAt: new Date() };
+      const [locked] = await tx.select().from(studioCustomerTasks).where(eq(studioCustomerTasks.id, existing.id)).for("update").limit(1);
+      if (!locked || (input.expectedRevision !== undefined && String(input.expectedRevision) !== locked.updatedAt.toISOString())) {
+        throw new ApiError(409, "پیگیری پس از پیش‌نمایش تغییر کرده است.");
+      }
+      const changes: Record<string, unknown> = { status: String(input.status ?? locked.status), updatedAt: new Date() };
       if ("title" in input) { if (typeof input.title !== "string" || !input.title.trim() || input.title.length > 180) throw new ApiError(400, "عنوان نامعتبر است."); changes.title = input.title.trim(); }
       if ("notes" in input) { if (input.notes !== null && (typeof input.notes !== "string" || input.notes.length > 5000)) throw new ApiError(400, "توضیحات نامعتبر است."); changes.notes = input.notes || null; }
       if ("date" in input) { const date = input.date ? new Date(String(input.date)) : null; if (date && !Number.isFinite(+date)) throw new ApiError(400, "تاریخ نامعتبر است."); changes.dueDate = date; }

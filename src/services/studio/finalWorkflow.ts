@@ -60,6 +60,8 @@ import {
 } from "@/services/studio/projectService";
 import {
   assertEquipmentScheduleAvailable,
+  assertPersonnelReservationAvailable,
+  assertReservationResources,
   lockScheduleResources,
 } from "@/services/studio/scheduling";
 import { assertDailyVisitFinancialPermissions } from "@/services/studio/dailyVisitAuthorization";
@@ -1436,7 +1438,7 @@ export async function assertReservationTimeSlot(date: Date, client: typeof db | 
 
 export async function saveReservation(
   actor: EmployeeContext,
-  value: SimpleMoneyInput & { strictTimeSlot?: boolean; durationMinutes?: unknown; customerRevision?: unknown; expectedRevision?: unknown; status?: unknown; ownerEmployeeId?: unknown; assignedPersonnelId?: unknown; viewerEmployeeIds?: unknown; sharedPersonnelIds?: unknown; managerPersonnelIds?: unknown },
+  value: SimpleMoneyInput & { strictTimeSlot?: boolean; durationMinutes?: unknown; scheduledPersonnelId?: unknown; scheduledEquipmentIds?: unknown; customerRevision?: unknown; expectedRevision?: unknown; status?: unknown; ownerEmployeeId?: unknown; assignedPersonnelId?: unknown; viewerEmployeeIds?: unknown; sharedPersonnelIds?: unknown; managerPersonnelIds?: unknown },
   id?: string,
 ) {
   if (id) await (await import("./reservationAccess")).assertReservationManage(actor, id);
@@ -1453,9 +1455,28 @@ export async function saveReservation(
   if (requestedDuration !== null && (!Number.isInteger(requestedDuration) || requestedDuration < 1 || requestedDuration > 1440)) {
     throw new ApiError(422, "مدت رزرو باید بین ۱ تا ۱۴۴۰ دقیقه باشد.");
   }
+  const requestedPersonnel = value.scheduledPersonnelId;
+  if (requestedPersonnel !== undefined) assertUuid(requestedPersonnel);
+  const requestedEquipment = value.scheduledEquipmentIds;
+  if (requestedEquipment !== undefined && (!Array.isArray(requestedEquipment) || requestedEquipment.length > 10)) throw new ApiError(422, "فهرست تجهیزات معتبر نیست.");
+  const newEquipment = Array.isArray(requestedEquipment) ? [...new Set(requestedEquipment.map(id => { assertUuid(id); return id; }))] : undefined;
+  if ((requestedPersonnel !== undefined || newEquipment !== undefined) && !actor.permissions.has("*")) throw new ApiError(403, "تخصیص منابع رزرو فقط برای مدیر مجاز است.");
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('studio-reservation-schedule', 0))`);
     let row;
+    let personnelId = typeof requestedPersonnel === "string" ? requestedPersonnel : null;
+    let equipmentIds = newEquipment ?? [];
+    const ensureResources = async () => {
+      if (!personnelId && !equipmentIds.length) return;
+      if (!reservedUntil) throw new ApiError(422, "برای تخصیص منابع، مدت رزرو را مشخص کنید.");
+      if (personnelId) {
+        const [person] = await tx.select({ id: studioPersonnel.id }).from(studioPersonnel)
+          .where(and(eq(studioPersonnel.id, personnelId), eq(studioPersonnel.status, "active"))).limit(1);
+        if (!person) throw new ApiError(422, "پرسنل فعال پیدا نشد.");
+      }
+      await lockScheduleResources(tx, equipmentIds, personnelId ? [personnelId] : []);
+      await assertReservationResources(tx, personnelId, equipmentIds, vals.reservedAt, reservedUntil, id);
+    };
     let reservedUntil = requestedDuration === null ? null : new Date(+vals.reservedAt + requestedDuration * 60000);
     const ensureSlot = async () => {
       await assertReservationTimeSlot(vals.reservedAt, tx, id, reservedUntil, value.strictTimeSlot === true);
@@ -1467,10 +1488,13 @@ export async function saveReservation(
       if (value.expectedRevision !== undefined && value.expectedRevision !== existing.updatedAt.toISOString()) throw new ApiError(409, "رزرو پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه بگیرید.", "AI_RECORD_REVISION_CHANGED");
       await (await import("./reservationAccess")).assertReservationManage(actor, id);
       if (requestedDuration === null && existing.reservedUntil) reservedUntil = new Date(+vals.reservedAt + (+existing.reservedUntil - +existing.reservedAt));
+      if (requestedPersonnel === undefined) personnelId = existing.assignedPersonnelId && existing.reservedUntil ? existing.assignedPersonnelId : null;
+      if (newEquipment === undefined) equipmentIds = (await tx.select({ id: equipmentReservations.equipmentId }).from(equipmentReservations).where(eq(equipmentReservations.studioReservationId,id))).map(row => row.id);
       await ensureSlot();
+      await ensureResources();
       [row] = await tx
         .update(studioReservations)
-        .set({ ...vals, reservedUntil, updatedAt: new Date() })
+        .set({ ...vals, reservedUntil, ...(requestedPersonnel !== undefined ? { assignedPersonnelId: personnelId } : {}), updatedAt: new Date() })
         .where(eq(studioReservations.id, id))
         .returning();
     } else {
@@ -1479,13 +1503,21 @@ export async function saveReservation(
       const [prior] = await tx.select().from(studioReservations).where(eq(studioReservations.idempotencyKey, key)).limit(1);
       if (prior) { await (await import("./reservationAccess")).assertReservationAccess(actor, prior.id); return { ...prior, remainingAmount: Number(prior.price) - Number(prior.paidAmount) }; }
       await ensureSlot();
+      await ensureResources();
       const customer = value.customerRevision !== undefined ? await matchConfirmedCustomer(tx, value.customerRevision, vals.customerName, vals.mobile) : null;
       [row] = await tx
         .insert(studioReservations)
-        .values({ ...vals, reservedUntil, ...(customer ? { customerId: customer.customerId } : {}), price: "0", paidAmount: "0", idempotencyKey: key, financialStatus: "not_applicable", status: "pending", createdById: actor.employeeId })
+        .values({ ...vals, reservedUntil, assignedPersonnelId: personnelId, ...(customer ? { customerId: customer.customerId } : {}), price: "0", paidAmount: "0", idempotencyKey: key, financialStatus: "not_applicable", status: "pending", createdById: actor.employeeId })
         .returning();
     }
     if (!row) throw new ApiError(404, "رزرو یافت نشد.");
+    if (newEquipment !== undefined) {
+      await tx.delete(equipmentReservations).where(eq(equipmentReservations.studioReservationId,row.id));
+      if (equipmentIds.length && reservedUntil) await tx.insert(equipmentReservations).values(equipmentIds.map(equipmentId => ({
+        equipmentId, studioReservationId: row.id, reservedFrom: vals.reservedAt, reservedTo: reservedUntil!,
+      })));
+    } else if (equipmentIds.length && reservedUntil) await tx.update(equipmentReservations)
+      .set({ reservedFrom: vals.reservedAt, reservedTo: reservedUntil, updatedAt: new Date() }).where(eq(equipmentReservations.studioReservationId,row.id));
     await (await import("./reservationAccess")).saveReservationManagers(tx, actor, row.id, value);
     await logAuditEvent(
       id ? "RESERVATION_UPDATED" : "RESERVATION_CREATED",
@@ -1680,6 +1712,7 @@ export async function assignPersonnelToItem(
     throw new ApiError(400, "زمان پایان باید بعد از شروع باشد.");
   return db.transaction(async (tx) => {
     await lockScheduleResources(tx, [], [personnelId]);
+    await assertPersonnelReservationAvailable(tx, personnelId, start, end);
       const info = await approvedItem(tx, itemId);
       await assertPlanningScope(actor, info.project);
     const [person] = await tx

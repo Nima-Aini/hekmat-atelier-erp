@@ -16,7 +16,7 @@ const customerWord = /مشتری/;
 export function recognizeBusinessRead(message: string): BusinessRead | undefined {
   const text = normalizeBusinessText(message);
   if (!text || /ثبت کن|ایجاد کن|ویرایش کن|تغییر بده|اضافه کن|حذف کن|اصلاح کن|پرداخت کن/.test(text)) return;
-  if (/مشتریان|مشتری ها|بدهکاران/.test(text) && /بدهکار|بدهی|مانده بده|مانده حساب/.test(text)) return { kind: "debtors" };
+  if (/مشتری|بدهکاران/.test(text) && /بدهکار|بدهی|مانده بده|مانده حساب/.test(text)) return /سررسید|بیشترین|رتبه/.test(text) ? { kind: "finance", period: text } : { kind: "debtors" };
   if (customerWord.test(text) && /چند|تعداد|شمار/.test(text) && !/چندتا از|چند تا از|شماره|فعال|جدید|این ماه|امروز|دیروز|هفته|امسال/.test(text)) return { kind: "customer_count" };
   const search = text.match(/(?:جست[‌ ]?وجو|جستجو|پیدا)\s*(?:کن)?\s*(?:برای)?\s*(?:مشتری)(?:\s+(?:به نام|بنام|با نام))?\s+(.+?)\s*[؟?!.]*$/)
     ?? text.match(/مشتری\s+(?:به نام|بنام|با نام)\s+(.+?)(?:\s+(?:را|رو))?\s+(?:پیدا کن|جستجو کن)[؟?!.]*$/);
@@ -32,7 +32,7 @@ export function recognizeBusinessRead(message: string): BusinessRead | undefined
       : found === "personnel" && /فعال/.test(text) ? "active" : found === "equipment" && /سرویس|تعمیر/.test(text) ? "maintenance" : undefined;
     return { kind: found, count: /چند|تعداد|شمار/.test(text), filter };
   }
-  if (/وضعیت مالی|عملکرد مالی|گزارش مالی|جریان نقد|دریافتی|پرداختی|سودآوری|درآمد|هزینه ها/.test(text)) return { kind: "finance", period: text };
+  if (/وضعیت مالی|عملکرد مالی|گزارش مالی|جریان نقد|دریافتی|پرداختی|سود|زیان|درآمد|هزینه ها|حساب مالی|حساب بانکی|تراکنش|مطالبات|دریافتنی|پرداختنی|تعهد|پیش بینی|ماه قبل|ماه گذشته/.test(text)) return { kind: "finance", period: text };
 }
 
 const months = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
@@ -135,7 +135,74 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
   if (read.kind !== "finance") throw new ApiError(400, "نوع گزارش معتبر نیست.");
   if (!await canAccessPermission(actor, "studio.finance.reports", projectIds?.[0])) throw new ApiError(403, "دسترسی مشاهدهٔ گزارش مالی را ندارید.");
   const canProfit = await canAccessPermission(actor, "studio.finance.profit_view", projectIds?.[0]);
+  const query = normalizeBusinessText(read.period);
+  const scope = (range: { start: Date; end: Date }) => getAtelierFinanceCenter(projectIds, !projectIds, range);
+  const buildTable = (source: string, period: string, columns: string[], rows: string[][], metrics?: BusinessResult["metrics"], note?: string): BusinessResult => ({
+    source, period, asOf, reply: note ?? (rows.length ? "نتیجه بر اساس داده‌های مالی ثبت‌شده است." : "در این محدوده داده‌ای پیدا نشد."),
+    metrics, table: { columns, total: rows.length, rows: rows.slice((page - 1) * pageSize, page * pageSize), read, nextPage: rows.length > page * pageSize ? page + 1 : undefined },
+  });
+  if (/این ماه/.test(query) && /ماه (قبل|گذشته)/.test(query)) {
+    const current = getJalaliPresetRange("this_month")!;
+    const previous = getJalaliPresetRange("last_month")!;
+    const [a, b] = await Promise.all([scope(current), scope(previous)]);
+    const x = a.reports.totals, y = b.reports.totals;
+    const metric = (label: string, current: number, previous: number) => [label, formatMoney(current), formatMoney(previous), formatMoney(current - previous)];
+    return buildTable("مقایسهٔ مالی", `این ماه: ${formatDateRangeJalali(current.start, current.end)} · ماه قبل: ${formatDateRangeJalali(previous.start, previous.end)}`,
+      ["شاخص", "این ماه تا امروز", "کل ماه قبل", "اختلاف"], [metric("وجه دریافت‌شده", x.collected, y.collected),
+        metric("وجه پرداخت‌شده", x.paid, y.paid), metric("خالص نقدینگی", x.collected - x.paid, y.collected - y.paid),
+        ...(canProfit ? [metric("سود برآوردی قراردادها", x.estimatedContractProfit ?? 0, y.estimatedContractProfit ?? 0)] : [])],
+      undefined, "ماه جاری تا امروز با تمام ماه قبل مقایسه شده است.");
+  }
+  if (/آینده|پیش بینی|تعهد|پرداختنی/.test(query) && !/از .*تا/.test(query)) {
+    const finance = await getAtelierFinanceCenter(projectIds, !projectIds);
+    const obligation = /تعهد|پرداختنی/.test(query) && !/هفته|آینده|پیش بینی/.test(query);
+    if (obligation) {
+      return buildTable("تعهدات مالی", "مانده در زمان گزارش", ["عنوان", "سررسید", "مانده"],
+        finance.expenses.filter(row => row.remainingAmount > 0).sort((a,b) => +(a.dueDate ?? new Date(8640000000000000)) - +(b.dueDate ?? new Date(8640000000000000)))
+          .map(row => [row.title, row.dueDate ? formatDateRangeJalali(row.dueDate, row.dueDate) : "بدون سررسید", formatMoney(row.remainingAmount)]));
+    }
+    const forecast = finance.forecast.filter(row => !/هفته/.test(query) || row.days === 7);
+    return buildTable("برآورد جریان نقد", "از امروز به بعد", ["روز آینده", "وصول موردانتظار", "پرداخت موردانتظار", "خالص برآورد"],
+      forecast.map(row => [formatNumber(row.days), formatMoney(row.incoming), formatMoney(row.outgoing), formatMoney(row.net)]), undefined,
+      "برآورد براساس سررسید و ماندهٔ ثبت‌شده است. وصول یا پرداخت آینده قطعی نیست.");
+  }
+  if (/مطالبات|دریافتنی|بدهی|بدهکار|سررسید/.test(query)) {
+    const finance = await getAtelierFinanceCenter(projectIds, !projectIds);
+    const today = getStartOfDayJalali();
+    const rows = finance.receivables.map(row => ({ ...row, age: row.dueDate ? Math.max(0, Math.floor((+today - +getStartOfDayJalali(row.dueDate))/86400000)) : null }));
+    const overdue = rows.filter(row => (row.age ?? 0) > 0);
+    const selected = /سررسید گذشته|سررسیدگذشته|معوق/.test(query) ? overdue : rows;
+    const groups = [
+      { label: "۱ تا ۳۰ روز", from: 1, to: 30 }, { label: "۳۱ تا ۶۰ روز", from: 31, to: 60 },
+      { label: "۶۱ تا ۹۰ روز", from: 61, to: 90 }, { label: "بیش از ۹۰ روز", from: 91, to: Infinity },
+    ];
+    return buildTable("مانده فاکتور قرارداد", "در زمان گزارش", ["قرارداد", "مشتری", "روز گذشته از سررسید", "مانده"],
+      selected.sort((a,b) => b.amount - a.amount).map(row => [row.contractNumber, row.customerName ?? "—", row.age === null ? "بدون سررسید" : formatNumber(row.age), formatMoney(row.amount)]),
+      [{ label: "کل مانده سررسیدگذشته", value: formatMoney(overdue.reduce((sum,row) => sum + row.amount,0)) }, ...groups.map(group =>
+        ({label: group.label, value: formatMoney(overdue.filter(row => row.age! >= group.from && row.age! <= group.to).reduce((sum,row) => sum + row.amount, 0)) }))],
+      "سررسید فاکتور مبنای سن مطالبات است. ماندهٔ اقساط جداگانه به این ارقام اضافه نشده است.");
+  }
   const range = resolveBusinessPeriod(read.period);
+  if (/سود|زیان/.test(query) && /قرارداد|پروژه|خدمت/.test(query)) {
+    if (!canProfit) throw new ApiError(403, "دسترسی مشاهدهٔ سود وجود ندارد.");
+    const finance = await scope(range);
+    const ranked = finance.profitability.filter(row => +row.createdAt >= +range.start && +row.createdAt <= +range.end && (!/زیان/.test(query) || row.profit < 0));
+    if (/خدمت/.test(query)) return buildTable("سود برآوردی بر اساس نوع پروژه", formatDateRangeJalali(range.start, range.end),
+      ["نوع پروژه", "سود برآوردی"], finance.reports.profitByProjectType.sort((a,b) => b.amount - a.amount).map(row => [row.label, formatMoney(row.amount)]),
+      undefined, "هزینه‌ها در سطح پروژه ثبت می‌شوند. سود جداگانهٔ هر خدمت از این داده‌ها قابل محاسبه نیست.");
+    return buildTable("سود برآوردی قرارداد", formatDateRangeJalali(range.start, range.end), ["قرارداد", "پروژه", "درآمد قراردادی", "هزینه منتسب", "سود برآوردی"],
+      ranked.sort((a,b) => /زیان/.test(query) ? a.profit - b.profit : b.profit - a.profit)
+        .map(row => [row.contractNumber, row.projectTitle, formatMoney(row.revenue), formatMoney(row.costs), formatMoney(row.profit)]));
+  }
+  if (/تراکنش|حساب بانکی|حساب مالی/.test(query)) {
+    const finance = await scope(range);
+    if (/تراکنش/.test(query)) return buildTable("تراکنش مالی", formatDateRangeJalali(range.start, range.end), ["سند", "نوع", "حساب", "تاریخ", "مبلغ"],
+      [...finance.receipts.map(row => ({ ...row, direction: "دریافت" })), ...finance.payments.map(row => ({ ...row, direction: "پرداخت" }))]
+        .filter(row => +row.paymentDate >= +range.start && +row.paymentDate <= +range.end).sort((a,b) => +b.paymentDate - +a.paymentDate)
+        .map(row => [row.paymentNumber, row.direction, row.accountName, formatDateRangeJalali(row.paymentDate,row.paymentDate), formatMoney(row.amount)]));
+    if (projectIds || !await canAccessPermission(actor, "studio.finance.accounts")) throw new ApiError(403, "ماندهٔ حساب‌ها نیاز به دسترسی مالی سراسری دارد.");
+    return buildTable("حساب‌های مالی", "مانده در زمان گزارش", ["حساب", "مانده"], finance.accounts.map(row => [row.name, formatMoney(row.balance)]));
+  }
   const finance = await getAtelierFinanceCenter(projectIds, !projectIds, range);
   const totals = finance.reports.totals;
   return { reply: "عملکرد مالی در بازهٔ شمسی زیر از گزارش مرکز مالی محاسبه شد. دریافت و پرداخت بر اساس تاریخ تراکنش و هزینه بر اساس تاریخ ثبت هزینه است. شاخص‌های قرارداد به قراردادهای ایجادشده در بازه تعلق دارند و سود برآوردی با هزینه‌های تخصیص‌یافتهٔ همان قراردادها محاسبه می‌شود.",

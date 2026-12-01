@@ -7,7 +7,7 @@ import { formatMoney, getBusinessDateTimeParts, parseReportDateParam, tehranDate
 import { fixedMoney, moneyUnits, parseContractPlan, parseInstallmentDates, splitInstallments } from "@/lib/contractPaymentPlan";
 import { resolveDailyVisitItem } from "@/lib/dailyVisitItems";
 import { normalizeBusinessText, resolveBusinessPeriod } from "./aiBusinessReads";
-import { assertEquipmentScheduleAvailable, assertPersonnelScheduleAvailable } from "./studio/scheduling";
+import { assertEquipmentScheduleAvailable, assertPersonnelScheduleAvailable, assertReservationResources } from "./studio/scheduling";
 import { resolveAIReference } from "./aiReferences";
 import { assertReservationTimeSlot, calculateContractPricing, listProjectTypes, normalizeProjectFields, previewContractTypeMetadata } from "./studio/finalWorkflow";
 
@@ -125,8 +125,23 @@ export async function getCreationPreview(operation: CreationOperation, provided:
       const durationMinutes = provided.duration ? Number(normalizeBusinessText(String(provided.duration)).replace(/\s*دقیقه$/, "")) : undefined;
       if (durationMinutes !== undefined && (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440)) throw new ApiError(422, "مدت رزرو را به دقیقه وارد کنید.");
       const end = durationMinutes ? new Date(+date + durationMinutes * 60000) : null;
+      const many = async (value: unknown, kind: "personnel" | "equipment") => typeof value === "string"
+        ? Promise.all(value.split(/[،,]/).map(ref => resolveAIReference(kind, kind === "personnel" ? "پرسنل" : "تجهیز", undefined, ref.trim()))) : undefined;
+      const [person, equipment, managers] = await Promise.all([
+        provided.personnelRef ? resolveAIReference("personnel", "پرسنل", undefined, provided.personnelRef) : undefined,
+        many(provided.equipmentRefs, "equipment"), many(provided.managerRefs, "personnel"),
+      ]);
       await assertReservationTimeSlot(date, db, undefined, end);
-      input = { ...customer, title: provided.title, date: date.toISOString(), durationMinutes, notes: provided.notes, strictTimeSlot: true };
+      if (person || equipment?.length) {
+        if (!end) throw new ApiError(422, "برای تخصیص پرسنل یا تجهیز، مدت رزرو را وارد کنید.");
+        await db.transaction(tx => assertReservationResources(tx, person?.id ?? null, equipment?.map(entry => entry.id) ?? [], date, end));
+      }
+      input = { ...customer, title: provided.title, date: date.toISOString(), durationMinutes, notes: provided.notes, strictTimeSlot: true,
+        ...(person ? { scheduledPersonnelId: person.id } : {}), ...(equipment ? { scheduledEquipmentIds: equipment.map(entry => entry.id) } : {}),
+        ...(managers ? { managerPersonnelIds: managers.map(entry => entry.id) } : {}) };
+      if (person) comparison.push(item("پرسنل برنامه", person.label));
+      if (equipment) comparison.push(item("تجهیزات", equipment.map(entry => entry.label).join("، ")));
+      if (managers) comparison.push(item("مدیران مجاز رزرو", managers.map(entry => entry.label).join("، ")));
       comparison.push(item("عنوان رزرو", String(provided.title)));
       if (end) comparison.push(item("پایان رزرو", dateLabel(end)));
     } else if (operation === "daily_visit_create") {

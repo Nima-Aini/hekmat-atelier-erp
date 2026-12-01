@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { ApiError, apiError, assertUuidWithMessage } from "@/lib/apiError";
 import { NextResponse } from "next/server";
 import { assertAIAdministrator, canAccessPermission, getEmployeeContext } from "@/services/access";
-import { queryAIAssistant, chatWithAI, explainAIReadResult, geminiStatus, testGemini, type ChatMessage } from "@/services/ai";
+import { queryAIAssistant, chatWithAI, geminiStatus, testGemini, type ChatMessage } from "@/services/ai";
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
 import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startCreationDraft } from "@/services/aiCreationDrafts";
 import { presentBusinessDetail } from "@/services/aiBusinessDetails";
 import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
+import { moneyUnits, fixedMoney } from "@/lib/contractPaymentPlan";
+import { toLatinDigits } from "@/lib/dateUtils";
 import { geminiRequest } from "@/services/geminiRouter";
 
 export async function POST(req: Request) {
@@ -75,6 +77,7 @@ export async function POST(req: Request) {
     if (body.action === "business_page") {
       const read = body.kind === "customers" && (body.search == null || typeof body.search === "string" && body.search.length <= 200)
         ? { kind: "customers" as const, search: body.search as string | undefined }
+        : body.kind === "finance" && typeof body.period === "string" && body.period.length <= 12000 ? { kind: "finance" as const, period: body.period }
         : body.kind === "debtors" ? { kind: "debtors" as const }
           : isBusinessCollection(body.kind) && (body.filter === undefined || ["today", "tomorrow", "upcoming", "active", "signed", "draft", "cancelled", "maintenance"].includes(body.filter))
             ? { kind: body.kind, filter: body.filter as string | undefined } : null;
@@ -106,6 +109,12 @@ export async function POST(req: Request) {
         return json({ success: true, reply: business.reply, business });
       }
       if (typeof latest === "string") {
+        const installment = latest.trim().match(/^دریافت قسط ([^؛]+)؛ قرارداد: ([^؛]+)؛ مبلغ: ([^؛]+)؛ حساب: ([^؛]+)؛ روش: ([a-z_]+)$/u);
+        if (installment) {
+          const prepared = await prepareAIOperation(actor, "installment_pay", { targetRef: installment[2],
+            input: { installmentRef: "قسط " + toLatinDigits(installment[1]), amount: Number(fixedMoney(moneyUnits(installment[3], "مبلغ دریافت"))), accountRef: installment[4], paymentMethod: installment[5] } });
+          return json({ success: true, reply: "پیش‌نمایش دریافت قسط آماده است.", ...prepared });
+        }
         const withReceipt = latest.trim().match(/^(?:پیش[‌ -]?)?قرارداد\s+(\S+)\s+(?:را|رو)\s+(?:تأیید|تایید) کن؛ دریافت بیعانه: ([^؛]+)؛ حساب: ([^؛]+)؛ روش: ([a-z_]+)$/u);
         if (withReceipt) {
           const prepared = await prepareAIOperation(actor, "contract_approve", { targetRef: withReceipt[1],
@@ -164,9 +173,7 @@ export async function POST(req: Request) {
       if (chatRes.actionProposal && isAIReadOperation(chatRes.actionProposal.operation) && "result" in prepared) {
         const business = presentBusinessDetail(chatRes.actionProposal.operation, prepared.result, latest ?? "");
         if (business) return json({ success: true, reply: business.reply, business });
-        advance("explanation");
-        const answer = await explainAIReadResult(body.messages, chatRes.actionProposal.operation, prepared.result, providerRequest);
-        return json({ success: true, ...answer });
+        throw new ApiError(422, "نتیجهٔ این خواندن قالب قابل نمایش ندارد. بخش مربوطه را در سامانه باز کنید.");
       }
       return json({ success: true, reply: chatRes.reply, modelUsed: chatRes.modelUsed, ...prepared });
     }

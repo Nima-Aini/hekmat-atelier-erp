@@ -27,6 +27,8 @@ export const AI_OPERATIONS: Record<string, Operation> = {
   equipment_read: { label: "مشاهده تجهیز و رزروهای آن", permission: "studio.equipment.view", method: "GET", load: () => import("@/app/api/studio/equipment/[id]/route") },
   customers_list: { label: "مشاهده مشتریان", permission: "studio.customers.view", method: "GET", load: () => import("@/app/api/studio/customers/route") },
   customer_update: { label: "ویرایش مشتری", permission: "studio.customers.edit", method: "PUT", load: () => import("@/app/api/atelier/customers/[id]/route") },
+  customer_task_update: { label: "ویرایش پیگیری مشتری", permission: "studio.planning.manage", method: "POST", load: () => import("@/app/api/atelier/customers/[id]/tasks/route") },
+  installment_pay: { label: "ثبت دریافت قسط", permission: "studio.finance.manage", method: "POST", load: () => import("@/app/api/atelier/finance/installments/[id]/payments/route") },
   customer_task_create: { label: "افزودن کار مشتری", permission: "studio.planning.manage", method: "POST", load: () => import("@/app/api/atelier/customers/[id]/tasks/route") },
   contracts_list: { label: "مشاهده قراردادها", permission: "studio.contract.view", method: "GET", load: () => import("@/app/api/atelier/contracts/route") },
   contract_create: { label: "ثبت پیش‌قرارداد", permission: "studio.contract.create", method: "POST", load: () => import("@/app/api/atelier/contracts/route") },
@@ -64,6 +66,7 @@ export const AI_OPERATIONS: Record<string, Operation> = {
 
 const deliberateConfirmation = "تأیید عملیات";
 const highRiskConsequences: Record<string, string> = {
+  installment_pay: "دریافت ثبت و همزمان ماندهٔ فاکتور، قسط و حساب مالی به‌روزرسانی می‌شود.",
   contract_approve: "تأیید قرارداد می‌تواند تعهد مالی و فاکتور ایجاد کند.",
   contract_delete_draft: "پیش‌قرارداد پس از بررسی وابستگی‌های مالی حذف می‌شود.",
   contract_cancel: "ابطال قرارداد وضعیت قرارداد، تعهدات و سندهای برگشت حسابداری را تغییر می‌دهد.",
@@ -149,7 +152,7 @@ async function prepareCustomerUpdate(tool: Operation, parameters: Parameters) {
 const profileEdits: Record<string, { resultKey: string; fields: Record<string, string>; required: string[] }> = {
   contract_update: {
     resultKey: "contract",
-    fields: { notes: "یادداشت قرارداد", executionLocation: "محل اجرا" },
+    fields: { notes: "یادداشت قرارداد", executionLocation: "محل اجرا", programDate: "شروع برنامه", programEndDate: "پایان برنامه", termsAndConditions: "شرایط قرارداد" },
     required: [],
   },
   reservation_update: {
@@ -177,6 +180,14 @@ async function prepareRecordUpdate(tool: Operation, parameters: Parameters, conf
   const input: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parameters.input || {})) {
     if (!Object.hasOwn(config.fields, key) || (value !== null && typeof value !== "string")) throw new ApiError(400, "فیلد پیشنهادی قابل ویرایش نیست.");
+    if (config.resultKey === "contract" && ["programDate","programEndDate"].includes(key) && typeof value === "string") {
+      const next = readCreationDate(value).toISOString();
+      if (record[key] === next) continue;
+      const date = (value: string) => new Date(value).toLocaleString("fa-IR", {timeZone:"Asia/Tehran"});
+      input[key] = next;
+      comparison.push({ field: config.fields[key], before: record[key] ? date(record[key]) : null, after: date(next) });
+      continue;
+    }
     if (config.resultKey === "reservation" && key === "date" && typeof value === "string") {
       const next = readCreationDate(value);
       if (record.reservedAt === next.toISOString()) continue;
@@ -195,6 +206,9 @@ async function prepareRecordUpdate(tool: Operation, parameters: Parameters, conf
     comparison.push({ field: config.fields[key], before, after });
     input[key] = after;
   }
+  if (config.resultKey === "contract" && (input.programDate || input.programEndDate)
+      && +new Date(String(input.programEndDate ?? record.programEndDate)) <= +new Date(String(input.programDate ?? record.programDate)))
+    throw new ApiError(422, "پایان برنامه باید پس از شروع باشد.");
   if (!comparison.length) throw new ApiError(400, "پیشنهاد شامل تغییری در رکورد نیست.");
   const reservationDefaults = config.resultKey === "reservation"
     ? { title: record.title, date: record.reservedAt, customerName: record.customerName, mobile: record.mobile, notes: record.notes }
@@ -203,7 +217,7 @@ async function prepareRecordUpdate(tool: Operation, parameters: Parameters, conf
 }
 
 const targetKinds = {
-  customer_read: "customer", customer_update: "customer", customer_task_create: "customer",
+  customer_read: "customer", customer_update: "customer", customer_task_create: "customer", customer_task_update: "customer", installment_pay: "contract",
   contract_read: "contract", contract_update: "contract", contract_approve: "contract",
   contract_delete_draft: "contract", contract_cancel: "contract",
   reservation_read: "reservation", reservation_update: "reservation",
@@ -391,8 +405,49 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
       ...schedule.map(row => ({ field: row.title, before: null, after: `${new Date(row.dueDate).toLocaleDateString("fa-IR", {timeZone:"Asia/Tehran"})} · ${formatMoney(row.amount)}` })),
     ] };
   }
-  const comparison = change?.comparison ?? creation?.comparison ?? approval?.comparison ?? cancellationChanges ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
-  const stored = { ...parameters, ...(creation?.params ? { params: creation.params } : {}), input: { ...(change?.input ?? creation?.input ?? approval?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
+  let extra: { input: Record<string, unknown>; comparison: AIFieldChange[]; targetId?: string } | undefined;
+  if (operation === "customer_task_update") {
+    const proposed = parameters.input ?? {};
+    const { rows } = await db.execute(sql`SELECT id,title,status,notes,due_date,updated_at FROM studio_customer_tasks
+      WHERE studio_customer_id=${parameters.targetId}::uuid AND lower(trim(title))=lower(${String(proposed.taskRef)}) LIMIT 2`);
+    if (rows.length !== 1) throw new ApiError(422, "عنوان یکتای پیگیری مشتری را مشخص کنید.");
+    const before = rows[0];
+    const fields = { title: ["عنوان", "title"], notes: ["یادداشت","notes"], date: ["موعد","due_date"], status: ["وضعیت","status"] } as const;
+    const values: Record<string, unknown> = {};
+    const comparison: AIFieldChange[] = [];
+    for (const [key, [label, column]] of Object.entries(fields)) {
+      if (!Object.hasOwn(proposed, key)) continue;
+      const value = key === "date" && proposed.date ? readCreationDate(String(proposed.date)).toISOString() : proposed[key];
+      const old = before[column] instanceof Date ? before[column].toISOString() : before[column] ?? null;
+      if (old === value) continue;
+      values[key] = value;
+      comparison.push({ field: label, before: old === null ? null : String(old), after: value === null ? null : String(value) });
+    }
+    if (!comparison.length) throw new ApiError(422, "تغییری برای پیگیری مشخص نشده است.");
+    extra = { input: { ...values, id: before.id, expectedRevision: new Date(String(before.updated_at)).toISOString() }, comparison };
+  }
+  if (operation === "installment_pay") {
+    assertUuidWithMessage(parameters.targetId);
+    await requireStudioResourceAccess("contract", parameters.targetId, "studio.finance.manage");
+    const proposed = parameters.input ?? {};
+    if (!proposed.accountId || !await canAccessPermission(actor, "studio.finance.create_receipt")) throw new ApiError(403, "دسترسی ثبت دریافت یا حساب انتخابی در دسترس نیست.");
+    const title = String(proposed.installmentRef);
+    const { rows } = await db.execute(sql`SELECT i.id, i.title, i.amount - COALESCE((
+      SELECT SUM(a.amount) FROM studio_installment_allocations a JOIN studio_project_payments sp ON sp.id=a.studio_payment_id
+        JOIN payments p ON p.id=sp.payment_id WHERE a.installment_id=i.id AND p.status='completed' AND sp.voided_at IS NULL
+    ),0) AS balance FROM studio_installments i JOIN studio_contracts r ON r.id=i.contract_id
+      WHERE r.id=${parameters.targetId}::uuid AND r.status='signed' AND lower(trim(i.title))=lower(${title}) LIMIT 2`);
+    if (rows.length !== 1) throw new ApiError(422, "عنوان یکتای قسط قرارداد را وارد کنید.");
+    const amount = moneyUnits(proposed.amount, "مبلغ دریافت");
+    const balance = moneyUnits(rows[0].balance, "ماندهٔ قسط");
+    if (amount <= BigInt(0) || amount > balance) throw new ApiError(422, "مبلغ دریافت از ماندهٔ قسط بیشتر است.");
+    extra = { targetId: String(rows[0].id), input: { amount: fixedMoney(amount), accountId: proposed.accountId, paymentMethod: proposed.paymentMethod }, comparison: [
+      { field: String(rows[0].title), before: formatMoney(fixedMoney(balance)), after: formatMoney(fixedMoney(balance-amount)) },
+      { field: "وجه دریافتی", before: null, after: `${formatMoney(fixedMoney(amount))} · ${accountLabel}` },
+    ] };
+  }
+  const comparison = change?.comparison ?? creation?.comparison ?? approval?.comparison ?? extra?.comparison ?? cancellationChanges ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
+  const stored = { ...parameters, ...(extra?.targetId ? {targetId: extra.targetId} : {}), ...(creation?.params ? { params: creation.params } : {}), input: { ...(change?.input ?? creation?.input ?? approval?.input ?? extra?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
   await db.transaction(async tx => {
     await tx.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${confirmationId}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
     await logAuditEvent("AI_OPERATION_PREPARED", "ai_operation", confirmationId, { operation, target: parameters.targetId || null }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
@@ -496,9 +551,16 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
       && Number(saved.totalAmount) === Number(record.totalAmount) && Number(saved.discountAmount) === Number(input.discountAmount ?? 0) && saved.status === record.status && !saved.invoiceId && Number(saved.depositAmount) === 0
       && JSON.stringify(saved.typeMetadata?.__paymentPlan ?? null) === JSON.stringify(record.typeMetadata?.__paymentPlan ?? null)
       && new Date(saved.programDate).toISOString() === input.programDate;
-    return saved?.title === input.title && saved.customerName === input.customerName && saved.mobile === input.mobile
+    if (!(saved?.title === input.title && saved.customerName === input.customerName && saved.mobile === input.mobile
       && new Date(saved.reservedAt).toISOString() === input.date
-      && (input.durationMinutes ? +new Date(saved.reservedUntil) - +new Date(saved.reservedAt) === Number(input.durationMinutes) * 60000 : !saved.reservedUntil);
+      && (input.durationMinutes ? +new Date(saved.reservedUntil) - +new Date(saved.reservedAt) === Number(input.durationMinutes) * 60000 : !saved.reservedUntil))) return false;
+    const { rows } = await db.execute(sql`SELECT assigned_personnel_id FROM studio_reservations WHERE id=${record.id}::uuid`);
+    if ((rows[0]?.assigned_personnel_id ?? null) !== (input.scheduledPersonnelId ?? null)) return false;
+    const equipment = await db.execute(sql`SELECT equipment_id FROM equipment_reservations WHERE studio_reservation_id=${record.id}::uuid`);
+    const managers = await db.execute(sql`SELECT personnel_id FROM reservation_managers WHERE reservation_id=${record.id}::uuid`);
+    return equipment.rows.map(row => row.equipment_id).sort().join() === [...new Set((input.scheduledEquipmentIds as string[] | undefined) ?? [])].sort().join()
+      && managers.rows.map(row => row.personnel_id).sort().join() === [...new Set((input.managerPersonnelIds as string[] | undefined) ?? [])].sort().join();
+
   }
   if (operation === "customer_update" || Object.hasOwn(profileEdits, operation)) {
     const saved = await dispatch({ ...tool, method: "GET" }, { targetId: parameters.targetId });
@@ -510,6 +572,22 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
     const saved = await dispatch({ ...tool, method: "GET" }, {});
     const expected = (input.config as { identity: Record<string, unknown> }).identity;
     return Object.entries(expected).every(([key, value]) => saved.config?.identity?.[key] === value);
+  }
+  if (operation === "customer_task_update") {
+    const { rows } = await db.execute(sql`SELECT title,notes,status,due_date FROM studio_customer_tasks WHERE id=${String(input.id)}::uuid AND studio_customer_id=${parameters.targetId}::uuid`);
+    return rows.length === 1 && ["title","notes","status","date"].every(key => {
+      if (!Object.hasOwn(input,key)) return true;
+      if (key !== "date") return rows[0][key] === input[key];
+      return rows[0].due_date ? new Date(String(rows[0].due_date)).toISOString() === input.date : input.date === null;
+    });
+  }
+  if (operation === "installment_pay") {
+    const id = result.payment?.id;
+    assertUuidWithMessage(id);
+    const { rows } = await db.execute(sql`SELECT p.id FROM studio_installment_allocations a JOIN studio_project_payments sp ON sp.id=a.studio_payment_id
+      JOIN payments p ON p.id=sp.payment_id WHERE a.studio_payment_id=${id}::uuid AND a.installment_id=${parameters.targetId}::uuid
+      AND p.account_id=${String(input.accountId)}::uuid AND a.amount=${String(input.amount)}::numeric AND p.status='completed'`);
+    return rows.length === 1;
   }
   if (operation === "customer_task_create") {
     const taskId: unknown = result.task?.id;
@@ -576,7 +654,10 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
       if (typeof expectedRevision !== "string") throw new ApiError(409, "پیش‌نمایش تازه بگیرید.");
       const resource = await requireStudioResourceAccess("contract", contractId, "studio.contract.approve");
       result = { contract: await approveContract(resource.actor, contractId, { expectedRevision, receipt: row.parameters.input?.receipt as { amount: string; accountId: string; method: string } | undefined }) };
-    } else result = await dispatch(tool, row.parameters);
+    } else {
+      if (row.operation === "installment_pay" && !await canAccessPermission(actor, "studio.finance.create_receipt")) throw new ApiError(403, "دسترسی ثبت دریافت وجود ندارد.");
+      result = await dispatch(tool, row.parameters);
+    }
   } catch (error) {
     await db.execute(sql`UPDATE atelier_ai_actions SET status='failed', updated_at=now() WHERE id=${id}::uuid`);
     await logAuditEvent("AI_OPERATION_FAILED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "AI_OPERATION_FAILED" }, context);
