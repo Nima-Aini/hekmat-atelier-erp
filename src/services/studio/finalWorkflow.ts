@@ -387,6 +387,24 @@ export async function saveProjectType(
   });
 }
 
+export function calculateContractPricing(itemsInput: unknown, discountInput?: unknown) {
+  const items = parseItems(itemsInput);
+  const itemsTotal = items.reduce(
+    (sum, item) => sum + item.quantity * item.unitPrice,
+    0,
+  );
+  const discountAmount = money(discountInput, "مبلغ تخفیف");
+  if (discountAmount > itemsTotal)
+    throw new ApiError(400, "مبلغ تخفیف نمی‌تواند بیشتر از جمع آیتم‌ها باشد.");
+  const total = itemsTotal - discountAmount;
+  return { items, total, discountAmount };
+}
+
+export function previewContractTypeMetadata(fieldSchema: unknown, metadata: Record<string, unknown>) {
+  const fields = normalizeProjectFields(fieldSchema);
+  validateProjectMetadata(metadata, fields, true);
+}
+
 export async function createPendingContract(
   actor: EmployeeContext,
   value: ContractInput,
@@ -420,15 +438,7 @@ export async function createPendingContract(
   );
   if (programEndDate <= programDate)
     throw new ApiError(400, "زمان پایان برنامه باید بعد از شروع باشد.");
-  const items = parseItems(value.items);
-  const itemsTotal = items.reduce(
-    (sum, item) => sum + item.quantity * item.unitPrice,
-    0,
-  );
-  const discountAmount = money(value.discountAmount, "مبلغ تخفیف");
-  if (discountAmount > itemsTotal)
-    throw new ApiError(400, "مبلغ تخفیف نمی‌تواند بیشتر از جمع آیتم‌ها باشد.");
-  const total = itemsTotal - discountAmount;
+  const { items, total, discountAmount } = calculateContractPricing(value.items, value.discountAmount);
   const paidAmount = money(value.paidAmount, "مبلغ پرداخت‌شده");
   if (paidAmount > total)
     throw new ApiError(
@@ -1357,9 +1367,15 @@ export async function listReservations(reporting = false, actor?: EmployeeContex
   const assignments = (managerRows as unknown as { rows: { reservation_id: string; personnel_id: string }[] }).rows || [];
   return rows.map(row => ({ ...row, managerPersonnelIds: assignments.filter(m => m.reservation_id === row.id).map(m => m.personnel_id) }));
 }
+export async function assertReservationTimeSlot(date: Date, client: typeof db | Transaction = db) {
+  const [existing] = await client.select({ id: studioReservations.id }).from(studioReservations)
+    .where(and(eq(studioReservations.reservedAt, date), sql`${studioReservations.status} <> 'cancelled'`)).limit(1);
+  if (existing) throw new ApiError(409, "برای این تاریخ و ساعت رزرو فعال ثبت شده است. ساعت دیگری انتخاب کنید.", "AI_RESERVATION_TIME_CONFLICT");
+}
+
 export async function saveReservation(
   actor: EmployeeContext,
-  value: SimpleMoneyInput & { expectedRevision?: unknown; status?: unknown; ownerEmployeeId?: unknown; assignedPersonnelId?: unknown; viewerEmployeeIds?: unknown; sharedPersonnelIds?: unknown; managerPersonnelIds?: unknown },
+  value: SimpleMoneyInput & { strictTimeSlot?: boolean; expectedRevision?: unknown; status?: unknown; ownerEmployeeId?: unknown; assignedPersonnelId?: unknown; viewerEmployeeIds?: unknown; sharedPersonnelIds?: unknown; managerPersonnelIds?: unknown },
   id?: string,
 ) {
   if (id) await (await import("./reservationAccess")).assertReservationManage(actor, id);
@@ -1390,6 +1406,10 @@ export async function saveReservation(
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`reservation:${key}`}, 0))`);
       const [prior] = await tx.select().from(studioReservations).where(eq(studioReservations.idempotencyKey, key)).limit(1);
       if (prior) { await (await import("./reservationAccess")).assertReservationAccess(actor, prior.id); return { ...prior, remainingAmount: Number(prior.price) - Number(prior.paidAmount) }; }
+      if (value.strictTimeSlot === true) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"reservation-slot:" + vals.reservedAt.toISOString()}, 0))`);
+        await assertReservationTimeSlot(vals.reservedAt, tx);
+      }
       [row] = await tx
         .insert(studioReservations)
         .values({ ...vals, price: "0", paidAmount: "0", idempotencyKey: key, financialStatus: "not_applicable", status: "pending", createdById: actor.employeeId })

@@ -1,3 +1,5 @@
+import { getCreationPreview, isCreation, verifyCreationCustomer } from "./aiCreations";
+import { createStudioCustomer, getStudioCustomerById } from "./studio/customerService";
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { sql } from "drizzle-orm";
@@ -326,13 +328,15 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
     const data = await dispatch({ ...tool, method: "GET" }, parameters);
     preview = data.preview;
   }
-  const comparison = change?.comparison ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
-  const stored = { ...parameters, input: { ...(change?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
+  if (isCreation(operation) && !actor.permissions.has("*")) throw new ApiError(403, "ایجاد سراسری با دستیار به دسترسی کامل مدیر نیاز دارد.");
+  const creation = isCreation(operation) ? await getCreationPreview(operation, parameters.input ?? {}) : null;
+  const comparison = change?.comparison ?? creation?.comparison ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
+  const stored = { ...parameters, input: { ...(change?.input ?? creation?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
   await db.transaction(async tx => {
     await tx.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${confirmationId}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
     await logAuditEvent("AI_OPERATION_PREPARED", "ai_operation", confirmationId, { operation, target: parameters.targetId || null }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
   });
-  const confirmation: AIConfirmation & { id: string } = { id: confirmationId, confirmationId, targetLabel: targetLabel ?? (operation === "settings_update" ? "اطلاعات آتلیه" : null), label: tool.label, targetId: parameters.targetId || null, amount: preview?.received ?? parameters.input?.amount ?? null, parameters: { input: change ? undefined : parameters.input }, preview: preview ? Object.fromEntries(Object.entries(preview).filter(([key]) => key !== "token")) : null, comparison, requiredPhrase: highRiskConsequences[operation] ? deliberateConfirmation : null, consequences: highRiskConsequences[operation] || "با تأیید، تغییر از مسیر ثبت و اعتبارسنجی برنامه اعمال می‌شود." };
+  const confirmation: AIConfirmation & { id: string } = { id: confirmationId, confirmationId, targetLabel: targetLabel ?? (operation === "settings_update" ? "اطلاعات آتلیه" : null), label: tool.label, targetId: parameters.targetId || null, amount: preview?.received ?? parameters.input?.amount ?? null, parameters: { input: change || creation ? undefined : parameters.input }, preview: preview ? Object.fromEntries(Object.entries(preview).filter(([key]) => key !== "token")) : null, comparison, requiredPhrase: highRiskConsequences[operation] ? deliberateConfirmation : null, consequences: highRiskConsequences[operation] || "با تأیید، تغییر از مسیر ثبت و اعتبارسنجی برنامه اعمال می‌شود." };
   return { confirmation };
 }
 export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
@@ -347,6 +351,24 @@ export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
 
 async function verifyCommittedAction(operation: string, tool: Operation, parameters: Parameters, result: Record<string, any>) {
   const input = parameters.input ?? {};
+  if (operation === "customer_create") {
+    assertUuidWithMessage(result.customer?.id);
+    const saved = await getStudioCustomerById(result.customer.id);
+    return saved.name === input.name && saved.mobile === input.mobile;
+  }
+  if (operation === "contract_create" || operation === "reservation_create") {
+    const isContract = operation === "contract_create";
+    const entity = isContract ? "contract" : "reservation";
+    const record = result[entity];
+    assertUuidWithMessage(record?.id);
+    const detail = AI_OPERATIONS[isContract ? "contract_read" : "reservation_read"];
+    const { [entity]: saved } = await dispatch(detail, { targetId: record.id });
+    if (isContract) return saved?.id === record.id && saved.contractNumber === record.contractNumber
+      && Number(saved.totalAmount) === Number(record.totalAmount) && saved.status === record.status && !saved.invoiceId
+      && new Date(saved.programDate).toISOString() === input.programDate;
+    return saved?.title === input.title && saved.customerName === input.customerName && saved.mobile === input.mobile
+      && new Date(saved.reservedAt).toISOString() === input.date;
+  }
   if (operation === "customer_update" || Object.hasOwn(profileEdits, operation)) {
     const saved = await dispatch({ ...tool, method: "GET" }, { targetId: parameters.targetId });
     const fields = operation === "customer_update" ? customerPreviewLabels : profileEdits[operation].fields;
@@ -412,7 +434,11 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
     if (row.operation === "settings_update" && !Object.hasOwn(row.parameters.input ?? {}, "expectedRevision")) throw new ApiError(409, "برای تنظیمات پیش‌نمایش تازه‌ای تهیه کنید.", "AI_PREVIEW_REQUIRED");
     if ((row.operation === "customer_update" || Object.hasOwn(profileEdits, row.operation)) && !row.parameters.input?.expectedRevision) throw new ApiError(409, "برای این درخواست پیش‌نمایش تازه‌ای تهیه کنید.");
     await logAuditEvent("AI_OPERATION_STARTED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id }, context);
-    result = await dispatch(tool, row.parameters);
+    if (isCreation(row.operation)) await verifyCreationCustomer(row.parameters.input ?? {});
+    if (row.operation === "customer_create") {
+      const input = row.parameters.input ?? {};
+      result = { customer: await createStudioCustomer({ name: String(input.name), mobile: String(input.mobile) }, undefined, false, true) };
+    } else result = await dispatch(tool, row.parameters);
   } catch (error) {
     await db.execute(sql`UPDATE atelier_ai_actions SET status='failed', updated_at=now() WHERE id=${id}::uuid`);
     await logAuditEvent("AI_OPERATION_FAILED", "ai_operation", id, { operation: row.operation, target: row.target_id, correlationId: id, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "AI_OPERATION_FAILED" }, context);
@@ -434,7 +460,9 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
     throw new ApiError(503, "عملیات اجرا شد، اما ثبت نتیجه در تاریخچه انجام نشد. پیش از تکرار، رکورد را بررسی کنید.", "AI_RESULT_RECORDING_FAILED");
   }
   if (!verified) throw new ApiError(409, "سامانه اجرای عملیات را ثبت کرد، اما نتیجه در بازخوانی تأیید نشد. رکورد را بررسی کنید و عملیات را تکرار نکنید.", "AI_RESULT_VERIFICATION_INCOMPLETE");
-  return { result, outcome: { label: tool.label, verified } };
+  const summary = row.operation === "contract_create" ? `پیش‌قرارداد ${String((result.contract as { contractNumber: string }).contractNumber)} ثبت شد.`
+    : undefined;
+  return { result, outcome: { label: tool.label, verified, summary } };
 }
 
 export async function getAIOperationStatus(actor: EmployeeContext, id: unknown): Promise<AIConfirmationStatus> {

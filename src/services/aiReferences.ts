@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { parseReportDateParam, toLatinDigits } from "@/lib/dateUtils";
 import { db } from "@/db";
+import { normalizeBusinessText } from "./aiBusinessReads";
 import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
 
 const lookups = {
@@ -25,16 +26,25 @@ export async function resolveAIReference(kind: Lookup, label: string, id: unknow
   } else if (typeof reference !== "string" || !reference.trim() || reference.trim().length > 200) {
     throw new ApiError(400, `برای ادامه، ${label} را با نام دقیق یا شماره ثبت‌شده مشخص کنید.`, "AI_RECORD_REFERENCE_REQUIRED");
   }
-  const referenceText = typeof reference === "string" ? toLatinDigits(reference.trim()) : "";
+  const referenceText = typeof reference === "string" ? normalizeBusinessText(reference) : "";
   const from = date && kind === "reservation" ? parseReportDateParam(date) : null;
   const to = date && kind === "reservation" ? parseReportDateParam(date, true) : null;
   if (date && (!from || !to)) throw new ApiError(400, "تاریخ رزرو معتبر نیست.", "AI_RESERVATION_DATE_INVALID");
-  const reservationName = kind === "reservation" ? sql` OR lower(trim(customer_name))=lower(${referenceText})` : sql``;
+  const normalize = (column: ReturnType<typeof sql>) => sql`lower(trim(regexp_replace(translate(${column}, 'يىك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩‌‍', 'ییک01234567890123456789  '), '[[:space:]]+', ' ', 'g')))`;
+  const name = normalize(sql`label`);
+  const ref = normalize(sql`reference`);
+  const reservationName = kind === "reservation" ? normalize(sql`customer_name`) : null;
   const dateFilter = from && to ? sql`AND reserved_at >= ${from.toISOString()}::timestamp AND reserved_at <= ${to.toISOString()}::timestamp` : sql``;
-  const match = typeof id === "string" && id
-    ? sql`id=${id}::uuid`
-    : sql`(lower(trim(label))=lower(${referenceText}) OR lower(trim(reference))=lower(${referenceText})${reservationName})`;
-  const { rows } = await db.execute(sql`SELECT id, label FROM (${lookups[kind]}) AS records WHERE ${match} ${dateFilter} LIMIT 2`);
+  const phone = referenceText.replace(/[\s()-]/g, "").replace(/^(?:\+98|0098|98)(?=9\d{9}$)/, "0");
+  const exact = sql`(${name}=lower(${referenceText}) OR ${ref}=lower(${referenceText})
+    ${/^09\d{9}$/.test(phone) ? sql`OR regexp_replace(${ref}, '[^0-9+]', '', 'g') IN (${phone}, ${"+98" + phone.slice(1)}, ${"0098" + phone.slice(1)}, ${"98" + phone.slice(1)})` : sql``}
+    ${reservationName ? sql`OR ${reservationName}=lower(${referenceText})` : sql``})`;
+  const query = (match: ReturnType<typeof sql>) => db.execute(sql`SELECT id, label FROM (${lookups[kind]}) AS records WHERE ${match} ${dateFilter} ORDER BY id LIMIT 2`);
+  const initial = await query(typeof id === "string" && id ? sql`id=${id}::uuid` : exact);
+  const allowPartial = ["customer", "coreCustomer", "contract", "reservation", "personnel", "equipment", "studioProject"].includes(kind);
+  const rows = initial.rows.length || id || !allowPartial || referenceText.length < 2 || /^[-+() 0-9]+$/.test(referenceText)
+    ? initial.rows : (await query(sql`(strpos(${name}, lower(${referenceText})) > 0
+      ${reservationName ? sql`OR strpos(${reservationName}, lower(${referenceText})) > 0` : sql``})`)).rows;
   if (rows.length !== 1) {
     throw new ApiError(rows.length ? 409 : 404, rows.length
       ? `چند رکورد برای ${label} پیدا شد. ${kind === "reservation" ? "شماره تماس و تاریخ رزرو را مشخص کنید." : "شماره تماس، کد یا شناسهٔ دقیق رکورد انتخابی را مشخص کنید."}`

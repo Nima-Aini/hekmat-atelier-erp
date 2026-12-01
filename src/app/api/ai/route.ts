@@ -5,6 +5,8 @@ import { assertAIAdministrator, getEmployeeContext } from "@/services/access";
 import { queryAIAssistant, chatWithAI, explainAIReadResult, geminiStatus, testGemini } from "@/services/ai";
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
+import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startCreationDraft } from "@/services/aiCreationDrafts";
+import { readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
 import { geminiRequest } from "@/services/geminiRouter";
 
 export async function POST(req: Request) {
@@ -26,6 +28,11 @@ export async function POST(req: Request) {
     advance("request");
     const body = await req.json().catch(() => { throw new ApiError(400, "درخواست دستیار معتبر نیست.", "AI_REQUEST_INVALID"); });
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "درخواست دستیار معتبر نیست.");
+    if (body.action === "draft_status") return json({ success: true, draft: await activeCreationDraft(actor) });
+    if (body.action === "draft_cancel") {
+      await cancelCreationDraft(actor);
+      return json({ success: true });
+    }
     if (body.action === "operations") return json({ success: true, operations: await availableAIOperations(actor) });
     if (body.action === "provider_status") return json({ success: true, provider: geminiStatus() });
     if (body.action === "test_provider") {
@@ -54,6 +61,13 @@ export async function POST(req: Request) {
     const unscoped = allowedProjectIds === null;
     const access = { finance: true, wages: true };
 
+    if (body.action === "business_page") {
+      const read = body.kind === "customers" && (body.search == null || typeof body.search === "string" && body.search.length <= 200)
+        ? { kind: "customers" as const, search: body.search as string | undefined }
+        : body.kind === "debtors" ? { kind: "debtors" as const } : null;
+      if (!read || !Number.isInteger(body.page) || body.page < 1 || body.page > 10000) throw new ApiError(400, "صفحهٔ درخواستی معتبر نیست.");
+      return json({ success: true, business: await readBusinessInformation(actor, read, allowedProjectIds, body.page) });
+    }
     if (body.action === "chat") {
       if (!Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 50 ||
         body.messages.some((message: unknown) => {
@@ -63,9 +77,33 @@ export async function POST(req: Request) {
         })) {
         throw new ApiError(400, "لیست پیام‌های گفتگو الزامی است.", "AI_MESSAGE_REQUIRED");
       }
+      const latest = [...body.messages].reverse().find(message => message.role === "user")?.content;
+      const read = typeof latest === "string" ? recognizeBusinessRead(latest) : undefined;
+      if (read) {
+        advance("business_read");
+        const business = await readBusinessInformation(actor, read, allowedProjectIds);
+        return json({ success: true, reply: business.reply, business });
+      }
+      if (typeof latest === "string") {
+        const creation = recognizeCreation(latest);
+        if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {
+          const draft = await startCreationDraft(actor, creation);
+          return json({ success: true, draft, reply: draft.reply });
+        }
+        if (!creation && !/[؟?]|چند|کدام|را نشان|را نمایش|را بگو|تغییر بده|ویرایش کن|حذف کن|ثبت کن|ایجاد کن/.test(latest)) {
+          const next = await continueCreationDraft(actor, latest);
+          if (next) return json({ success: true, ...next, reply: next.draft?.reply ?? "پیش‌نمایش آماده است." });
+        }
+      }
       advance("proposal");
       const chatRes = await chatWithAI(body.messages, allowedProjectIds, actor.employeeId, unscoped, access, await availableAIOperations(actor), true, providerRequest);
       advance("preparation");
+        if (chatRes.actionProposal?.operation === "customers_list" || chatRes.actionProposal?.operation === "finance_read") {
+          const business = await readBusinessInformation(actor, chatRes.actionProposal.operation === "customers_list"
+            ? { kind: "customers", search: chatRes.actionProposal.parameters.query?.search }
+            : { kind: "finance", period: latest ?? "" }, allowedProjectIds);
+          return json({ success: true, reply: business.reply, business });
+        }
       const prepared = chatRes.actionProposal ? await prepareAIOperation(actor, chatRes.actionProposal.operation, chatRes.actionProposal.parameters) : {};
       if (chatRes.actionProposal && isAIReadOperation(chatRes.actionProposal.operation) && "result" in prepared) {
         advance("explanation");
@@ -81,6 +119,11 @@ export async function POST(req: Request) {
     }
 
     advance("analysis");
+    const read = recognizeBusinessRead(body.question);
+    if (read) {
+      const business = await readBusinessInformation(actor, read, allowedProjectIds);
+      return json({ success: true, result: { answer: business.reply, facts: [], recommendations: [], business } });
+    }
     const result = await queryAIAssistant(body.question, allowedProjectIds, actor.employeeId, unscoped, access, providerRequest);
     return json({ success: true, result });
   } catch (error) {

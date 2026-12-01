@@ -1,0 +1,35 @@
+"use client";
+
+import { useState } from "react";
+import type { BusinessResult } from "@/lib/aiBusinessContract";
+import { requestAI } from "@/lib/aiApiClient";
+
+export function BusinessResultCard({ result, projectId }: { result: BusinessResult; projectId: string | null }) {
+  const [table, setTable] = useState(result.table);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function loadMore() {
+    if (!table?.nextPage || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const { business } = await requestAI({ action: "business_page", ...table.read, page: table.nextPage, projectId });
+      if (!business.table) throw new Error();
+      setTable({ ...business.table, rows: [...table.rows, ...business.table.rows] });
+    } catch { setError("دریافت ادامهٔ فهرست ممکن نشد. دوباره تلاش کنید."); }
+    finally { setBusy(false); }
+  }
+  return <section className="mt-3 space-y-3">
+    <p className="font-semibold">{result.source}{result.period && ` · ${result.period}`}</p>
+    {result.metrics && <dl className="grid gap-2 sm:grid-cols-2">{result.metrics.map(metric => <div key={metric.label} className="atelier-panel p-2"><dt>{metric.label}</dt><dd className="font-bold">{metric.value}</dd></div>)}</dl>}
+    {table && table.rows.length > 0 && <>
+      <div className="overview-table-scroll"><table className="overview-table">
+        <thead><tr>{table.columns.map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
+        <tbody>{table.rows.map((row, index) => <tr key={index}>{row.map((cell, column) => <td key={column}>{cell}</td>)}</tr>)}</tbody>
+      </table></div>
+      <p>{table.rows.length.toLocaleString("fa-IR")} از {table.total.toLocaleString("fa-IR")}</p>
+      {table.nextPage && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => void loadMore()}>نمایش بیشتر</button>}
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}

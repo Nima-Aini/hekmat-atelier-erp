@@ -1,0 +1,96 @@
+import { eq, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { customers, studioCustomers } from "@/db/schema";
+import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
+import type { AIFieldChange } from "@/lib/aiActionContract";
+import { formatMoney, getBusinessDateTimeParts, parseReportDateParam, tehranDateTimeToUtc } from "@/lib/dateUtils";
+import { normalizeBusinessText, resolveBusinessPeriod } from "./aiBusinessReads";
+import { resolveAIReference } from "./aiReferences";
+import { assertReservationTimeSlot, calculateContractPricing, listProjectTypes, previewContractTypeMetadata } from "./studio/finalWorkflow";
+
+export const creationOperations = ["customer_create", "reservation_create", "contract_create"] as const;
+export type CreationOperation = typeof creationOperations[number];
+export const isCreation = (operation: string): operation is CreationOperation => creationOperations.some(name => name === operation);
+
+export function normalizeIranianPhone(value: string) {
+  return normalizeBusinessText(value).replace(/[\s()-]/g, "").replace(/^(?:\+98|0098|98)(?=9\d{9}$)/, "0");
+}
+
+export function readCreationDate(value: string) {
+  const date = normalizeBusinessText(value);
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})$/.test(date)) {
+    const instant = new Date(date);
+    if (!Number.isNaN(instant.getTime()) && parseReportDateParam(date.slice(0, 10))) return instant;
+  }
+  const clock = date.match(/(\d{1,2}):(\d{2})|ساعت\s+(\d{1,2})(?!\d)/);
+  const day = date.match(/\d{4}[/-]\d{1,2}[/-]\d{1,2}/)?.[0];
+  const relative = /امروز|فردا|دیروز/.test(date);
+  if (clock && (day || relative)) {
+    const localDate = day ? parseReportDateParam(day) : resolveBusinessPeriod(date).start;
+    let hour = Number(clock[1] ?? clock[3]);
+    const minute = Number(clock[2] ?? 0);
+    if (/عصر|بعدازظهر|بعد از ظهر|شب/.test(date) && hour < 12) hour += 12;
+    if (/صبح|بامداد/.test(date) && hour === 12) hour = 0;
+    if (localDate && hour < 24 && minute < 60) {
+      const { year, month, day } = getBusinessDateTimeParts(localDate);
+      return tehranDateTimeToUtc({ year, month, day, hour, minute });
+    }
+  }
+  throw new ApiError(422, "تاریخ و ساعت را مشخص کنید، مثلاً «فردا ساعت ۱۶:۳۰» یا «۱۴۰۵/۰۹/۲۰ ساعت ۱۴».", "AI_CREATION_DATE_REQUIRED");
+}
+
+function dateLabel(date: Date) {
+  return new Intl.DateTimeFormat("fa-IR", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Tehran" }).format(date);
+}
+
+export async function getCreationPreview(operation: CreationOperation, provided: Record<string, unknown>) {
+  let input: Record<string, unknown>;
+  let comparison: AIFieldChange[];
+  const item = (field: string, value: string): AIFieldChange => ({ field, before: null, after: value });
+  if (operation === "customer_create") {
+    const mobile = normalizeIranianPhone(String(provided.mobile));
+    if (!/^09\d{9}$/.test(mobile)) throw new ApiError(422, "شماره همراه مشتری معتبر نیست.");
+    const [existing] = await db.select({ id: customers.id }).from(customers).where(eq(customers.mobile, mobile)).limit(1);
+    if (existing) throw new ApiError(409, "این شماره همراه قبلاً برای مشتری ثبت شده است.");
+    input = { name: provided.name, mobile };
+    comparison = [item("نام مشتری", String(provided.name)), item("شماره همراه", mobile)];
+  } else {
+    const target = await resolveAIReference("customer", "مشتری", undefined, provided.customerRef);
+    const { rows } = await db.execute(sql`SELECT c.name, c.mobile FROM studio_customers s JOIN customers c ON c.id=s.customer_id WHERE s.id=${target.id}::uuid`);
+    if (!rows[0]) throw new ApiError(404, "پروندهٔ مشتری پیدا نشد.");
+    const customer = { customerName: String(rows[0].name), mobile: String(rows[0].mobile) };
+    const date = readCreationDate(String(provided.date));
+    comparison = [item("مشتری", customer.customerName), item("شماره همراه", customer.mobile), item("تاریخ و ساعت", dateLabel(date))];
+    if (operation === "reservation_create") {
+      await assertReservationTimeSlot(date);
+      input = { ...customer, title: provided.title, date: date.toISOString(), notes: provided.notes, strictTimeSlot: true };
+      comparison.push(item("عنوان رزرو", String(provided.title)));
+    } else {
+      const reference = normalizeBusinessText(String(provided.projectTypeRef));
+      const types = (await listProjectTypes()).filter(type => normalizeBusinessText(type.title) === reference || type.code === reference);
+      if (types.length !== 1) throw new ApiError(422, "نوع قرارداد را با عنوان دقیق یکی از انواع فعال تنظیمات مشخص کنید.");
+      const type = types[0];
+      previewContractTypeMetadata(type.fieldSchema, {});
+      const { rows } = await db.execute(sql`SELECT id, name, description, base_price FROM studio_catalog
+        WHERE active AND kind IN ('service', 'package') AND lower(trim(name)) = lower(${String(provided.itemRef)}) LIMIT 2`);
+      if (rows.length !== 1) throw new ApiError(422, "نام دقیق و یکتای یک خدمت یا پکیج فعال را مشخص کنید.");
+      const catalog = rows[0];
+      const { items, total } = calculateContractPricing([{ title: catalog.name, description: catalog.description, quantity: 1, unitPrice: catalog.base_price }]);
+      input = { ...customer, projectTypeId: type.id, programDate: date.toISOString(), items, executionLocation: provided.executionLocation, notes: provided.notes };
+      comparison.push(item("نوع قرارداد", type.title), item("خدمت یا پکیج", String(catalog.name)), item("مبلغ کل", formatMoney(total)), item("وضعیت", "پیش‌قرارداد؛ بدون دریافت وجه"));
+      if (provided.executionLocation) comparison.push(item("محل اجرا", String(provided.executionLocation)));
+    }
+    input.customerRevision = { studioId: target.id, ...customer };
+  }
+  if (provided.notes) comparison.push(item("یادداشت", String(provided.notes)));
+  return { input, comparison };
+}
+
+export async function verifyCreationCustomer(input: Record<string, unknown>) {
+  if (!input.customerRevision) return;
+  const revision = input.customerRevision as { studioId: string; customerName: string; mobile: string };
+  assertUuidWithMessage(revision.studioId);
+  const [current] = await db.select({ name: customers.name, mobile: customers.mobile }).from(studioCustomers)
+    .innerJoin(customers, eq(studioCustomers.customerId, customers.id)).where(eq(studioCustomers.id, revision.studioId)).limit(1);
+  if (current?.name !== revision.customerName || current.mobile !== revision.mobile) throw new ApiError(409, "پروندهٔ مشتری پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+}
