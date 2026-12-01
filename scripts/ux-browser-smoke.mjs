@@ -309,6 +309,27 @@ try {
  assert.equal((await auditPool.query("SELECT status FROM studio_contracts WHERE id=$1", [contractSaved.contract.id])).rows[0].status, "cancelled");
  const afterRefund = await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId]);
  assert.equal(Number(beforeRefund.rows[0].balance) - Number(afterRefund.rows[0].balance), 5000);
+ const visitTitle = "آیتم مراجعه آزمایشی دستیار";
+ await auditPool.query("INSERT INTO studio_daily_visit_titles(title,mode,default_price) VALUES ($1,'simple',35000)", [visitTitle]);
+ await askGrounded("مراجعه جدید ثبت کن");
+ await askGrounded("کریمی");
+ await askGrounded("۱۴۱۵/۰۳/۲۴ ساعت ۱۴:۰۰");
+ const visitProposal = (await askGrounded(visitTitle)).confirmation;
+ assert.ok(visitProposal?.comparison.some(row => row.field === "مبلغ فاکتور" && /۳۵[٬,]۰۰۰/.test(row.after)));
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_daily_visits WHERE title=$1", [visitTitle])).rows[0].count, 0);
+ await page.getByLabel(/برای تأیید عبارت/).fill(visitProposal.requiredPhrase);
+ const visit = await confirmGrounded(visitProposal);
+ assert.equal(visit.visit.invoiceId !== null, true);
+ assert.equal(Number(visit.visit.paidAmount), 0);
+ await askGrounded("رویداد جدید ثبت کن");
+ await askGrounded("جلسه آزمایشی دستیار");
+ await askGrounded("۱۴۱۵/۰۳/۲۵ ساعت ۱۲:۰۰");
+ await askGrounded("۱۴۱۵/۰۳/۲۵ ساعت ۱۳:۰۰");
+ const eventProposal = (await askGrounded("مشاوره")).confirmation;
+ assert.ok(eventProposal?.comparison.some(row => row.field === "نوع" && row.after === "مشاوره"));
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_calendar_events WHERE title=$1", ["جلسه آزمایشی دستیار"])).rows[0].count, 0);
+ const calendar = await confirmGrounded(eventProposal);
+ assert.equal(calendar.event.title, "جلسه آزمایشی دستیار");
  console.log("AI_GROUNDED_BROWSER=passed");
  }
  const response = await page.request.post(`${base}/api/atelier/contracts`, { data: { idempotencyKey: crypto.randomUUID(), projectTypeId: settings.projectTypes[0].id, customerName: "تست مرورگر", mobile: "09120000666", programDate: "2035-06-20T20:30:00Z", items: [{ title: "تست", unitPrice: 10000 }] } });

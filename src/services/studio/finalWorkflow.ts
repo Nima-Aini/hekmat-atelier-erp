@@ -1114,6 +1114,8 @@ export async function updateContract(
 }
 
 type SimpleMoneyInput = {
+  customerRevision?: unknown;
+  expectedVisitPrice?: unknown;
   itemId?: unknown;
   optionKey?: unknown;
   title?: unknown;
@@ -1320,6 +1322,9 @@ export async function saveDailyVisit(
       const [item] = await tx.select().from(studioDailyVisitTitles).where(eq(studioDailyVisitTitles.id, itemId)).for("share").limit(1);
       if (!item) throw new ApiError(404, "آیتم مراجعه یافت نشد.");
       const resolved = resolveDailyVisitItem(item, optionKey, value.price);
+      if (value.expectedVisitPrice !== undefined && (Number(value.expectedVisitPrice) !== Number(resolved.price) || value.title !== resolved.title)) {
+        throw new ApiError(409, "عنوان یا قیمت آیتم مراجعه پس از پیش‌نمایش تغییر کرده است.");
+      }
       normalized = { ...normalized, title: resolved.title, price: resolved.price };
       itemSnapshot = resolved.itemSnapshot;
     } else if (optionKey) throw new ApiError(400, "گزینه ثانویه بدون آیتم معتبر نیست.");
@@ -1335,6 +1340,7 @@ export async function saveDailyVisit(
         .where(eq(studioDailyVisits.id, id))
         .returning();
     } else {
+      if (value.customerRevision !== undefined) await matchConfirmedCustomer(tx, value.customerRevision, vals.customerName, vals.mobile);
       const canonical = await createSimpleInvoice(tx, actor, "daily_visit", key!, vals as ReturnType<typeof simpleValues>, cleanText(value.accountId, "حساب", false, 80), cleanText(value.paymentMethod, "روش پرداخت", false, 50));
       [row] = await tx
         .insert(studioDailyVisits)

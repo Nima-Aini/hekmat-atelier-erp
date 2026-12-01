@@ -121,7 +121,7 @@ export async function POST(req: Request) {
           return json({ success: true, draft, reply: draft.reply });
         }
         const creation = recognizeCreation(latest);
-        if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد|پرسنل|همکار|تجهیز) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {
+        if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد|پرسنل|همکار|تجهیز|مراجعه|رویداد) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {
           const draft = await startCreationDraft(actor, creation);
           return json({ success: true, draft, reply: draft.reply });
         }

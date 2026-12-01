@@ -45,6 +45,7 @@ export const AI_OPERATIONS: Record<string, Operation> = {
   daily_visit_create: { label: "ثبت مراجعه روزانه", permission: "studio.daily_visits.manage", method: "POST", load: () => import("@/app/api/atelier/daily-visits/route") },
   reports_read: { label: "مشاهده گزارش‌ها", permission: "reports.view", method: "GET", load: () => import("@/app/api/studio/reports/route") },
   customer_create: { label: "ثبت مشتری", permission: "studio.customers.create", method: "POST", load: () => import("@/app/api/studio/customers/route") },
+  calendar_event_create: { label: "ثبت رویداد تقویم", permission: "studio.production.manage", method: "POST", load: () => import("@/app/api/studio/calendar/route") },
   calendar_read: { label: "مشاهده تقویم", permission: "studio.calendar.view", method: "GET", load: () => import("@/app/api/atelier/calendar/route") },
   personnel_list: { label: "مشاهده پرسنل", permission: "studio.personnel.view", method: "GET", load: () => import("@/app/api/studio/personnel/route") },
   personnel_update: { label: "ویرایش مشخصات پرسنل", permission: "studio.personnel.manage", method: "PUT", load: () => import("@/app/api/studio/personnel/[id]/route") },
@@ -67,6 +68,7 @@ const highRiskConsequences: Record<string, string> = {
   contract_cancel: "ابطال قرارداد وضعیت قرارداد، تعهدات و سندهای برگشت حسابداری را تغییر می‌دهد.",
   wage_pay: "پرداخت دستمزد در حساب مالی ثبت می‌شود و مانده تعهد دستمزد تغییر می‌کند.",
   receipt_create: "دریافت در حساب مالی ثبت می‌شود و ممکن است مانده فاکتور را تغییر دهد.",
+  daily_visit_create: "فاکتور مراجعه ثبت می‌شود و دریافت وجه انجام نمی‌شود.",
   expense_create: "هزینه ثبت می‌شود و در صورت انتخاب پرداخت، از مانده حساب مالی کسر خواهد شد.",
 };
 
@@ -384,6 +386,22 @@ export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
 
 async function verifyCommittedAction(operation: string, tool: Operation, parameters: Parameters, result: Record<string, any>) {
   const input = parameters.input ?? {};
+  if (operation === "calendar_event_create") {
+    const eventId: unknown = result.event?.id;
+    assertUuidWithMessage(eventId);
+    const { rows } = await db.execute(sql`SELECT id FROM studio_calendar_events WHERE id=${eventId}::uuid
+      AND title=${String(input.title)} AND event_type=${String(input.eventType)}
+      AND start_time=${String(input.startTime)}::timestamp AND end_time=${String(input.endTime)}::timestamp`);
+    return rows.length === 1;
+  }
+  if (operation === "daily_visit_create") {
+    const visitId: unknown = result.visit?.id;
+    assertUuidWithMessage(visitId);
+    const { rows } = await db.execute(sql`SELECT v.id FROM studio_daily_visits v JOIN invoices i ON i.id=v.invoice_id
+      WHERE v.id=${visitId}::uuid AND v.title=${String(input.title)} AND v.visit_date=${String(input.date)}::timestamp
+        AND i.grand_total=${Number(input.expectedVisitPrice)}::numeric AND i.paid_amount=0 AND i.status='issued'`);
+    return rows.length === 1;
+  }
   if (operation === "personnel_create" || operation === "equipment_create") {
     const entity = operation === "personnel_create" ? "personnel" : "equipment";
     const record = result[entity];

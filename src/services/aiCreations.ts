@@ -1,14 +1,15 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { customers, studioCustomers } from "@/db/schema";
+import { customers, studioCustomers, studioDailyVisitTitles } from "@/db/schema";
 import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
 import type { AIFieldChange } from "@/lib/aiActionContract";
 import { formatMoney, getBusinessDateTimeParts, parseReportDateParam, tehranDateTimeToUtc } from "@/lib/dateUtils";
+import { resolveDailyVisitItem } from "@/lib/dailyVisitItems";
 import { normalizeBusinessText, resolveBusinessPeriod } from "./aiBusinessReads";
 import { resolveAIReference } from "./aiReferences";
 import { assertReservationTimeSlot, calculateContractPricing, listProjectTypes, normalizeProjectFields, previewContractTypeMetadata } from "./studio/finalWorkflow";
 
-export const creationOperations = ["customer_create", "reservation_create", "contract_create", "personnel_create", "equipment_create"] as const;
+export const creationOperations = ["customer_create", "reservation_create", "contract_create", "personnel_create", "equipment_create", "calendar_event_create", "daily_visit_create"] as const;
 export type CreationOperation = typeof creationOperations[number];
 export const isCreation = (operation: string): operation is CreationOperation => creationOperations.some(name => name === operation);
 
@@ -68,6 +69,16 @@ export async function getCreationPreview(operation: CreationOperation, provided:
   } else if (operation === "equipment_create") {
     input = { title: provided.title, category: provided.category };
     comparison = [item("نام تجهیز", String(provided.title)), item("دسته", String(provided.category)), item("وضعیت اولیه", "سالم و در آتلیه")];
+  } else if (operation === "calendar_event_create") {
+    const eventTypes = { "عکاسی": "shooting", "مشاوره": "consultation", "انتخاب عکس": "selection_session", "بازدید محل": "venue_visit", "تحویل": "delivery", "تعمیر": "maintenance" } as const;
+    const label = normalizeBusinessText(String(provided.eventType)) as keyof typeof eventTypes;
+    const eventType = Object.hasOwn(eventTypes, label) ? eventTypes[label] : undefined;
+    if (!eventType) throw new ApiError(422, "نوع رویداد را از عکاسی، مشاوره، انتخاب عکس، بازدید محل، تحویل یا تعمیر انتخاب کنید.");
+    const start = readCreationDate(String(provided.start));
+    const end = readCreationDate(String(provided.end));
+    if (start >= end) throw new ApiError(422, "زمان پایان باید پس از شروع باشد.");
+    input = { title: provided.title, eventType, startTime: start.toISOString(), endTime: end.toISOString() };
+    comparison = [item("عنوان رویداد", String(provided.title)), item("نوع", label), item("شروع", dateLabel(start)), item("پایان", dateLabel(end))];
   } else {
     const target = await resolveAIReference("customer", "مشتری", undefined, provided.customerRef);
     const { rows } = await db.execute(sql`SELECT c.name, c.mobile FROM studio_customers s JOIN customers c ON c.id=s.customer_id WHERE s.id=${target.id}::uuid`);
@@ -79,6 +90,12 @@ export async function getCreationPreview(operation: CreationOperation, provided:
       await assertReservationTimeSlot(date);
       input = { ...customer, title: provided.title, date: date.toISOString(), notes: provided.notes, strictTimeSlot: true };
       comparison.push(item("عنوان رزرو", String(provided.title)));
+    } else if (operation === "daily_visit_create") {
+      const [visitItem] = await db.select().from(studioDailyVisitTitles).where(and(eq(studioDailyVisitTitles.title, String(provided.title)), eq(studioDailyVisitTitles.active, true))).limit(1);
+      if (!visitItem || visitItem.mode !== "simple") throw new ApiError(422, "عنوان یکی از آیتم‌های ساده و فعال مراجعه را دقیق وارد کنید.");
+      const resolved = resolveDailyVisitItem(visitItem, null, undefined);
+      input = { ...customer, itemId: visitItem.id, date: date.toISOString(), expectedVisitPrice: resolved.price, title: resolved.title, notes: provided.notes };
+      comparison.push(item("عنوان مراجعه", resolved.title), item("مبلغ فاکتور", formatMoney(resolved.price)), item("وجه دریافتی", "بدون دریافت وجه"));
     } else {
       const { type, fields } = await contractTypeSelection(String(provided.projectTypeRef));
       let suppliedMetadata: unknown = {};

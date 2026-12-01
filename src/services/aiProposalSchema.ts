@@ -30,6 +30,8 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   finance_read: { query: { reportFrom: str("از تاریخ"), reportTo: str("تا تاریخ"), reportPaymentType: str("نوع تراکنش") } },
   settings_read: {},
   settings_update: { input: { name: str("نام آتلیه"), phone: str("تلفن آتلیه", 50, true), address: str("آدرس آتلیه", 2000, true), printInfo: str("اطلاعات سربرگ", 2000, true) } },
+  calendar_event_create: { input: { title: req("عنوان رویداد", 180), start: req("تاریخ و ساعت شروع", 100), end: req("تاریخ و ساعت پایان", 100), eventType: req("نوع رویداد", 80) } },
+  daily_visit_create: { input: { customerRef: req("نام یا شماره مشتری"), title: req("عنوان یا آیتم فعال مراجعه", 180), date: req("تاریخ و ساعت مراجعه", 100), notes: note } },
   customer_create: { input: { name: req("نام مشتری", 180), mobile: req("شماره همراه", 32) } },
   reservation_create: { input: {
     title: req("عنوان رزرو", 180), customerRef: req("نام یا شماره مشتری"), date: req("تاریخ و ساعت رزرو", 100), notes: note,

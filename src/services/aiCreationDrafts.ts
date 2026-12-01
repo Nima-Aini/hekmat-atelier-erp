@@ -11,6 +11,8 @@ import { AI_OPERATIONS, prepareAIOperation } from "./aiOperations";
 type DraftOperation = CreationOperation | "customer_update";
 const isDraftOperation = (operation: string): operation is DraftOperation => operation === "customer_update" || isCreation(operation);
 const questions: Record<DraftOperation, Record<string, string>> = {
+  calendar_event_create: { title: "عنوان رویداد چیست؟", start: "تاریخ و ساعت شروع را مشخص کنید.", end: "تاریخ و ساعت پایان را مشخص کنید.", eventType: "نوع رویداد چیست؟ مثلاً مشاوره یا تحویل." },
+  daily_visit_create: { customerRef: "مراجعه برای کدام مشتری است؟", date: "تاریخ و ساعت مراجعه را مشخص کنید.", title: "عنوان آیتم سادهٔ مراجعه در تنظیمات چیست؟" },
   customer_update: { customerRef: "نام مشتری چیست؟", mobile: "شماره همراه جدید مشتری چیست؟" },
   personnel_create: { fullName: "نام پرسنل چیست؟", mobile: "شماره همراه پرسنل چیست؟", primaryRole: "نقش کاری پرسنل چیست؟" },
   equipment_create: { title: "عنوان تجهیز چیست؟", category: "دستهٔ تجهیز چیست؟" },
@@ -20,13 +22,15 @@ const questions: Record<DraftOperation, Record<string, string>> = {
     projectTypeRef: "عنوان نوع قرارداد در تنظیمات چیست؟", date: "تاریخ و ساعت اجرای برنامه را مشخص کنید.",
     itemRef: "عنوان خدمت یا پکیج فعال را بنویسید." },
 };
-const headlines = { customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
+const headlines = { daily_visit_create: "ثبت مراجعه", calendar_event_create: "ثبت رویداد تقویم", customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
 
 type Draft = { id: string; operation: DraftOperation; values: Record<string, string>; revision: string };
 export function recognizeCreation(text: string): CreationOperation | undefined {
   const clean = normalizeBusinessText(text);
   if (!/ثبت|ایجاد|بساز|اضافه/.test(clean) || !/جدید|تازه/.test(clean) || /نکن|نمی خواهم/.test(clean)) return;
   if (/قرارداد/.test(clean)) return "contract_create";
+  if (/مراجعه/.test(clean)) return "daily_visit_create";
+  if (/رویداد/.test(clean)) return "calendar_event_create";
   if (/رزرو/.test(clean)) return "reservation_create";
   if (/مشتری/.test(clean)) return "customer_create";
   if (/پرسنل|همکار/.test(clean)) return "personnel_create";
