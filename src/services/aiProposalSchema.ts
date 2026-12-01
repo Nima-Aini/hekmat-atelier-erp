@@ -125,7 +125,7 @@ export function parseAIParameters(operation: string, value: unknown, model = fal
   if (spec.target && !targetId && !targetRef) invalid("required_field", spec.target);
   if (targetId && targetRef) invalid("conflicting_reference", spec.target ?? "رکورد هدف");
   const input = spec.input ? fieldValues(data.input, spec.input, "فیلدهای عملیات", model) : undefined;
-  if (spec.input && (!input || !Object.keys(input).length)) invalid("required_field", "مقدار جدید");
+  if (spec.input && operation !== "contract_approve" && (!input || !Object.keys(input).length)) invalid("required_field", "مقدار جدید");
   if (input) {
     if ((operation === "receipt_create" || operation === "wage_pay" || (operation === "expense_create" && input.paid)) && !input.accountRef && !input.accountId) invalid("required_field", "نام یا کد حساب مالی");
     if (operation === "receipt_create" && input.sourceType !== "manual" && !input.sourceRef && !input.sourceId) invalid("required_field", "شماره یا عنوان منبع دریافت");
@@ -168,7 +168,7 @@ export function aiDetailSchema(operation: string) {
   if (spec.input) properties.input = schemaFields(spec.input);
   if (spec.query) properties.query = schemaFields(spec.query);
   return schemaObject({ reply: textSchema("پاسخ کوتاه یا پرسش تکمیلی فارسی"), parameters: { anyOf: [
-    schemaObject(properties, [...(spec.target ? ["targetRef"] : []), ...(spec.input ? ["input"] : [])]), { type: "null" },
+    schemaObject(properties, [...(spec.target ? ["targetRef"] : []), ...(spec.input && operation !== "contract_approve" ? ["input"] : [])]), { type: "null" },
   ] } }, ["reply", "parameters"]);
 }
 

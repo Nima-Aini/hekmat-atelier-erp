@@ -332,6 +332,18 @@ try {
  await page.getByLabel(/برای تأیید عبارت/).fill(personnelAssignment.requiredPhrase);
  const assignedPersonnel = await confirmGrounded(personnelAssignment);
  assert.equal(assignedPersonnel.assignment.personnelId, staff.personnel.id);
+ for (const [resource, value, code] of [
+  ["personnelRef", staff.personnel.fullName, "PERSONNEL_SCHEDULE_CONFLICT"],
+  ["equipmentRefs", equipment.equipment.title, "EQUIPMENT_ALREADY_RESERVED"],
+ ]) {
+  const conflict = await page.request.post(`${base}/api/ai`, {
+   data: { action: "prepare_operation", operation: "reservation_create", parameters: { input: {
+    title: "رزرو متداخل با آفیش پروژه", customerRef: groundedNames[0], date: "۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۳۰", duration: "30", [resource]: value,
+   } } },
+  });
+  assert.equal((await conflict.json()).code, code);
+ }
+ assert.equal((await auditPool.query("SELECT count(*)::int count FROM studio_reservations WHERE title=$1", ["رزرو متداخل با آفیش پروژه"])).rows[0].count, 0);
  const contractReceipt = await page.request.post(`${base}/api/atelier/finance/receipts`, {
   data: { sourceType: "contract", sourceId: contractSaved.contract.id, accountId: reportAccountId, amount: 5000, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
  });

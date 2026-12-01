@@ -27,6 +27,13 @@ describe("Gemini action contract", () => {
     expect(JSON.stringify(aiDetailSchema("customer_update"))).not.toContain("targetId");
     expect(JSON.stringify(aiDetailSchema("customer_update"))).toContain("additionalProperties");
   });
+  it("permits approval without deposit fields and still requires editable values for updates", () => {
+    const targetRef = "CTR-123";
+    expect(parseAIParameters("contract_approve", { targetRef })).toEqual({ targetRef, input: {} });
+    expect(parseAIDetail(JSON.stringify({ reply: "تأیید پیش‌قرارداد", parameters: { targetRef } }), "contract_approve").parameters)
+      .toEqual({ targetRef, input: {} });
+    expect(() => parseAIParameters("contract_update", { targetRef })).toThrow(expect.objectContaining({ reason: "required_field" }));
+  });
   it("requires separately resolved finance identifiers and rejects unknown actions", () => {
     expect(() => parseAIParameters("receipt_create", { input: { sourceType: "manual", amount: 50, title: "دریافت" } })).toThrow(expect.objectContaining({ reason: "required_field", label: "نام یا کد حساب مالی" }));
     expect(() => parseAIIntent('{"reply":"عملیات","operation":"raw_sql"}', ["customer_update"])).toThrow(expect.objectContaining({ reason: "unsupported_operation" }));

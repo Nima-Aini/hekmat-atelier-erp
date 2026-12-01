@@ -1,4 +1,4 @@
-import type { BusinessResult } from "@/lib/aiBusinessContract";
+import type { BusinessRead, BusinessResult } from "@/lib/aiBusinessContract";
 import type { CustomerProfileData } from "@/lib/customerProfile";
 import { customerProfileStatus } from "@/lib/customerProfile";
 import { formatMoney } from "@/lib/dateUtils";
@@ -14,12 +14,20 @@ const time = (value: unknown) => {
 };
 const dataObject = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const display = (value: unknown) => typeof value === "string" && value.trim() ? value : "—";
-const detailTable = (columns: string[], rows: string[][]): DetailTable => ({ columns, total: rows.length, rows: rows.slice(0, maxRows) });
 
-export function presentBusinessDetail(operation: string, value: unknown, question: string): BusinessResult | undefined {
+
+export function presentBusinessDetail(operation: string, value: unknown, question: string, pageNumber = 1, read?: BusinessRead): BusinessResult | undefined {
   const data = dataObject(value);
   if (!data) return;
   const asOf = new Date().toISOString();
+  const pagination = dataObject(data.pagination);
+  const remotePage = typeof pagination?.total === "number" && typeof pagination.pageSize === "number";
+  const detailTable = (columns: string[], rows: string[][]): DetailTable => {
+    const total = remotePage ? Number(pagination!.total) : rows.length;
+    const size = remotePage ? Number(pagination!.pageSize) : maxRows;
+    return { columns, total, rows: remotePage ? rows : rows.slice((pageNumber - 1) * size, pageNumber * size),
+      ...(read && pageNumber * size < total ? { nextPage: pageNumber + 1, read } : {}) };
+  };
   if (operation === "customer_read") {
     const profile = data.profile as CustomerProfileData | undefined;
     if (!profile?.customer) return;
@@ -29,6 +37,8 @@ export function presentBusinessDetail(operation: string, value: unknown, questio
       table = detailTable(["شماره سند", "تاریخ", "مبلغ", "وضعیت"], profile.financial.receipts.map(row => [row.number, time(row.date), formatMoney(row.amount), status(row.status)]));
     } else if (/خدمت|کار|پیگیری/.test(question)) {
       table = detailTable(["عنوان", "سررسید", "وضعیت"], profile.schedule.map(row => [row.title, time(row.date), status(row.status)]));
+    } else if (/تاریخچه/.test(question)) {
+      table = detailTable(["عنوان", "شرح", "زمان"], profile.history.map(row => [row.title, display(row.description), time(row.date)]));
     } else if (/قرارداد/.test(question)) {
       table = detailTable(["شماره قرارداد", "تاریخ برنامه", "وضعیت"], profile.projects.flatMap(project => project.contracts.map(row => [row.number, time(row.programDate), status(row.status)])));
     }
@@ -39,7 +49,7 @@ export function presentBusinessDetail(operation: string, value: unknown, questio
     ] : [];
     return {
       reply: table ? `پروندهٔ ${c.name} · ${table.total.toLocaleString("fa-IR")} رکورد مرتبط.` : `پروندهٔ ${c.name} پیدا شد.`,
-      source: "پرونده مشتری", asOf: profile.generatedAt || asOf, table,
+      source: "پرونده مشتری", link: {href: "/customers", label:"باز کردن مشتریان"}, asOf: profile.generatedAt || asOf, table,
       metrics: table ? measurements : [{ label: "شماره همراه", value: display(c.mobile) }, { label: "ایمیل", value: display(c.email) }, ...measurements],
     };
   }
@@ -48,7 +58,7 @@ export function presentBusinessDetail(operation: string, value: unknown, questio
     if (!c) return;
     const total = typeof c.totalAmount === "string" || typeof c.totalAmount === "number" ? formatMoney(c.totalAmount) : undefined;
     return {
-      reply: `قرارداد ${display(c.contractNumber)}.`, source: "قراردادها", asOf,
+      reply: `قرارداد ${display(c.contractNumber)}.`, source: "قراردادها", link: { href: "/contracts", label: "باز کردن قراردادها" }, asOf,
       metrics: [{ label: "وضعیت", value: status(String(c.status)) }, { label: "تاریخ برنامه", value: time(c.programDate) },
         { label: "محل اجرا", value: display(c.executionLocation) }, ...(total ? [{ label: "مبلغ قرارداد", value: total }] : [])],
       table: Array.isArray(c.items) ? detailTable(["آیتم قرارداد"], c.items.flatMap(row => {
@@ -60,7 +70,7 @@ export function presentBusinessDetail(operation: string, value: unknown, questio
   if (operation === "reservation_read") {
     const r = dataObject(data.reservation);
     if (!r) return;
-    return { reply: `رزرو ${display(r.title)}.`, source: "رزروها", asOf,
+    return { reply: `رزرو ${display(r.title)}.`, source: "رزروها", link: {href: "/reservations", label:"باز کردن رزروها"}, asOf,
       metrics: [{ label: "مشتری", value: display(r.customerName) }, { label: "تاریخ رزرو", value: time(r.reservedAt) }, { label: "وضعیت", value: status(String(r.status)) }] };
   }
   const objects = (value: unknown) => Array.isArray(value) ? value.flatMap(row => {

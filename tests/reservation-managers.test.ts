@@ -21,4 +21,12 @@ describe("administrator-controlled personnel delegation", () => {
    await expect(deleteReservation(selected, row.id)).rejects.toThrow();
  });
  it("revokes access immediately", async () => { await saveReservation(admin, { ...body(), managerPersonnelIds: [] }, reservationId); await expect(saveReservation(selected, body(), reservationId)).rejects.toThrow(); });
+ it("commits exactly one of two concurrent overlapping reservation intervals", async () => {
+   const request = (date: string) => saveReservation(admin, { ...body(), title: "رزرو بازه هم‌زمان", date, durationMinutes: 60 });
+   const proposals = await Promise.allSettled([request("2035-02-01T10:00:00Z"), request("2035-02-01T10:30:00Z")]);
+   expect(proposals.filter(result => result.status === "fulfilled")).toHaveLength(1);
+   const rejected = proposals.find(result => result.status === "rejected");
+   expect(rejected).toMatchObject({ status: "rejected", reason: { code: "AI_RESERVATION_TIME_CONFLICT" } });
+   expect((await listReservations(true, admin)).filter(row => row.title === "رزرو بازه هم‌زمان")).toHaveLength(1);
+ });
 });

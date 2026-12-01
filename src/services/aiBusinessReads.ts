@@ -82,6 +82,7 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
   if (read.kind === "contracts" || read.kind === "reservations" || read.kind === "personnel" || read.kind === "equipment") {
     return readAICollection(actor, read, projectIds, page, pageSize);
   }
+  if (read.kind === "view") throw new ApiError(400, "مسیر خواندن معتبر نیست.");
   const customerRead = read.kind === "customer_count" || read.kind === "customers";
   if (!await canAccessPermission(actor, customerRead ? "studio.customers.view" : "studio.finance.view", projectIds?.[0])) {
     throw new ApiError(403, "دسترسی مشاهدهٔ این اطلاعات را ندارید.");

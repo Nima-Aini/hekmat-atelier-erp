@@ -74,6 +74,28 @@ export async function POST(req: Request) {
       wages: await canAccessPermission(actor, "studio.personnel.finance.view", body.projectId),
     };
 
+    if ((body.action === "business_page" || body.action === "business_view") && body.kind === "view") {
+      const page = body.action === "business_view" ? 1 : body.page;
+      if (!Number.isInteger(page) || page < 1 || page > 10000 || typeof body.operation !== "string" ||
+          !isAIReadOperation(body.operation) || typeof body.question !== "string" || body.question.length > 12000) {
+        throw new ApiError(400, "درخواست مشاهده معتبر نیست.");
+      }
+      const parameters = body.parameters ?? {};
+      if (body.operation === "customers_list" || body.operation === "finance_read") {
+        const read = body.operation === "customers_list"
+          ? { kind: "customers" as const, search: typeof parameters?.query?.search === "string" ? parameters.query.search.slice(0, 200) : undefined }
+          : { kind: "finance" as const, period: body.question };
+        const business = await readBusinessInformation(actor, read, allowedProjectIds, page);
+        return json({ success: true, reply: business.reply, business });
+      }
+      const paged = ["projects_list","personnel_list","equipment_list"].includes(body.operation);
+      const full = paged ? { ...parameters, query: { ...parameters.query, page: String(page), pageSize: "20" } } : parameters;
+      const prepared = await prepareAIOperation(actor, body.operation, full);
+      const read = { kind: "view" as const, operation: body.operation, parameters, question: body.question };
+      const business = presentBusinessDetail(body.operation, "result" in prepared ? prepared.result : undefined, body.question, page, read);
+      if (!business) throw new ApiError(422, "نتیجهٔ این خواندن قالب قابل نمایش ندارد.");
+      return json({ success: true, reply: business.reply, business });
+    }
     if (body.action === "business_page") {
       const read = body.kind === "customers" && (body.search == null || typeof body.search === "string" && body.search.length <= 200)
         ? { kind: "customers" as const, search: body.search as string | undefined }
@@ -98,7 +120,17 @@ export async function POST(req: Request) {
       const customerDetail = latest?.trim().match(/^پرونده(?:ٔ)? مشتری\s+(.{2,130}?)(?:\s+(?:را|رو)\s+(?:نمایش بده|بگو))?[.!؟? ]*$/u);
       if (customerDetail) {
         const prepared = await prepareAIOperation(actor, "customer_read", { targetRef: customerDetail[1] });
-        const business = presentBusinessDetail("customer_read", "result" in prepared ? prepared.result : undefined, "");
+        const business = presentBusinessDetail("customer_read", "result" in prepared ? prepared.result : undefined, "", 1, {kind:"view",operation:"customer_read",parameters:{targetRef:customerDetail[1]},question:""});
+        if (business) return json({ success: true, reply: business.reply, business });
+      }
+      const requestedRead = typeof latest === "string" && !/ثبت کن|ویرایش کن|حذف کن|تغییر بده/.test(latest)
+        ? /رویدادهای تقویم|^تقویم/.test(latest) ? "calendar_read" : /فهرست برنامه.ریزی|لیست برنامه.ریزی/.test(latest) ? "planning_list"
+          : /فهرست مراجعات|لیست مراجعات/.test(latest) ? "daily_visits_list" : /تنظیمات کسب.وکار/.test(latest) ? "settings_read" : undefined
+        : undefined;
+      if (requestedRead) {
+        const prepared = await prepareAIOperation(actor, requestedRead, {});
+        const business = presentBusinessDetail(requestedRead, "result" in prepared ? prepared.result : undefined, latest ?? "", 1,
+          { kind: "view", operation: requestedRead, parameters: {}, question: latest ?? "" });
         if (business) return json({ success: true, reply: business.reply, business });
       }
       const followPreviousList = typeof latest === "string" && /همه.*(?:یه|یک) صفحه/.test(latest);
@@ -171,7 +203,7 @@ export async function POST(req: Request) {
         }
       const prepared = chatRes.actionProposal ? await prepareAIOperation(actor, chatRes.actionProposal.operation, chatRes.actionProposal.parameters) : {};
       if (chatRes.actionProposal && isAIReadOperation(chatRes.actionProposal.operation) && "result" in prepared) {
-        const business = presentBusinessDetail(chatRes.actionProposal.operation, prepared.result, latest ?? "");
+        const business = presentBusinessDetail(chatRes.actionProposal.operation, prepared.result, latest ?? "", 1, {kind:"view", ...chatRes.actionProposal, question:latest ?? ""});
         if (business) return json({ success: true, reply: business.reply, business });
         throw new ApiError(422, "نتیجهٔ این خواندن قالب قابل نمایش ندارد. بخش مربوطه را در سامانه باز کنید.");
       }

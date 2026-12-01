@@ -32,6 +32,7 @@ export function BusinessResultCard({ result, projectId }: { result: BusinessResu
       {table.nextPage && table.read && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => void loadMore()}>نمایش بیشتر</button>}
       {!table.nextPage && table.rows.length < table.total && <p>برای مشاهدهٔ باقی رکوردها به بخش {result.source} مراجعه کنید.</p>}
     </>}
+    {result.link && <a className="atelier-button-secondary inline-block" href={result.link.href}>{result.link.label}</a>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

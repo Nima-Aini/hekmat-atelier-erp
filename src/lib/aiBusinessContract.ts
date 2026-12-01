@@ -1,4 +1,7 @@
+import type { AIProposalParameters } from "./aiActionContract";
+
 export type BusinessRead =
+  | { kind: "view"; operation: string; parameters: AIProposalParameters; question: string }
   | { kind: "customer_count" }
   | { kind: "customers"; search?: string }
   | { kind: "debtors" }
@@ -12,6 +15,7 @@ export type BusinessResult = {
   source: string;
   asOf: string;
   period?: string;
+  link?: { href: string; label: string };
   metrics?: { label: string; value: string }[];
   table?: {
     columns: string[];

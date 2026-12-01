@@ -1050,7 +1050,7 @@ export async function updateContract(
         !Array.isArray(value.typeMetadata)
           ? (value.typeMetadata as Record<string, unknown>)
           : {};
-      const { paymentDraft: _ignoredPaymentDraft, __customerEnteredKeys: _ignoredCustomerKeys, __fieldDefinitions: _ignoredFieldDefinitions, __fieldLabels: _ignoredFieldLabels, ...editableMetadata } = nextMetadata;
+      const { paymentDraft: _ignoredPaymentDraft, __paymentPlan: _ignoredPaymentPlan, __customerEnteredKeys: _ignoredCustomerKeys, __fieldDefinitions: _ignoredFieldDefinitions, __fieldLabels: _ignoredFieldLabels, ...editableMetadata } = nextMetadata;
       const [projectType] = current.projectTypeId ? await tx.select({ fieldSchema: studioProjectTypes.fieldSchema }).from(studioProjectTypes).where(eq(studioProjectTypes.id, current.projectTypeId)).limit(1) : [];
       const currentMetadata = (current.typeMetadata || {}) as Record<string, unknown>;
       const activeFields = projectType ? normalizeProjectFields(projectType.fieldSchema) : [];
