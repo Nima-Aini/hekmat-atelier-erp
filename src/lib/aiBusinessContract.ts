@@ -18,6 +18,6 @@ export type BusinessResult = {
     rows: string[][];
     total: number;
     nextPage?: number;
-    read: BusinessRead;
+    read?: BusinessRead;
   };
 };

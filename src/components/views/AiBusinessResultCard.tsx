@@ -9,7 +9,7 @@ export function BusinessResultCard({ result, projectId }: { result: BusinessResu
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function loadMore() {
-    if (!table?.nextPage || busy) return;
+    if (!table?.nextPage || !table.read || busy) return;
     setBusy(true);
     setError("");
     try {
@@ -29,7 +29,8 @@ export function BusinessResultCard({ result, projectId }: { result: BusinessResu
         <tbody>{table.rows.map((row, index) => <tr key={index}>{row.map((cell, column) => <td key={column}>{cell}</td>)}</tr>)}</tbody>
       </table></div>
       <p>{table.rows.length.toLocaleString("fa-IR")} از {table.total.toLocaleString("fa-IR")}</p>
-      {table.nextPage && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => void loadMore()}>نمایش بیشتر</button>}
+      {table.nextPage && table.read && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => void loadMore()}>نمایش بیشتر</button>}
+      {!table.nextPage && table.rows.length < table.total && <p>برای مشاهدهٔ باقی رکوردها به بخش {result.source} مراجعه کنید.</p>}
     </>}
     {error && <p role="alert">{error}</p>}
   </section>;

@@ -16,7 +16,7 @@ const customerWord = /مشتری/;
 export function recognizeBusinessRead(message: string): BusinessRead | undefined {
   const text = normalizeBusinessText(message);
   if (!text || /ثبت کن|ایجاد کن|ویرایش کن|تغییر بده|اضافه کن|حذف کن|اصلاح کن|پرداخت کن/.test(text)) return;
-  if (customerWord.test(text) && /بدهکار|بدهی|مانده بده|مانده حساب/.test(text)) return { kind: "debtors" };
+  if (/مشتریان|مشتری ها|بدهکاران/.test(text) && /بدهکار|بدهی|مانده بده|مانده حساب/.test(text)) return { kind: "debtors" };
   if (customerWord.test(text) && /چند|تعداد|شمار/.test(text) && !/چندتا از|چند تا از|شماره|فعال|جدید|این ماه|امروز|دیروز|هفته|امسال/.test(text)) return { kind: "customer_count" };
   const search = text.match(/(?:جست[‌ ]?وجو|جستجو|پیدا)\s*(?:کن)?\s*(?:برای)?\s*(?:مشتری)(?:\s+(?:به نام|بنام|با نام))?\s+(.+?)\s*[؟?!.]*$/)
     ?? text.match(/مشتری\s+(?:به نام|بنام|با نام)\s+(.+?)(?:\s+(?:را|رو))?\s+(?:پیدا کن|جستجو کن)[؟?!.]*$/);
@@ -138,7 +138,7 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
   const range = resolveBusinessPeriod(read.period);
   const finance = await getAtelierFinanceCenter(projectIds, !projectIds, range);
   const totals = finance.reports.totals;
-  return { reply: "عملکرد مالی در بازهٔ شمسی زیر از گزارش مرکز مالی محاسبه شد. دریافت و پرداخت بر اساس تاریخ تراکنش و هزینه بر اساس تاریخ ثبت هزینه است. شاخص‌های قرارداد به قراردادهای ایجادشده در بازه تعلق دارند.",
+  return { reply: "عملکرد مالی در بازهٔ شمسی زیر از گزارش مرکز مالی محاسبه شد. دریافت و پرداخت بر اساس تاریخ تراکنش و هزینه بر اساس تاریخ ثبت هزینه است. شاخص‌های قرارداد به قراردادهای ایجادشده در بازه تعلق دارند و سود برآوردی با هزینه‌های تخصیص‌یافتهٔ همان قراردادها محاسبه می‌شود.",
     source: "مرکز مالی · گزارش‌ها", asOf, period: formatDateRangeJalali(range.start, range.end),
     metrics: [
       { label: "درآمد شناسایی‌شدهٔ قراردادها", value: formatMoney(totals.recognizedRevenue) },

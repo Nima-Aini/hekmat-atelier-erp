@@ -175,6 +175,9 @@ try {
  await confirmGrounded(mobileEdit);
  const edited = await auditPool.query("SELECT mobile FROM customers WHERE name=$1", [groundedNames[0]]);
  assert.equal(edited.rows[0].mobile, "09125551335");
+ const profile = await askGrounded("پرونده مشتری احمدی");
+ assert.match(profile.reply, /مینا احمدی/);
+ assert.equal(profile.business.metrics.find(metric => metric.label === "شماره همراه").value, "09125551335");
  const financial = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
  assert.ok(financial.business.period && financial.business.metrics.some(metric => metric.label === "خالص جریان وجه نقد"));
  const emptyDebtors = await askGrounded("مشتریانی که بدهی دارند را نمایش بده.");

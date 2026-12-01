@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, apiError, assertUuidWithMessage } from "@/lib/apiError";
 import { NextResponse } from "next/server";
-import { assertAIAdministrator, getEmployeeContext } from "@/services/access";
-import { queryAIAssistant, chatWithAI, explainAIReadResult, geminiStatus, testGemini } from "@/services/ai";
+import { assertAIAdministrator, canAccessPermission, getEmployeeContext } from "@/services/access";
+import { queryAIAssistant, chatWithAI, explainAIReadResult, geminiStatus, testGemini, type ChatMessage } from "@/services/ai";
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
 import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startCreationDraft } from "@/services/aiCreationDrafts";
+import { presentBusinessDetail } from "@/services/aiBusinessDetails";
 import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
 import { geminiRequest } from "@/services/geminiRouter";
 
@@ -65,7 +66,10 @@ export async function POST(req: Request) {
     if (body.projectId != null) assertUuidWithMessage(body.projectId, "شناسه محدوده پروژه معتبر نیست.", "AI_PROJECT_ID_INVALID");
     const allowedProjectIds = body.projectId ? [body.projectId] : null;
     const unscoped = allowedProjectIds === null;
-    const access = { finance: true, wages: true };
+    const access = {
+      finance: await canAccessPermission(actor, "studio.finance.view", body.projectId),
+      wages: await canAccessPermission(actor, "studio.personnel.finance.view", body.projectId),
+    };
 
     if (body.action === "business_page") {
       const read = body.kind === "customers" && (body.search == null || typeof body.search === "string" && body.search.length <= 200)
@@ -85,8 +89,14 @@ export async function POST(req: Request) {
         })) {
         throw new ApiError(400, "لیست پیام‌های گفتگو الزامی است.", "AI_MESSAGE_REQUIRED");
       }
-      const userMessages = body.messages.filter(message => message.role === "user");
+      const userMessages = (body.messages as ChatMessage[]).filter(message => message.role === "user");
       const latest = userMessages.at(-1)?.content;
+      const customerDetail = latest?.trim().match(/^پرونده(?:ٔ)? مشتری\s+(.{2,130}?)(?:\s+(?:را|رو)\s+(?:نمایش بده|بگو))?[.!؟? ]*$/u);
+      if (customerDetail) {
+        const prepared = await prepareAIOperation(actor, "customer_read", { targetRef: customerDetail[1] });
+        const business = presentBusinessDetail("customer_read", "result" in prepared ? prepared.result : undefined, "");
+        if (business) return json({ success: true, reply: business.reply, business });
+      }
       const followPreviousList = typeof latest === "string" && /همه.*(?:یه|یک) صفحه/.test(latest);
       const read = typeof latest === "string" ? recognizeBusinessRead(followPreviousList ? userMessages.at(-2)?.content ?? latest : latest) : undefined;
       if (read) {
@@ -131,6 +141,8 @@ export async function POST(req: Request) {
         }
       const prepared = chatRes.actionProposal ? await prepareAIOperation(actor, chatRes.actionProposal.operation, chatRes.actionProposal.parameters) : {};
       if (chatRes.actionProposal && isAIReadOperation(chatRes.actionProposal.operation) && "result" in prepared) {
+        const business = presentBusinessDetail(chatRes.actionProposal.operation, prepared.result, latest ?? "");
+        if (business) return json({ success: true, reply: business.reply, business });
         advance("explanation");
         const answer = await explainAIReadResult(body.messages, chatRes.actionProposal.operation, prepared.result, providerRequest);
         return json({ success: true, ...answer });
