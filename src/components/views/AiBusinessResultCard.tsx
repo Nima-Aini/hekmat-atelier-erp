@@ -21,6 +21,7 @@ export function BusinessResultCard({ result, projectId }: { result: BusinessResu
   }
   return <section className="mt-3 space-y-3">
     <p className="font-semibold">{result.source}{result.period && ` · ${result.period}`}</p>
+    <p>زمان خواندن اطلاعات <time dateTime={result.asOf}>{new Date(result.asOf).toLocaleTimeString("fa-IR", { timeZone: "Asia/Tehran", hour: "2-digit", minute: "2-digit" })}</time></p>
     {result.metrics && <dl className="grid gap-2 sm:grid-cols-2">{result.metrics.map(metric => <div key={metric.label} className="atelier-panel p-2"><dt>{metric.label}</dt><dd className="font-bold">{metric.value}</dd></div>)}</dl>}
     {table && table.rows.length > 0 && <>
       <div className="overview-table-scroll"><table className="overview-table">

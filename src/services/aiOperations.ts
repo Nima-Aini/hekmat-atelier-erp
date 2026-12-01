@@ -327,9 +327,22 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
     : operation === "settings_update" ? await prepareSettingsUpdate(tool, parameters)
     : Object.hasOwn(profileEdits, operation) ? await prepareRecordUpdate(tool, parameters, profileEdits[operation]) : null;
   let preview: Record<string, unknown> | null = null;
+  let cancellationChanges: AIFieldChange[] | null = null;
   if (operation === "contract_cancel") {
     const data = await dispatch({ ...tool, method: "GET" }, parameters);
     preview = data.preview;
+    if (preview?.status !== "signed" || !["issued", "corrected"].includes(String(preview.invoiceStatus)) ||
+        typeof preview.token !== "string" || String(parameters.input?.reason ?? "").length < 3) {
+      throw new ApiError(422, "برای ابطال، قرارداد تأییدشده با فاکتور معتبر و دلیل ابطال لازم است.");
+    }
+    const resource = await requireStudioResourceAccess("contract", String(parameters.targetId), "studio.contract.cancel");
+    if (!await canAccessPermission(actor, "studio.finance.refund", resource.owner.coreProjectId)) throw new ApiError(403, "دسترسی برگشت وجه وجود ندارد.");
+    cancellationChanges = [
+      { field: "وضعیت قرارداد", before: "تأییدشده", after: "باطل‌شده" },
+      { field: "مانده فاکتور", before: formatMoney(Number(preview.remaining)), after: formatMoney(0) },
+      { field: "برگشت حسابداری دریافت‌ها", before: null, after: formatMoney(Number(preview.received)) },
+      { field: "دلیل", before: null, after: String(parameters.input?.reason) },
+    ];
   }
   if (isCreation(operation) && !actor.permissions.has("*")) throw new ApiError(403, "ایجاد سراسری با دستیار به دسترسی کامل مدیر نیاز دارد.");
   const creation = isCreation(operation) ? await getCreationPreview(operation, parameters.input ?? {}) : null;
@@ -350,7 +363,7 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
       { field: "وجه دریافتی", before: null, after: "بدون دریافت وجه" },
     ] };
   }
-  const comparison = change?.comparison ?? creation?.comparison ?? approval?.comparison ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
+  const comparison = change?.comparison ?? creation?.comparison ?? approval?.comparison ?? cancellationChanges ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
   const stored = { ...parameters, input: { ...(change?.input ?? creation?.input ?? approval?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
   await db.transaction(async tx => {
     await tx.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${confirmationId}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
@@ -380,6 +393,12 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
     return entity === "personnel"
       ? saved?.fullName === input.fullName && saved.mobile === input.mobile && saved.primaryRole === input.primaryRole && !saved.employeeId
       : saved?.title === input.title && saved.category === input.category && saved.code === record.code;
+  }
+  if (operation === "contract_cancel") {
+    const { contract } = await dispatch(AI_OPERATIONS.contract_read, { targetId: parameters.targetId });
+    assertUuidWithMessage(contract?.invoiceId);
+    const { rows } = await db.execute(sql`SELECT id FROM invoices WHERE id=${contract.invoiceId}::uuid AND status='cancelled' AND paid_amount=0 AND balance_due=0`);
+    return contract.status === "cancelled" && contract.financialStatus === "reversed" && rows.length === 1;
   }
   if (operation === "contract_approve") {
     const { contract } = await dispatch(AI_OPERATIONS.contract_read, { targetId: parameters.targetId });
@@ -436,7 +455,7 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
     const { rows } = await db.execute(sql`SELECT id FROM payments WHERE id=${paymentId}::uuid AND account_id=${String(input.accountId)}::uuid AND amount=${Number(input.amount)}::numeric AND status='completed'`);
     return rows.length === 1;
   }
-  return true;
+  return false;
 }
 
 export async function executeAIOperation(actor: EmployeeContext, id: unknown, confirmed: unknown, phrase?: unknown) {

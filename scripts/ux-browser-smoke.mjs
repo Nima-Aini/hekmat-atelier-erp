@@ -169,6 +169,12 @@ try {
  await page.getByRole("cell", { name: groundedNames[0], exact: true }).waitFor();
  const partial = await askGrounded("مشتری با نام احمدی را پیدا کن");
  assert.deepEqual(partial.business.table.rows, [[groundedNames[0]]]);
+ await askGrounded("شماره تماس احمدی رو تغییر بده");
+ const mobileEdit = (await askGrounded("۰۹۱۲۵۵۵۱۳۳۵")).confirmation;
+ assert.deepEqual(mobileEdit.comparison, [{ field: "شماره همراه", before: "09125551330", after: "09125551335" }]);
+ await confirmGrounded(mobileEdit);
+ const edited = await auditPool.query("SELECT mobile FROM customers WHERE name=$1", [groundedNames[0]]);
+ assert.equal(edited.rows[0].mobile, "09125551335");
  const financial = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
  assert.ok(financial.business.period && financial.business.metrics.some(metric => metric.label === "خالص جریان وجه نقد"));
  const emptyDebtors = await askGrounded("مشتریانی که بدهی دارند را نمایش بده.");
@@ -277,6 +283,20 @@ try {
  assert.ok(equipmentProposal?.comparison.some(row => row.after === "دوربین"));
  const equipment = await confirmGrounded(equipmentProposal);
  assert.equal(equipment.equipment.title, "دوربین آزمایشی دستیار");
+ const contractReceipt = await page.request.post(`${base}/api/atelier/finance/receipts`, {
+  data: { sourceType: "contract", sourceId: contractSaved.contract.id, accountId: reportAccountId, amount: 5000, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
+ });
+ assert.ok(contractReceipt.ok(), await contractReceipt.text());
+ const beforeRefund = await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId]);
+ const cancelContract = (await askGrounded(`قرارداد ${contractSaved.contract.contractNumber} را باطل کن. دلیل: ابطال آزمایشی در پایگاه موقت`)).confirmation;
+ assert.equal(cancelContract.requiredPhrase, "تأیید عملیات");
+ assert.ok(cancelContract.comparison.some(row => row.field === "مانده فاکتور"));
+ assert.match(cancelContract.comparison.find(row => row.field === "برگشت حسابداری دریافت‌ها").after, /۵[٬,]۰۰۰/);
+ await page.getByLabel(/برای تأیید عبارت/).fill(cancelContract.requiredPhrase);
+ await confirmGrounded(cancelContract);
+ assert.equal((await auditPool.query("SELECT status FROM studio_contracts WHERE id=$1", [contractSaved.contract.id])).rows[0].status, "cancelled");
+ const afterRefund = await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId]);
+ assert.equal(Number(beforeRefund.rows[0].balance) - Number(afterRefund.rows[0].balance), 5000);
  console.log("AI_GROUNDED_BROWSER=passed");
  }
  const response = await page.request.post(`${base}/api/atelier/contracts`, { data: { idempotencyKey: crypto.randomUUID(), projectTypeId: settings.projectTypes[0].id, customerName: "تست مرورگر", mobile: "09120000666", programDate: "2035-06-20T20:30:00Z", items: [{ title: "تست", unitPrice: 10000 }] } });

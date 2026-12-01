@@ -85,8 +85,10 @@ export async function POST(req: Request) {
         })) {
         throw new ApiError(400, "لیست پیام‌های گفتگو الزامی است.", "AI_MESSAGE_REQUIRED");
       }
-      const latest = [...body.messages].reverse().find(message => message.role === "user")?.content;
-      const read = typeof latest === "string" ? recognizeBusinessRead(latest) : undefined;
+      const userMessages = body.messages.filter(message => message.role === "user");
+      const latest = userMessages.at(-1)?.content;
+      const followPreviousList = typeof latest === "string" && /همه.*(?:یه|یک) صفحه/.test(latest);
+      const read = typeof latest === "string" ? recognizeBusinessRead(followPreviousList ? userMessages.at(-2)?.content ?? latest : latest) : undefined;
       if (read) {
         advance("business_read");
         const business = await readBusinessInformation(actor, read, allowedProjectIds);
@@ -97,6 +99,16 @@ export async function POST(req: Request) {
         if (approval) {
           const prepared = await prepareAIOperation(actor, "contract_approve", { targetRef: approval[1] });
           return json({ success: true, reply: "پیش‌نمایش تأیید پیش‌قرارداد آماده است.", ...prepared });
+        }
+        const cancellation = latest.trim().match(/^قرارداد\s+([^\s]+)\s+(?:را|رو)\s+باطل کن[.، ]*\s*(?:به دلیل|دلیل[:：])\s*(.{3,2000})$/u);
+        if (cancellation) {
+          const prepared = await prepareAIOperation(actor, "contract_cancel", { targetRef: cancellation[1], input: { reason: cancellation[2] } });
+          return json({ success: true, reply: "پیش‌نمایش ابطال و آثار مالی آماده است.", ...prepared });
+        }
+        const mobileEdit = latest.trim().match(/^(?:شماره تماس|شماره همراه|شماره موبایل)\s+(?:مشتری\s+)?(.{2,100}?)\s+(?:را|رو)\s+تغییر بده[.! ]*$/u);
+        if (mobileEdit) {
+          const draft = await startCreationDraft(actor, "customer_update", { customerRef: mobileEdit[1] });
+          return json({ success: true, draft, reply: draft.reply });
         }
         const creation = recognizeCreation(latest);
         if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد|پرسنل|همکار|تجهیز) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {

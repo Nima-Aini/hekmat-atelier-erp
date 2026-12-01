@@ -44,6 +44,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
     region: str("منطقه", 200, true), postalCode: str("کد پستی", 200, true), address: str("آدرس", 2000, true),
   } },
   contract_approve: { target: "پیش‌قرارداد" },
+  contract_cancel: { target: "قرارداد", input: { reason: req("دلیل ابطال", 2000) } },
   contract_update: { target: "قرارداد", input: { notes: note, executionLocation: str("محل اجرا", 2000, true) } },
   reservation_update: { target: "رزرو", dated: true, input: { title: str("عنوان رزرو", 180), notes: note } },
   personnel_create: { input: { fullName: req("نام کامل پرسنل", 180), mobile: req("شماره همراه", 32), primaryRole: req("نقش کاری", 80) } },
