@@ -197,6 +197,10 @@ try {
  await page.getByRole("button", { name: "لغو پیش‌نویس", exact: true }).click();
  await page.getByRole("button", { name: "لغو پیش‌نویس", exact: true }).waitFor({ state: "hidden" });
  assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_reservations WHERE id=$1", [reservationSaved.reservation.id])).rows[0].count, 1);
+ const changedSlot = (await askGrounded("زمان رزرو رزرو آزمایشی دستیار را به ۱۴۱۵/۰۳/۲۱ ساعت ۱۸:۳۰ تغییر بده")).confirmation;
+ assert.ok(changedSlot?.comparison.some(row => row.field === "تاریخ و ساعت رزرو"));
+ const rescheduled = await confirmGrounded(changedSlot);
+ assert.notEqual(rescheduled.reservation.reservedAt, reservationSaved.reservation.reservedAt);
  const syntheticPackage = "پکیج آزمایشی دستیار";
  const syntheticService = "خدمت آزمایشی دستیار";
  const syntheticType = "نوع قرارداد آزمایشی دستیار";

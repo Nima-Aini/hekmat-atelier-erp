@@ -1,7 +1,7 @@
-import { approveContract } from "./studio/finalWorkflow";
+import { approveContract, assertReservationTimeSlot } from "./studio/finalWorkflow";
 import { requireStudioResourceAccess } from "./studio/access";
 import { formatMoney } from "@/lib/dateUtils";
-import { getCreationPreview, isCreation, verifyCreationCustomer } from "./aiCreations";
+import { getCreationPreview, isCreation, readCreationDate, verifyCreationCustomer } from "./aiCreations";
 import { createStudioCustomer, getStudioCustomerById } from "./studio/customerService";
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
@@ -152,7 +152,7 @@ const profileEdits: Record<string, { resultKey: string; fields: Record<string, s
   },
   reservation_update: {
     resultKey: "reservation",
-    fields: { title: "عنوان رزرو", notes: "یادداشت رزرو" },
+    fields: { title: "عنوان رزرو", date: "تاریخ و ساعت رزرو", notes: "یادداشت رزرو" },
     required: ["title"],
   },
   equipment_update: {
@@ -175,6 +175,16 @@ async function prepareRecordUpdate(tool: Operation, parameters: Parameters, conf
   const input: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parameters.input || {})) {
     if (!Object.hasOwn(config.fields, key) || (value !== null && typeof value !== "string")) throw new ApiError(400, "فیلد پیشنهادی قابل ویرایش نیست.");
+    if (config.resultKey === "reservation" && key === "date" && typeof value === "string") {
+      const next = readCreationDate(value);
+      if (record.reservedAt === next.toISOString()) continue;
+      await assertReservationTimeSlot(next, db, parameters.targetId);
+      const local = new Intl.DateTimeFormat("fa-IR", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Tehran" });
+      comparison.push({ field: config.fields[key], before: local.format(new Date(record.reservedAt)), after: local.format(next) });
+      input.date = next.toISOString();
+      input.strictTimeSlot = true;
+      continue;
+    }
     const after = value?.trim() || null;
     if ((!after && config.required.includes(key)) || (after && after.length > (key === "title" && config.resultKey === "reservation" ? 180 : 2000))) throw new ApiError(400, "مقدار پیشنهادی معتبر نیست.");
     const before = typeof record[key] === "string" ? record[key] : null;
@@ -447,7 +457,7 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
     const saved = await dispatch({ ...tool, method: "GET" }, { targetId: parameters.targetId });
     const fields = operation === "customer_update" ? customerPreviewLabels : profileEdits[operation].fields;
     const record = operation === "customer_update" ? saved.profile?.customer : saved[profileEdits[operation].resultKey];
-    return Boolean(record) && Object.keys(fields).every(key => !Object.hasOwn(input, key) || (record[key] ?? null) === input[key]);
+    return Boolean(record) && Object.keys(fields).every(key => !Object.hasOwn(input, key) || (record[key === "date" && operation === "reservation_update" ? "reservedAt" : key] ?? null) === input[key]);
   }
   if (operation === "settings_update") {
     const saved = await dispatch({ ...tool, method: "GET" }, {});

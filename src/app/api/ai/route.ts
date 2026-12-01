@@ -115,6 +115,11 @@ export async function POST(req: Request) {
           const prepared = await prepareAIOperation(actor, "contract_cancel", { targetRef: cancellation[1], input: { reason: cancellation[2] } });
           return json({ success: true, reply: "پیش‌نمایش ابطال و آثار مالی آماده است.", ...prepared });
         }
+        const reservationEdit = latest.trim().match(/^زمان رزرو\s+(.+?)\s+(?:را|رو)\s+به\s+(.+?)\s+تغییر بده[.! ]*$/u);
+        if (reservationEdit) {
+          const prepared = await prepareAIOperation(actor, "reservation_update", { targetRef: reservationEdit[1], input: { date: reservationEdit[2] } });
+          return json({ success: true, reply: "پیش‌نمایش تغییر زمان رزرو آماده است.", ...prepared });
+        }
         const mobileEdit = latest.trim().match(/^(?:شماره تماس|شماره همراه|شماره موبایل)\s+(?:مشتری\s+)?(.{2,100}?)\s+(?:را|رو)\s+تغییر بده[.! ]*$/u);
         if (mobileEdit) {
           const draft = await startCreationDraft(actor, "customer_update", { customerRef: mobileEdit[1] });

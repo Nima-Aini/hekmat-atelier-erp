@@ -1403,9 +1403,9 @@ export async function listReservations(reporting = false, actor?: EmployeeContex
   const assignments = (managerRows as unknown as { rows: { reservation_id: string; personnel_id: string }[] }).rows || [];
   return rows.map(row => ({ ...row, managerPersonnelIds: assignments.filter(m => m.reservation_id === row.id).map(m => m.personnel_id) }));
 }
-export async function assertReservationTimeSlot(date: Date, client: typeof db | Transaction = db) {
+export async function assertReservationTimeSlot(date: Date, client: typeof db | Transaction = db, excludeId?: string) {
   const [existing] = await client.select({ id: studioReservations.id }).from(studioReservations)
-    .where(and(eq(studioReservations.reservedAt, date), sql`${studioReservations.status} <> 'cancelled'`)).limit(1);
+    .where(and(eq(studioReservations.reservedAt, date), sql`${studioReservations.status} <> 'cancelled'`, excludeId ? ne(studioReservations.id, excludeId) : undefined)).limit(1);
   if (existing) throw new ApiError(409, "برای این تاریخ و ساعت رزرو فعال ثبت شده است. ساعت دیگری انتخاب کنید.", "AI_RESERVATION_TIME_CONFLICT");
 }
 
@@ -1426,12 +1426,18 @@ export async function saveReservation(
   };
   return db.transaction(async (tx) => {
     let row;
+    const ensureSlot = async () => {
+      if (value.strictTimeSlot !== true) return;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"reservation-slot:" + vals.reservedAt.toISOString()}, 0))`);
+      await assertReservationTimeSlot(vals.reservedAt, tx, id);
+    };
     if (id) {
       assertUuid(id);
       const [existing] = await tx.select().from(studioReservations).where(and(eq(studioReservations.id, id), await (await import("./reservationAccess")).reservationScope(actor))).for("update").limit(1);
       if (!existing || existing.status === "cancelled") throw new ApiError(404, "رزرو یافت نشد.");
       if (value.expectedRevision !== undefined && value.expectedRevision !== existing.updatedAt.toISOString()) throw new ApiError(409, "رزرو پس از تهیه پیشنهاد تغییر کرده است.", "AI_RECORD_REVISION_CHANGED");
       await (await import("./reservationAccess")).assertReservationManage(actor, id);
+      await ensureSlot();
       [row] = await tx
         .update(studioReservations)
         .set({ ...vals, updatedAt: new Date() })
@@ -1442,11 +1448,8 @@ export async function saveReservation(
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`reservation:${key}`}, 0))`);
       const [prior] = await tx.select().from(studioReservations).where(eq(studioReservations.idempotencyKey, key)).limit(1);
       if (prior) { await (await import("./reservationAccess")).assertReservationAccess(actor, prior.id); return { ...prior, remainingAmount: Number(prior.price) - Number(prior.paidAmount) }; }
+      await ensureSlot();
       const customer = value.customerRevision !== undefined ? await matchConfirmedCustomer(tx, value.customerRevision, vals.customerName, vals.mobile) : null;
-      if (value.strictTimeSlot === true) {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"reservation-slot:" + vals.reservedAt.toISOString()}, 0))`);
-        await assertReservationTimeSlot(vals.reservedAt, tx);
-      }
       [row] = await tx
         .insert(studioReservations)
         .values({ ...vals, ...(customer ? { customerId: customer.customerId } : {}), price: "0", paidAmount: "0", idempotencyKey: key, financialStatus: "not_applicable", status: "pending", createdById: actor.employeeId })

@@ -48,7 +48,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   contract_approve: { target: "پیش‌قرارداد" },
   contract_cancel: { target: "قرارداد", input: { reason: req("دلیل ابطال", 2000) } },
   contract_update: { target: "قرارداد", input: { notes: note, executionLocation: str("محل اجرا", 2000, true) } },
-  reservation_update: { target: "رزرو", dated: true, input: { title: str("عنوان رزرو", 180), notes: note } },
+  reservation_update: { target: "رزرو", dated: true, input: { title: str("عنوان رزرو", 180), date: str("تاریخ و ساعت جدید رزرو", 100), notes: note } },
   personnel_create: { input: { fullName: req("نام کامل پرسنل", 180), mobile: req("شماره همراه", 32), primaryRole: req("نقش کاری", 80) } },
   equipment_create: { input: { title: req("نام تجهیز", 180), category: req("دستهٔ تجهیز", 80) } },
   personnel_update: { target: "پرسنل", input: { fullName: str("نام پرسنل"), primaryRole: str("نقش کاری"), portfolioUrl: str("پیوند نمونه‌کار", 2000, true), notes: note } },
