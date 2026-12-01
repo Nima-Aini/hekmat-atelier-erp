@@ -25,12 +25,12 @@ export function readCreationDate(value: string) {
     const instant = new Date(date);
     if (!Number.isNaN(instant.getTime()) && parseReportDateParam(date.slice(0, 10))) return instant;
   }
-  const clock = date.match(/(\d{1,2}):(\d{2})|ساعت\s+(\d{1,2})(?!\d)/);
+  const clock = date.match(/(?:ساعت\s+)?(\d{1,2}):(\d{2})/) ?? date.match(/ساعت\s+(\d{1,2})(?![\d:])/);
   const day = date.match(/\d{4}[/-]\d{1,2}[/-]\d{1,2}/)?.[0];
   const relative = /امروز|فردا|دیروز/.test(date);
   if (clock && (day || relative)) {
     const localDate = day ? parseReportDateParam(day) : resolveBusinessPeriod(date).start;
-    let hour = Number(clock[1] ?? clock[3]);
+    let hour = Number(clock[1]);
     const minute = Number(clock[2] ?? 0);
     if (/عصر|بعدازظهر|بعد از ظهر|شب/.test(date) && hour < 12) hour += 12;
     if (/صبح|بامداد/.test(date) && hour === 12) hour = 0;

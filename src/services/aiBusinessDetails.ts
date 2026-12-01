@@ -111,6 +111,8 @@ export function presentBusinessDetail(operation: string, value: unknown, questio
     [display(r.title), display(r.category), status(String(r.status))]), total);
   if (operation === "daily_visits_list") return list("مراجعات روزانه", ["عنوان", "تاریخ", "وضعیت"], objects(data.visits).map(r =>
     [display(r.title), time(r.visitDate), status(String(r.status))]));
+  if (operation === "calendar_events_list") return list("رویدادهای تقویم", ["عنوان", "شروع", "پایان", "وضعیت"],
+    objects(data.events).map(r => [display(r.title), time(r.startTime), time(r.endTime), status(String(r.status))]));
   if (operation === "calendar_read") return list("تقویم", ["روز", "شماره قرارداد", "عنوان"], objects(dataObject(data.calendar)?.days).flatMap(day =>
     objects(day.contracts).map(r => [time(day.date), display(r.contractNumber), display(dataObject(r.project)?.title)])));
   if (operation === "planning_list") return list("برنامه‌ریزی", ["قرارداد", "آیتم", "پرسنل", "تعداد تجهیز", "تعداد اجاره"],

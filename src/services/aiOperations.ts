@@ -49,6 +49,7 @@ export const AI_OPERATIONS: Record<string, Operation> = {
   reports_read: { label: "مشاهده گزارش‌ها", permission: "reports.view", method: "GET", load: () => import("@/app/api/studio/reports/route") },
   customer_create: { label: "ثبت مشتری", permission: "studio.customers.create", method: "POST", load: () => import("@/app/api/studio/customers/route") },
   calendar_event_create: { label: "ثبت رویداد تقویم", permission: "studio.production.manage", method: "POST", load: () => import("@/app/api/studio/calendar/route") },
+  calendar_events_list: { label: "مشاهده رویدادهای تقویم", permission: "studio.calendar.view", method: "GET", load: () => import("@/app/api/studio/calendar/route") },
   calendar_read: { label: "مشاهده تقویم", permission: "studio.calendar.view", method: "GET", load: () => import("@/app/api/atelier/calendar/route") },
   personnel_list: { label: "مشاهده پرسنل", permission: "studio.personnel.view", method: "GET", load: () => import("@/app/api/studio/personnel/route") },
   personnel_update: { label: "ویرایش مشخصات پرسنل", permission: "studio.personnel.manage", method: "PUT", load: () => import("@/app/api/studio/personnel/[id]/route") },
@@ -218,7 +219,7 @@ async function prepareRecordUpdate(tool: Operation, parameters: Parameters, conf
 
 const targetKinds = {
   customer_read: "customer", customer_update: "customer", customer_task_create: "customer", customer_task_update: "customer", installment_pay: "contract",
-  contract_read: "contract", contract_update: "contract", contract_approve: "contract",
+  contract_read: "contract", contract_update: "contract", contract_approve: "contract", installment_pay: "contract",
   contract_delete_draft: "contract", contract_cancel: "contract",
   reservation_read: "reservation", reservation_update: "reservation",
   personnel_read: "personnel", personnel_update: "personnel", wage_pay: "personnel",
@@ -275,8 +276,6 @@ async function resolveOperationParameters(operation: string, parameters: Paramet
   if (operation === "receipt_create" && input.sourceType === "manual" && input.customerId) {
     input.customerId = (await resolveAIReference("coreCustomer", "پرونده مالی مشتری", input.customerId)).id;
   }
-  delete input.personnelRef;
-  delete input.equipmentRef;
   return { resolved: { ...resolved, params, input }, targetLabel, accountLabel };
 }
 

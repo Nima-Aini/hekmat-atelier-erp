@@ -30,7 +30,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   planning_equipment_assign: { input: assignmentFields },
   planning_personnel_assign: { input: { ...assignmentFields, wage: req("دستمزد توافق‌شده به تومان", 32) } },
   planning_list: {}, daily_visits_list: { query: { ...paging, ...dateRange, payment: str("وضعیت پرداخت") } },
-  reports_read: {}, calendar_read: {},
+  reports_read: {}, calendar_read: {}, calendar_events_list: { query: { from: str("شروع بازه به قالب ISO 8601"), to: str("پایان بازه به قالب ISO 8601") } },
   finance_read: { query: { reportFrom: str("از تاریخ"), reportTo: str("تا تاریخ"), reportPaymentType: str("نوع تراکنش") } },
   settings_read: {},
   settings_update: { input: { name: str("نام آتلیه"), phone: str("تلفن آتلیه", 50, true), address: str("آدرس آتلیه", 2000, true), printInfo: str("اطلاعات سربرگ", 2000, true) } },

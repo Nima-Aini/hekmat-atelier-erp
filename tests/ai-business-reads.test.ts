@@ -23,6 +23,8 @@ describe("grounded AI business requests", () => {
   it("converts Iranian mobile numbers and explicit Tehran wall times", () => {
     expect(normalizeIranianPhone("+۹۸ (۹۱۲) ۵۵۵ ۱۲۳۴")).toBe("09125551234");
     expect(readCreationDate("۱۴۰۵/۰۹/۲۰ ساعت ۴ عصر").toISOString()).toBe("2026-12-11T12:30:00.000Z");
+    expect(readCreationDate("۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۳۰").toISOString()).toBe("2036-06-12T14:00:00.000Z");
+    expect(() => readCreationDate("۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۷۰")).toThrow();
     expect(() => readCreationDate("فردا")).toThrow();
   });
 });
