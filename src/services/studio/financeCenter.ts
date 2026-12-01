@@ -11,6 +11,7 @@ import { canAccessPermission, type EmployeeContext } from "@/services/access";
 import { logAuditEvent } from "@/services/audit";
 import { postCanonicalExpense, postCanonicalExpensePayment, postCanonicalManualReceipt, postCanonicalReceipt } from "@/services/financial";
 import { createStudioExpense, createStudioPayment } from "@/services/studio/projectService";
+import type { Transaction } from "@/services/product";
 import { buildOverviewAnalytics } from "./overviewAnalytics";
 import { getJalaliPresetRange, getStartOfDayJalali } from "@/lib/dateUtils";
 import { atelierInstallmentState } from "@/lib/atelierInstallment";
@@ -227,9 +228,9 @@ export async function recordAtelierReceipt(actor: EmployeeContext, input: Record
   });
 }
 
-export async function saveContractInstallments(actor: EmployeeContext, contractId: string, rows: Array<Record<string, unknown>>) {
+export async function saveContractInstallments(actor: EmployeeContext, contractId: string, rows: Array<Record<string, unknown>>, tx?: Transaction) {
   assertUuid(contractId);
-  return db.transaction(async (tx) => {
+  const save = async (tx: Transaction) => {
     const [lockedContract] = await tx.select().from(studioContracts).where(eq(studioContracts.id, contractId)).for("update").limit(1);
     if (!lockedContract || lockedContract.status !== "signed") throw new ApiError(404, "قرارداد تأییدشده یافت نشد.");
     const [project] = await tx.select({ coreProjectId: studioProjects.projectId }).from(studioProjects).where(eq(studioProjects.id, lockedContract.studioProjectId)).limit(1);
@@ -265,7 +266,8 @@ export async function saveContractInstallments(actor: EmployeeContext, contractI
     }
     await logAuditEvent("ATELIER_INSTALLMENTS_UPDATED", "studio_contract", contractId, { count: result.length, total }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
     return result;
-  });
+  };
+  return tx ? save(tx) : db.transaction(save);
 }
 
 export async function updateContractFinance(actor: EmployeeContext, contractId: string, input: Record<string, unknown>) {

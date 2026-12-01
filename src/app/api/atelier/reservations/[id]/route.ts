@@ -22,6 +22,7 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
       id: studioReservations.id,
       title: studioReservations.title,
       reservedAt: studioReservations.reservedAt,
+      reservedUntil: studioReservations.reservedUntil,
       customerName: studioReservations.customerName,
       mobile: studioReservations.mobile,
       notes: studioReservations.notes,

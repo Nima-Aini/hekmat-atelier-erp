@@ -38,10 +38,10 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   daily_visit_create: { input: { customerRef: req("نام یا شماره مشتری"), title: req("عنوان یا آیتم فعال مراجعه", 180), date: req("تاریخ و ساعت مراجعه", 100), notes: note } },
   customer_create: { input: { name: req("نام مشتری", 180), mobile: req("شماره همراه", 32) } },
   reservation_create: { input: {
-    title: req("عنوان رزرو", 180), customerRef: req("نام یا شماره مشتری"), date: req("تاریخ و ساعت رزرو", 100), notes: note,
+    title: req("عنوان رزرو", 180), customerRef: req("نام یا شماره مشتری"), date: req("تاریخ و ساعت رزرو", 100), duration: str("مدت رزرو به دقیقه", 32), notes: note,
   } },
   contract_create: { input: {
-    customerRef: req("نام یا شماره مشتری"), projectTypeRef: req("نوع قرارداد"), itemRef: req("نام خدمت یا پکیج", 600), metadataJson: { ...str("فیلدهای اختصاصی قرارداد", 6000), internal: true },
+    customerRef: req("نام یا شماره مشتری"), projectTypeRef: req("نوع قرارداد"), itemRef: str("نام خدمت یا پکیج", 600), manualTitle: str("عنوان قلم دستی", 160), manualAmount: str("قیمت قلم دستی به تومان", 60), discount: str("تخفیف ثابت به تومان", 60), discountPercent: str("درصد تخفیف", 12), expectedDeposit: str("بیعانه موردانتظار به تومان", 60), installmentDates: str("تاریخ صریح هر قسط به ترتیب، جداشده با ویرگول", 900), metadataJson: { ...str("فیلدهای اختصاصی قرارداد", 6000), internal: true },
     date: req("تاریخ و ساعت برنامه", 100), executionLocation: str("محل اجرا", 2000, true), notes: note,
   } },
   customer_update: { target: "مشتری", input: {
@@ -49,7 +49,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
     email: str("ایمیل", 254, true), storeName: str("نام مجموعه", 200, true), city: str("شهر", 200, true),
     region: str("منطقه", 200, true), postalCode: str("کد پستی", 200, true), address: str("آدرس", 2000, true),
   } },
-  contract_approve: { target: "پیش‌قرارداد" },
+  contract_approve: { target: "پیش‌قرارداد", input: { ...accountFields, paymentMethod, depositReceipt: str("مبلغ بیعانه‌ای که صریحاً درخواست ثبت دریافت آن شده است", 60) } },
   contract_cancel: { target: "قرارداد", input: { reason: req("دلیل ابطال", 2000) } },
   contract_update: { target: "قرارداد", input: { notes: note, executionLocation: str("محل اجرا", 2000, true) } },
   reservation_update: { target: "رزرو", dated: true, input: { title: str("عنوان رزرو", 180), date: str("تاریخ و ساعت جدید رزرو", 100), notes: note } },

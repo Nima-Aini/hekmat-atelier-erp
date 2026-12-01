@@ -1281,6 +1281,7 @@ export const studioReservations = pgTable("studio_reservations", {
   id: uuid("id").defaultRandom().primaryKey(),
   title: text("title").notNull(),
   reservedAt: timestamp("reserved_at").notNull(),
+  reservedUntil: timestamp("reserved_until"),
   price: numeric("price", { precision: 15, scale: 2 }).default("0").notNull(),
   paidAmount: numeric("paid_amount", { precision: 15, scale: 2 }).default("0").notNull(),
   customerName: text("customer_name").notNull(),

@@ -3,7 +3,7 @@ import type { AIConfirmation, AIConfirmationStatus } from "./aiActionContract";
 import type { BusinessResult } from "./aiBusinessContract";
 
 type ProviderStatus = { configured: boolean; automatic: boolean; lastModel: string | null; lastSuccess: string | null };
-export type DraftView = { id: string; label: string; reply: string; choices?: { id: string; label: string; hint: string }[] };
+export type DraftView = { id: string; label: string; reply: string; choices?: { id: string; label: string; hint: string; kind?: "time" }[] };
 type AIResponses = {
   draft_choice: { draft?: DraftView | null; reply: string; confirmation?: AIConfirmation };
   draft_status: { draft: DraftView | null };

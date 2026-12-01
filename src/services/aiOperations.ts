@@ -1,3 +1,4 @@
+import { fixedMoney, moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import { approveContract, assertReservationTimeSlot } from "./studio/finalWorkflow";
 import { requireStudioResourceAccess } from "./studio/access";
 import { formatMoney } from "@/lib/dateUtils";
@@ -179,7 +180,8 @@ async function prepareRecordUpdate(tool: Operation, parameters: Parameters, conf
     if (config.resultKey === "reservation" && key === "date" && typeof value === "string") {
       const next = readCreationDate(value);
       if (record.reservedAt === next.toISOString()) continue;
-      await assertReservationTimeSlot(next, db, parameters.targetId);
+      const until = record.reservedUntil ? new Date(+next + (+new Date(record.reservedUntil) - +new Date(record.reservedAt))) : null;
+      await assertReservationTimeSlot(next, db, parameters.targetId, until);
       const local = new Intl.DateTimeFormat("fa-IR", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Tehran" });
       comparison.push({ field: config.fields[key], before: local.format(new Date(record.reservedAt)), after: local.format(next) });
       input.date = next.toISOString();
@@ -368,10 +370,25 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
     if (!Object.hasOwn(contract, "depositAmount") || Number(contract.depositAmount) !== 0) throw new ApiError(422, "پیش‌قرارداد دارای بیعانه را از صفحهٔ قرارداد تأیید کنید.");
     const amount = Number(contract.totalAmount);
     if (!Number.isFinite(amount)) throw new ApiError(422, "برای تأیید باید مبلغ قرارداد قابل مشاهده باشد.");
-    approval = { input: { expectedRevision: contract.updatedAt, expectedAmount: amount }, comparison: [
+    const plan = contract.typeMetadata?.__paymentPlan ? parseContractPlan(contract.typeMetadata.__paymentPlan, String(contract.totalAmount)) : null;
+    const request = parameters.input ?? {};
+    let receipt: { amount: string; accountId: string; method: string } | undefined;
+    if (request.depositReceipt !== undefined) {
+      const confirmed = fixedMoney(moneyUnits(request.depositReceipt, "مبلغ دریافت بیعانه"));
+      if (!plan || confirmed !== plan.expectedDeposit || Number(confirmed) <= 0) throw new ApiError(422, "مبلغ دریافت باید با بیعانهٔ موردانتظار قرارداد یکسان باشد.");
+      if (typeof request.accountId !== "string" || typeof request.paymentMethod !== "string") throw new ApiError(422, "حساب و روش دریافت را صریحاً مشخص کنید.");
+      if (!await canAccessPermission(actor, "studio.finance.create_receipt")) throw new ApiError(403, "دسترسی ثبت دریافت وجود ندارد.");
+      receipt = { amount: confirmed, accountId: request.accountId, method: request.paymentMethod };
+    } else if (request.accountId || request.paymentMethod) throw new ApiError(422, "برای ثبت دریافت، مبلغ بیعانه را صریحاً مشخص کنید.");
+    const paid = receipt?.amount ?? "0";
+    const schedule = splitInstallments(String(contract.totalAmount), paid, plan?.dueDates ?? []);
+    approval = { input: { expectedRevision: contract.updatedAt, expectedAmount: contract.totalAmount, receipt, schedule }, comparison: [
       { field: "وضعیت", before: "پیش‌قرارداد", after: "تأییدشده" },
       { field: "فاکتور", before: "بدون فاکتور", after: formatMoney(amount) },
-      { field: "وجه دریافتی", before: null, after: "بدون دریافت وجه" },
+      { field: "بیعانهٔ موردانتظار", before: null, after: formatMoney(plan?.expectedDeposit ?? 0) },
+      { field: "وجه دریافتی", before: null, after: receipt ? `${formatMoney(paid)} · ${accountLabel} · ${({cash:"نقدی",pos:"کارت‌خوان",bank_transfer:"واریز بانکی",card_transfer:"کارت‌به‌کارت",online:"آنلاین",other:"سایر"})[receipt.method as "cash"]}` : "بدون دریافت وجه" },
+      { field: "مانده", before: null, after: formatMoney(fixedMoney(moneyUnits(contract.totalAmount, "مبلغ") - moneyUnits(paid, "دریافت"))) },
+      ...schedule.map(row => ({ field: row.title, before: null, after: `${new Date(row.dueDate).toLocaleDateString("fa-IR", {timeZone:"Asia/Tehran"})} · ${formatMoney(row.amount)}` })),
     ] };
   }
   const comparison = change?.comparison ?? creation?.comparison ?? approval?.comparison ?? cancellationChanges ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
@@ -449,8 +466,19 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
     const { contract } = await dispatch(AI_OPERATIONS.contract_read, { targetId: parameters.targetId });
     assertUuidWithMessage(contract?.invoiceId);
     const { rows } = await db.execute(sql`SELECT id FROM invoices WHERE id=${contract.invoiceId}::uuid
-      AND grand_total=${Number(input.expectedAmount)}::numeric AND paid_amount=0 AND status='issued'`);
-    return contract.status === "signed" && rows.length === 1;
+      AND grand_total=${String(input.expectedAmount)}::numeric AND paid_amount=${(input.receipt as {amount: string} | undefined)?.amount ?? "0"}::numeric AND status='issued'`);
+    if (contract.status !== "signed" || rows.length !== 1) return false;
+    const receipt = input.receipt as { amount: string; accountId: string; method: string } | undefined;
+    if (receipt) {
+      const allocations = await db.execute(sql`SELECT p.id FROM payments p JOIN payment_allocations a ON a.payment_id=p.id
+        WHERE a.invoice_id=${contract.invoiceId}::uuid AND p.status='completed' AND p.account_id=${receipt.accountId}::uuid
+          AND p.payment_method=${receipt.method} AND p.amount=${receipt.amount}::numeric AND a.allocated_amount=p.amount`);
+      if (allocations.rows.length !== 1) return false;
+    }
+    if (!Array.isArray(input.schedule)) return true;
+    const installments = await db.execute(sql`SELECT amount,due_date FROM studio_installments WHERE contract_id=${contract.id}::uuid ORDER BY position`);
+    return installments.rows.length === input.schedule.length && input.schedule.every((row, i) =>
+      Number(installments.rows[i].amount) === Number(row.amount) && new Date(String(installments.rows[i].due_date)).toISOString() === row.dueDate);
   }
   if (operation === "customer_create") {
     assertUuidWithMessage(result.customer?.id);
@@ -465,10 +493,12 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
     const detail = AI_OPERATIONS[isContract ? "contract_read" : "reservation_read"];
     const { [entity]: saved } = await dispatch(detail, { targetId: record.id });
     if (isContract) return saved?.id === record.id && saved.contractNumber === record.contractNumber
-      && Number(saved.totalAmount) === Number(record.totalAmount) && saved.status === record.status && !saved.invoiceId
+      && Number(saved.totalAmount) === Number(record.totalAmount) && Number(saved.discountAmount) === Number(input.discountAmount ?? 0) && saved.status === record.status && !saved.invoiceId && Number(saved.depositAmount) === 0
+      && JSON.stringify(saved.typeMetadata?.__paymentPlan ?? null) === JSON.stringify(record.typeMetadata?.__paymentPlan ?? null)
       && new Date(saved.programDate).toISOString() === input.programDate;
     return saved?.title === input.title && saved.customerName === input.customerName && saved.mobile === input.mobile
-      && new Date(saved.reservedAt).toISOString() === input.date;
+      && new Date(saved.reservedAt).toISOString() === input.date
+      && (input.durationMinutes ? +new Date(saved.reservedUntil) - +new Date(saved.reservedAt) === Number(input.durationMinutes) * 60000 : !saved.reservedUntil);
   }
   if (operation === "customer_update" || Object.hasOwn(profileEdits, operation)) {
     const saved = await dispatch({ ...tool, method: "GET" }, { targetId: parameters.targetId });
@@ -545,7 +575,7 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
       const expectedRevision = row.parameters.input?.expectedRevision;
       if (typeof expectedRevision !== "string") throw new ApiError(409, "پیش‌نمایش تازه بگیرید.");
       const resource = await requireStudioResourceAccess("contract", contractId, "studio.contract.approve");
-      result = { contract: await approveContract(resource.actor, contractId, { expectedRevision }) };
+      result = { contract: await approveContract(resource.actor, contractId, { expectedRevision, receipt: row.parameters.input?.receipt as { amount: string; accountId: string; method: string } | undefined }) };
     } else result = await dispatch(tool, row.parameters);
   } catch (error) {
     await db.execute(sql`UPDATE atelier_ai_actions SET status='failed', updated_at=now() WHERE id=${id}::uuid`);

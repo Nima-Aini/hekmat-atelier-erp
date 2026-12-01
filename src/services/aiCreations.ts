@@ -4,6 +4,7 @@ import { customers, studioCustomers, studioDailyVisitTitles } from "@/db/schema"
 import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
 import type { AIFieldChange } from "@/lib/aiActionContract";
 import { formatMoney, getBusinessDateTimeParts, parseReportDateParam, tehranDateTimeToUtc } from "@/lib/dateUtils";
+import { fixedMoney, moneyUnits, parseContractPlan, parseInstallmentDates, splitInstallments } from "@/lib/contractPaymentPlan";
 import { resolveDailyVisitItem } from "@/lib/dailyVisitItems";
 import { normalizeBusinessText, resolveBusinessPeriod } from "./aiBusinessReads";
 import { assertEquipmentScheduleAvailable, assertPersonnelScheduleAvailable } from "./studio/scheduling";
@@ -121,9 +122,13 @@ export async function getCreationPreview(operation: CreationOperation, provided:
     const date = readCreationDate(String(provided.date));
     comparison = [item("مشتری", customer.customerName), item("شماره همراه", customer.mobile), item("تاریخ و ساعت", dateLabel(date))];
     if (operation === "reservation_create") {
-      await assertReservationTimeSlot(date);
-      input = { ...customer, title: provided.title, date: date.toISOString(), notes: provided.notes, strictTimeSlot: true };
+      const durationMinutes = provided.duration ? Number(normalizeBusinessText(String(provided.duration)).replace(/\s*دقیقه$/, "")) : undefined;
+      if (durationMinutes !== undefined && (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440)) throw new ApiError(422, "مدت رزرو را به دقیقه وارد کنید.");
+      const end = durationMinutes ? new Date(+date + durationMinutes * 60000) : null;
+      await assertReservationTimeSlot(date, db, undefined, end);
+      input = { ...customer, title: provided.title, date: date.toISOString(), durationMinutes, notes: provided.notes, strictTimeSlot: true };
       comparison.push(item("عنوان رزرو", String(provided.title)));
+      if (end) comparison.push(item("پایان رزرو", dateLabel(end)));
     } else if (operation === "daily_visit_create") {
       const [visitItem] = await db.select().from(studioDailyVisitTitles).where(and(eq(studioDailyVisitTitles.title, String(provided.title)), eq(studioDailyVisitTitles.active, true))).limit(1);
       if (!visitItem || visitItem.mode !== "simple") throw new ApiError(422, "عنوان یکی از آیتم‌های ساده و فعال مراجعه را دقیق وارد کنید.");
@@ -147,21 +152,43 @@ export async function getCreationPreview(operation: CreationOperation, provided:
       previewContractTypeMetadata(type.fieldSchema, typeMetadata);
       const catalogRows = (name: string) => db.execute(sql`SELECT id, name, description, base_price FROM studio_catalog
         WHERE active AND kind IN ('service', 'package') AND lower(trim(name)) = lower(${name}) LIMIT 2`);
-      const reference = String(provided.itemRef);
-      const exact = (await catalogRows(reference)).rows;
+      const reference = typeof provided.itemRef === "string" ? provided.itemRef : "";
+      const exact = reference ? (await catalogRows(reference)).rows : [];
       const selections = exact.length ? [exact] : await Promise.all(reference.split(/[,،]/).map(name => name.trim()).filter(Boolean).slice(0, 11)
         .map(async name => (await catalogRows(name)).rows));
-      if (!selections.length || selections.length > 10 || selections.some(rows => rows.length !== 1)) {
-        throw new ApiError(422, "نام دقیق و یکتای یک تا ده خدمت یا پکیج فعال را مشخص کنید.");
+      if (selections.length > 10 || selections.some(rows => rows.length !== 1)) {
+        throw new ApiError(422, "نام دقیق و یکتای خدمت یا پکیج فعال را مشخص کنید.");
       }
       const catalog = selections.map(rows => rows[0]);
       if (new Set(catalog.map(row => row.id)).size !== catalog.length) throw new ApiError(422, "خدمت یا پکیج تکراری وارد شده است.");
-      const { items, total } = calculateContractPricing(catalog.map(row => ({ title: row.name, description: row.description, quantity: 1, unitPrice: row.base_price })));
-      input = { ...customer, expectedCatalog: catalog.map(row => ({ id: row.id, name: row.name, description: row.description, price: String(row.base_price) })),
-        projectTypeId: type.id, programDate: date.toISOString(), typeMetadata, items, executionLocation: provided.executionLocation, notes: provided.notes };
-      comparison.push(item("نوع قرارداد", type.title), ...catalog.map((row, i) => item(`قلم ${i + 1}`, `${String(row.name)} · ${formatMoney(String(row.base_price))}`)),
+      const rawItems: Record<string, unknown>[] = catalog.map(row => ({ title: row.name, description: row.description, quantity: 1, unitPrice: row.base_price }));
+      if (provided.manualTitle || provided.manualAmount) {
+        if (!provided.manualTitle || !provided.manualAmount) throw new ApiError(422, "عنوان و مبلغ قلم دستی را وارد کنید.");
+        rawItems.push({ title: provided.manualTitle, quantity: 1, unitPrice: fixedMoney(moneyUnits(provided.manualAmount, "قیمت قلم دستی")) });
+      }
+      const subtotal = moneyUnits(calculateContractPricing(rawItems).total.toFixed(2), "جمع اقلام");
+      if (provided.discount && provided.discountPercent) throw new ApiError(422, "تخفیف را فقط به‌صورت مبلغ ثابت یا درصد مشخص کنید.");
+      const percent = provided.discountPercent ? moneyUnits(provided.discountPercent, "درصد") : BigInt(0);
+      if (percent > BigInt(10000)) throw new ApiError(422, "درصد تخفیف حداکثر ۱۰۰ است.");
+      const discount = provided.discount ? moneyUnits(provided.discount, "تخفیف") : (subtotal * percent + BigInt(5000)) / BigInt(10000);
+      if (discount > subtotal) throw new ApiError(422, "تخفیف نباید بیشتر از جمع اقلام باشد.");
+      const { items, total } = calculateContractPricing(rawItems, fixedMoney(discount));
+      const totalText = total.toFixed(2);
+      const plan = parseContractPlan({
+        expectedDeposit: provided.expectedDeposit ?? "0",
+        dueDates: typeof provided.installmentDates === "string" ? parseInstallmentDates(provided.installmentDates) : [],
+      }, totalText);
+      const estimate = splitInstallments(totalText, plan.expectedDeposit, plan.dueDates);
+      input = { ...customer, expectedCatalog: catalog.length ? catalog.map(row => ({ id: row.id, name: row.name, description: row.description, price: String(row.base_price) })) : undefined,
+        projectTypeId: type.id, programDate: date.toISOString(), typeMetadata, items, discountAmount: fixedMoney(discount),
+        proposedPaymentPlan: plan, executionLocation: provided.executionLocation, notes: provided.notes };
+      comparison.push(item("نوع قرارداد", type.title), ...items.map((row, i) => item(`قلم ${i + 1}`, `${row.title} · ${formatMoney(row.unitPrice)}`)),
         ...fields.filter(field => Object.hasOwn(typeMetadata, field.key)).map(field => item(field.label, field.type === "date" ? dateLabel(new Date(typeMetadata[field.key])) : typeMetadata[field.key])),
-        item("مبلغ کل", formatMoney(total)), item("وضعیت", "پیش‌قرارداد؛ بدون دریافت وجه"));
+        item("جمع پیش از تخفیف", formatMoney(fixedMoney(subtotal))), item("تخفیف", formatMoney(fixedMoney(discount))),
+        item("مبلغ کل", formatMoney(total)), item("بیعانه موردانتظار", formatMoney(plan.expectedDeposit)),
+        item("وجه دریافتی", formatMoney(0)), item("مانده پس از دریافت بیعانهٔ موردانتظار", formatMoney(fixedMoney(moneyUnits(totalText, "جمع قرارداد") - moneyUnits(plan.expectedDeposit, "بیعانه")))),
+        ...estimate.map(row => item(row.title + " (پیشنهادی)", `${dateLabel(new Date(row.dueDate))} · ${formatMoney(row.amount)}`)),
+        item("وضعیت", "پیش‌قرارداد؛ بدون دریافت وجه"));
       if (provided.executionLocation) comparison.push(item("محل اجرا", String(provided.executionLocation)));
     }
     input.customerRevision = { studioId: target.id, ...customer };

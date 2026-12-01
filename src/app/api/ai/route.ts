@@ -5,7 +5,7 @@ import { assertAIAdministrator, canAccessPermission, getEmployeeContext } from "
 import { queryAIAssistant, chatWithAI, explainAIReadResult, geminiStatus, testGemini, type ChatMessage } from "@/services/ai";
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
-import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startCreationDraft } from "@/services/aiCreationDrafts";
+import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startCreationDraft } from "@/services/aiCreationDrafts";
 import { presentBusinessDetail } from "@/services/aiBusinessDetails";
 import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
 import { geminiRequest } from "@/services/geminiRouter";
@@ -32,8 +32,9 @@ export async function POST(req: Request) {
     if (body.action === "draft_status") return json({ success: true, draft: await activeCreationDraft(actor) });
     if (body.action === "draft_choice") {
       assertUuidWithMessage(body.draftId);
-      assertUuidWithMessage(body.customerId);
-      const next = await continueCreationDraft(actor, body.draftId, "", body.customerId);
+      if (body.timeOption === undefined) assertUuidWithMessage(body.customerId);
+      else if (typeof body.timeOption !== "string" || body.timeOption.length > 40) throw new ApiError(400, "زمان پیشنهادی معتبر نیست.");
+      const next = await continueCreationDraft(actor, body.draftId, "", body.customerId, body.timeOption);
       return json({ success: true, ...next, reply: next.draft?.reply ?? "پیش‌نمایش آماده است." });
     }
     if (body.action === "draft_cancel") {
@@ -105,6 +106,12 @@ export async function POST(req: Request) {
         return json({ success: true, reply: business.reply, business });
       }
       if (typeof latest === "string") {
+        const withReceipt = latest.trim().match(/^(?:پیش[‌ -]?)?قرارداد\s+(\S+)\s+(?:را|رو)\s+(?:تأیید|تایید) کن؛ دریافت بیعانه: ([^؛]+)؛ حساب: ([^؛]+)؛ روش: ([a-z_]+)$/u);
+        if (withReceipt) {
+          const prepared = await prepareAIOperation(actor, "contract_approve", { targetRef: withReceipt[1],
+            input: { depositReceipt: withReceipt[2], accountRef: withReceipt[3], paymentMethod: withReceipt[4] } });
+          return json({ success: true, reply: "پیش‌نمایش تأیید و ثبت دریافت آماده است.", ...prepared });
+        }
         const approval = latest.trim().match(/^(?:پیش[‌ -]?)?قرارداد\s+([^\s]+)\s+(?:را|رو)\s+(?:تأیید|تایید) کن[.! ]*$/u);
         if (approval) {
           const prepared = await prepareAIOperation(actor, "contract_approve", { targetRef: approval[1] });
@@ -131,6 +138,10 @@ export async function POST(req: Request) {
           return json({ success: true, draft, reply: draft.reply });
         }
         const creation = recognizeCreation(latest);
+        if (creation === "contract_create" && /برای|مبلغ|میلیون|بیعانه|تخفیف/.test(latest)) {
+          const draft = await startCreationDraft(actor, creation, startContractFields(latest));
+          return json({ success: true, draft, reply: draft.reply });
+        }
         if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد|پرسنل|همکار|تجهیز|مراجعه|رویداد) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {
           const draft = await startCreationDraft(actor, creation);
           return json({ success: true, draft, reply: draft.reply });

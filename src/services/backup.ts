@@ -6,6 +6,7 @@ import { Pool } from "pg";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { activeDatabaseDriver, db, pool } from "@/db";
 import { backups } from "@/db/schema";
+import { statements as intervalStatements, id as intervalMigrationId } from "@/db/migrations/016_reservation_intervals";
 import { statements as upgradeStatements, id as upgradeMigrationId } from "@/db/migrations/015_appearance_reservation_managers";
 import { requiredMigrationIds } from "@/db/migrations";
 import { ApiError } from "@/lib/apiError";
@@ -158,7 +159,7 @@ export async function validateRestore(id: string, context?: AuditContext, storag
   const supported = currentSchemaVersion(); const formatSupported = row.format === BACKUP_FORMAT && row.formatVersion === BACKUP_FORMAT_VERSION;
   if (row.schemaVersion !== supported) warnings.push(`Backup schema ${row.schemaVersion || "unknown"} differs from supported schema ${supported}.`);
   if (!checksumValid) warnings.push("Checksum mismatch."); if (!readable) warnings.push("pg_restore could not read the archive catalog."); if (!metadataValid) warnings.push("Application metadata is missing or inconsistent.");
-  const backupValid = checksumValid && readable && metadataValid && formatSupported && (row.schemaVersion === supported || row.schemaVersion === LEGACY_SCHEMA);
+  const backupValid = checksumValid && readable && metadataValid && formatSupported && (row.schemaVersion === supported || row.schemaVersion === LEGACY_SCHEMA || row.schemaVersion === upgradeMigrationId);
   const report: RestoreValidation = { backupValid, checksumValid, readable, formatSupported, metadataValid, backupSchemaVersion: row.schemaVersion || "unknown", currentSupportedSchemaVersion: supported, gitSha: row.gitSha || "unknown", sizeBytes, restoreRisk: backupValid ? "low" : checksumValid && readable ? "medium" : "high", warnings };
   if (context) await logAuditEvent("RESTORE_VALIDATED", "database_backup", id, { backupChecksum: row.checksum, sourceSchemaVersion: row.schemaVersion, targetSchemaVersion: supported, result: backupValid ? "valid" : "invalid", validation: report }, context);
   return report;
@@ -200,9 +201,16 @@ export async function restoreBackupToIsolatedDatabase(id: string, confirmation: 
     if (Number(tableCount.rows[0]?.count || 0) !== 0) throw new ApiError(409, "دیتابیس مقصد باید خالی و مجزا باشد.", "RESTORE_TARGET_NOT_EMPTY");
     const file = await storage.resolve(id);
     await runTool("pg_restore", ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", "--dbname", decodeURIComponent(target.pathname.slice(1)), file], target);
-    if (row.schemaVersion === LEGACY_SCHEMA) {
+    if (row.schemaVersion === LEGACY_SCHEMA || row.schemaVersion === upgradeMigrationId) {
       await targetPool.query("BEGIN");
-      try { for (const statement of upgradeStatements) await targetPool.query(statement); await targetPool.query("INSERT INTO app_migrations(id) VALUES($1) ON CONFLICT DO NOTHING", [upgradeMigrationId]); await targetPool.query("COMMIT"); } catch (error) { await targetPool.query("ROLLBACK"); throw error; }
+      try {
+        const upgrades = row.schemaVersion === LEGACY_SCHEMA ? [[upgradeMigrationId, upgradeStatements], [intervalMigrationId, intervalStatements]] as const : [[intervalMigrationId, intervalStatements]] as const;
+        for (const [migrationId, statements] of upgrades) {
+          for (const statement of statements) await targetPool.query(statement);
+          await targetPool.query("INSERT INTO app_migrations(id) VALUES($1) ON CONFLICT DO NOTHING", [migrationId]);
+        }
+        await targetPool.query("COMMIT");
+      } catch (error) { await targetPool.query("ROLLBACK"); throw error; }
     }
     const migrationRows = await targetPool.query("SELECT id FROM app_migrations ORDER BY id"); const applied = new Set(migrationRows.rows.map((item) => String(item.id))); const missing = requiredMigrationIds.filter((migration) => !applied.has(migration));
     if (missing.length) throw new ApiError(422, "مهاجرت‌های لازم در دیتابیس بازیابی‌شده کامل نیستند.", "RESTORE_MIGRATIONS_MISSING");
@@ -261,8 +269,8 @@ export async function uploadSystemBackup(request: Request, context: AuditContext
     const unknownMigrations = migrationData.split("\n").map(row => row.split("\t")[0]).filter(value => /^\d{3}_/.test(value) && !requiredMigrationIds.some(id => id === value));
     if (unknownMigrations.length) throw new ApiError(422, "ساختار نسخه پشتیبان جدیدتر یا ناشناخته است.", "BACKUP_SCHEMA_INCOMPATIBLE");
     const applied = requiredMigrationIds.filter(migration => migrationData.split("\n").some(row => row.split("\t")[0] === migration));
-    if (applied.length < requiredMigrationIds.length - 1 || !applied.includes(LEGACY_SCHEMA)) throw new ApiError(422, "نسخه ساختار فایل با سامانه سازگار نیست؛ ابتدا نسخه پشتیبان باید در محیط جدا ارتقا داده شود.", "BACKUP_SCHEMA_INCOMPATIBLE");
-    const checksum = hash.digest("hex"); const schemaVersion = applied.includes(upgradeMigrationId) ? currentSchemaVersion() : LEGACY_SCHEMA;
+    if (applied.length < requiredMigrationIds.length - 2 || applied.some((id, index) => id !== requiredMigrationIds[index]) || !applied.includes(LEGACY_SCHEMA)) throw new ApiError(422, "نسخه ساختار فایل با سامانه سازگار نیست؛ ابتدا نسخه پشتیبان باید در محیط جدا ارتقا داده شود.", "BACKUP_SCHEMA_INCOMPATIBLE");
+    const checksum = hash.digest("hex"); const schemaVersion = applied.at(-1) ?? LEGACY_SCHEMA;
     await storage.commit(id, temporary.path); committed = true;
     const metadata: BackupMetadata = { backupId: id, createdAt: new Date().toISOString(), applicationVersion: "uploaded", gitSha: "unknown", schemaVersion, databaseDriver: "postgres", format: BACKUP_FORMAT, formatVersion: BACKUP_FORMAT_VERSION, checksum, sizeBytes: size, createdBy: context.employeeId || null, notes: "uploaded archive; original creation date unknown" };
     await storage.writeMetadata(id, metadata);

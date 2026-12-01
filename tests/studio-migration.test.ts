@@ -92,6 +92,7 @@ describe("Hekmat Atelier (حکمت آتلیه) Database Migration & Schema Verif
       "013_atelier_visit_items",
       "014_atelier_advanced_workflow",
       "015_appearance_reservation_managers",
+      "016_reservation_intervals",
     ]);
   });
 

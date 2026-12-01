@@ -152,7 +152,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       {draft.choices?.map(choice => <button key={choice.id} type="button" className="atelier-button-secondary ml-2" disabled={chatLoading} onClick={async () => {
         setChatLoading(true);
         try {
-          const result = await requestAI({ action: "draft_choice", draftId: draft.id, customerId: choice.id });
+          const result = await requestAI({ action: "draft_choice", draftId: draft.id, ...(choice.kind === "time" ? { timeOption: choice.id } : { customerId: choice.id }) });
           setDraft(result.draft ?? null);
           setConfirmation(result.confirmation ?? null);
         } catch (error) { appendError(error instanceof AIRequestError ? error.message : "انتخاب مشتری انجام نشد."); }
