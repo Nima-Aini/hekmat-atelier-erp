@@ -10,7 +10,11 @@ import { AI_OPERATIONS, prepareAIOperation } from "./aiOperations";
 
 type DraftOperation = CreationOperation | "customer_update";
 const isDraftOperation = (operation: string): operation is DraftOperation => operation === "customer_update" || isCreation(operation);
+const planQuestions = { contractRef: "شماره قرارداد تأییدشده چیست؟", itemRef: "عنوان آیتم قرارداد چیست؟", resourceRef: "نام تجهیز یا پرسنل چیست؟",
+  start: "تاریخ و ساعت شروع را مشخص کنید.", end: "تاریخ و ساعت پایان را مشخص کنید." };
 const questions: Record<DraftOperation, Record<string, string>> = {
+  planning_equipment_assign: planQuestions,
+  planning_personnel_assign: { ...planQuestions, wage: "دستمزد توافق‌شده به تومان چقدر است؟" },
   calendar_event_create: { title: "عنوان رویداد چیست؟", start: "تاریخ و ساعت شروع را مشخص کنید.", end: "تاریخ و ساعت پایان را مشخص کنید.", eventType: "نوع رویداد چیست؟ مثلاً مشاوره یا تحویل." },
   daily_visit_create: { customerRef: "مراجعه برای کدام مشتری است؟", date: "تاریخ و ساعت مراجعه را مشخص کنید.", title: "عنوان آیتم سادهٔ مراجعه در تنظیمات چیست؟" },
   customer_update: { customerRef: "نام مشتری چیست؟", mobile: "شماره همراه جدید مشتری چیست؟" },
@@ -22,7 +26,7 @@ const questions: Record<DraftOperation, Record<string, string>> = {
     projectTypeRef: "عنوان نوع قرارداد در تنظیمات چیست؟", date: "تاریخ و ساعت اجرای برنامه را مشخص کنید.",
     itemRef: "عنوان خدمت یا پکیج فعال را بنویسید." },
 };
-const headlines = { daily_visit_create: "ثبت مراجعه", calendar_event_create: "ثبت رویداد تقویم", customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
+const headlines = { planning_equipment_assign: "تخصیص تجهیز", planning_personnel_assign: "تخصیص پرسنل", daily_visit_create: "ثبت مراجعه", calendar_event_create: "ثبت رویداد تقویم", customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
 
 type Draft = { id: string; operation: DraftOperation; values: Record<string, string>; revision: string };
 export function recognizeCreation(text: string): CreationOperation | undefined {

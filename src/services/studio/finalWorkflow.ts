@@ -1663,6 +1663,7 @@ export async function assignPersonnelToItem(
       )
       .limit(1);
     if (!person) throw new ApiError(404, "پرسنل فعال یافت نشد.");
+    if (value.expectedNewAssignment === true && person.employeeId) throw new ApiError(409, "این تخصیص شامل دسترسی پروژه است. آن را از برنامه‌ریزی سامانه انجام دهید.");
     if (person.employeeId && info.project.projectId) {
       await tx.insert(employeeProjectAssignments).values({
         employeeId: person.employeeId,
@@ -1708,6 +1709,7 @@ export async function assignPersonnelToItem(
         ),
       )
       .limit(1);
+    if (value.expectedNewAssignment === true && existing) throw new ApiError(409, "این تخصیص بعد از پیش‌نمایش ثبت شده است.");
     let salaryRecordId = existing?.salaryRecordId || null;
     if (!salaryRecordId) {
       const [salary] = await tx
@@ -1864,6 +1866,7 @@ export async function assignEquipmentToItem(
         ),
       )
       .limit(1);
+    if (value.expectedNewAssignment === true && prior) throw new ApiError(409, "این تخصیص بعد از پیش‌نمایش ثبت شده است.");
     await assertEquipmentScheduleAvailable(
       tx,
       equipmentId,

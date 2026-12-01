@@ -299,6 +299,26 @@ try {
  assert.ok(equipmentProposal?.comparison.some(row => row.after === "دوربین"));
  const equipment = await confirmGrounded(equipmentProposal);
  assert.equal(equipment.equipment.title, "دوربین آزمایشی دستیار");
+ await askGrounded("تخصیص تجهیز ثبت کن");
+ await askGrounded(contractSaved.contract.contractNumber);
+ await askGrounded(syntheticService);
+ await askGrounded(equipment.equipment.title);
+ await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۰۰");
+ const equipmentAssignment = (await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۸:۰۰")).confirmation;
+ assert.ok(equipmentAssignment?.comparison.some(row => row.field === "تجهیز" && row.after === equipment.equipment.title));
+ const assignedEquipment = await confirmGrounded(equipmentAssignment);
+ assert.equal(assignedEquipment.reservation.equipmentId, equipment.equipment.id);
+ await askGrounded("تخصیص پرسنل ثبت کن");
+ await askGrounded(contractSaved.contract.contractNumber);
+ await askGrounded(syntheticService);
+ await askGrounded(staff.personnel.fullName);
+ await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۰۰");
+ await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۸:۰۰");
+ const personnelAssignment = (await askGrounded("۲۵۰۰۰")).confirmation;
+ assert.ok(personnelAssignment?.comparison.some(row => row.field === "تعهد دستمزد"));
+ await page.getByLabel(/برای تأیید عبارت/).fill(personnelAssignment.requiredPhrase);
+ const assignedPersonnel = await confirmGrounded(personnelAssignment);
+ assert.equal(assignedPersonnel.assignment.personnelId, staff.personnel.id);
  const contractReceipt = await page.request.post(`${base}/api/atelier/finance/receipts`, {
   data: { sourceType: "contract", sourceId: contractSaved.contract.id, accountId: reportAccountId, amount: 5000, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
  });

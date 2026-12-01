@@ -15,6 +15,8 @@ const sourceFields = {
   sourceRef: str("شماره قرارداد یا عنوان منبع دریافت"),
   sourceId: identifier("شناسه منبع دریافت"),
 };
+const assignmentFields = { contractRef: req("شماره قرارداد"), itemRef: req("عنوان آیتم قرارداد"), resourceRef: req("نام تجهیز یا پرسنل"),
+  start: req("تاریخ و ساعت شروع", 100), end: req("تاریخ و ساعت پایان", 100) };
 const accountFields = { accountRef: str("نام دقیق یا کد حساب"), accountId: identifier("شناسه حساب") };
 const paymentMethod: Field = { ...str("روش دریافت یا پرداخت"), values: ["card_transfer", "cash", "pos", "bank_transfer", "online", "other"] };
 
@@ -25,6 +27,8 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   reservation_read: { target: "رزرو", dated: true }, reservations_list: {},
   personnel_read: { target: "پرسنل" }, personnel_list: { query: { ...paging, status: str("وضعیت"), primaryRole: str("نقش کاری") } },
   equipment_read: { target: "تجهیز" }, equipment_list: { query: { ...paging, category: str("دسته"), healthStatus: str("وضعیت سلامت"), locationType: str("محل تجهیز") } },
+  planning_equipment_assign: { input: assignmentFields },
+  planning_personnel_assign: { input: { ...assignmentFields, wage: req("دستمزد توافق‌شده به تومان", 32) } },
   planning_list: {}, daily_visits_list: { query: { ...paging, ...dateRange, payment: str("وضعیت پرداخت") } },
   reports_read: {}, calendar_read: {},
   finance_read: { query: { reportFrom: str("از تاریخ"), reportTo: str("تا تاریخ"), reportPaymentType: str("نوع تراکنش") } },

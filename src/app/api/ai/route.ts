@@ -125,6 +125,11 @@ export async function POST(req: Request) {
           const draft = await startCreationDraft(actor, "customer_update", { customerRef: mobileEdit[1] });
           return json({ success: true, draft, reply: draft.reply });
         }
+        const assignment = latest.trim().match(/^تخصیص (تجهیز|پرسنل) ثبت کن[.! ]*$/u);
+        if (assignment) {
+          const draft = await startCreationDraft(actor, assignment[1] === "تجهیز" ? "planning_equipment_assign" : "planning_personnel_assign");
+          return json({ success: true, draft, reply: draft.reply });
+        }
         const creation = recognizeCreation(latest);
         if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد|پرسنل|همکار|تجهیز|مراجعه|رویداد) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {
           const draft = await startCreationDraft(actor, creation);

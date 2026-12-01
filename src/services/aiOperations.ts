@@ -68,6 +68,7 @@ const highRiskConsequences: Record<string, string> = {
   contract_cancel: "ابطال قرارداد وضعیت قرارداد، تعهدات و سندهای برگشت حسابداری را تغییر می‌دهد.",
   wage_pay: "پرداخت دستمزد در حساب مالی ثبت می‌شود و مانده تعهد دستمزد تغییر می‌کند.",
   receipt_create: "دریافت در حساب مالی ثبت می‌شود و ممکن است مانده فاکتور را تغییر دهد.",
+  planning_personnel_assign: "تخصیص پرسنل تعهد دستمزد ثبت می‌کند. وجهی پرداخت نمی‌شود.",
   daily_visit_create: "فاکتور مراجعه ثبت می‌شود و دریافت وجه انجام نمی‌شود.",
   expense_create: "هزینه ثبت می‌شود و در صورت انتخاب پرداخت، از مانده حساب مالی کسر خواهد شد.",
 };
@@ -230,7 +231,7 @@ async function resolveOperationParameters(operation: string, parameters: Paramet
     if (rows.length > 1) throw new ApiError(409, "این فرد چند دستمزد پرداخت‌نشده دارد. دستمزد موردنظر را از پروندهٔ پرسنل مشخص کنید.", "AI_SALARY_AMBIGUOUS");
     params.salaryId = String(rows[0].id);
   }
-  if (["planning_personnel_assign", "planning_equipment_assign", "planning_rental_create"].includes(operation)) {
+  if (operation === "planning_rental_create") {
     params.itemId = (await resolveAIReference("item", "آیتم قرارداد", params.itemId)).id;
   }
   const input = { ...resolved.input };
@@ -258,8 +259,6 @@ async function resolveOperationParameters(operation: string, parameters: Paramet
   if (operation === "receipt_create" && input.sourceType === "manual" && input.customerId) {
     input.customerId = (await resolveAIReference("coreCustomer", "پرونده مالی مشتری", input.customerId)).id;
   }
-  if (operation === "planning_personnel_assign") input.personnelId = (await resolveAIReference("personnel", "پرسنل", input.personnelId, input.personnelRef)).id;
-  if (operation === "planning_equipment_assign") input.equipmentId = (await resolveAIReference("equipment", "تجهیز", input.equipmentId, input.equipmentRef)).id;
   delete input.personnelRef;
   delete input.equipmentRef;
   return { resolved: { ...resolved, params, input }, targetLabel, accountLabel };
@@ -376,7 +375,7 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
     ] };
   }
   const comparison = change?.comparison ?? creation?.comparison ?? approval?.comparison ?? cancellationChanges ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
-  const stored = { ...parameters, input: { ...(change?.input ?? creation?.input ?? approval?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
+  const stored = { ...parameters, ...(creation?.params ? { params: creation.params } : {}), input: { ...(change?.input ?? creation?.input ?? approval?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
   await db.transaction(async tx => {
     await tx.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${confirmationId}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
     await logAuditEvent("AI_OPERATION_PREPARED", "ai_operation", confirmationId, { operation, target: parameters.targetId || null }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
@@ -396,6 +395,24 @@ export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
 
 async function verifyCommittedAction(operation: string, tool: Operation, parameters: Parameters, result: Record<string, any>) {
   const input = parameters.input ?? {};
+  if (operation === "planning_equipment_assign") {
+    const id: unknown = result.reservation?.id;
+    assertUuidWithMessage(id);
+    const { rows } = await db.execute(sql`SELECT id FROM equipment_reservations WHERE id=${id}::uuid
+      AND contract_item_id=${String(parameters.params?.itemId)}::uuid AND equipment_id=${String(input.equipmentId)}::uuid
+      AND reserved_from=${String(input.startsAt)}::timestamp AND reserved_to=${String(input.endsAt)}::timestamp AND status='reserved'`);
+    return rows.length === 1;
+  }
+  if (operation === "planning_personnel_assign") {
+    const id: unknown = result.assignment?.id;
+    assertUuidWithMessage(id);
+    const { rows } = await db.execute(sql`SELECT p.id FROM studio_planning_personnel p JOIN atelier_expense_sources s
+      ON s.source_id=p.salary_record_id AND s.source_type='personnel_wage' JOIN expenses e ON e.id=s.expense_id
+      WHERE p.id=${id}::uuid AND p.contract_item_id=${String(parameters.params?.itemId)}::uuid AND p.personnel_id=${String(input.personnelId)}::uuid
+        AND p.starts_at=${String(input.startsAt)}::timestamp AND p.ends_at=${String(input.endsAt)}::timestamp
+        AND p.status='active' AND e.amount=${Number(input.wageAmount)}::numeric AND e.paid_amount=0`);
+    return rows.length === 1;
+  }
   if (operation === "calendar_event_create") {
     const eventId: unknown = result.event?.id;
     assertUuidWithMessage(eventId);

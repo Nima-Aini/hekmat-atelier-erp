@@ -6,10 +6,11 @@ import type { AIFieldChange } from "@/lib/aiActionContract";
 import { formatMoney, getBusinessDateTimeParts, parseReportDateParam, tehranDateTimeToUtc } from "@/lib/dateUtils";
 import { resolveDailyVisitItem } from "@/lib/dailyVisitItems";
 import { normalizeBusinessText, resolveBusinessPeriod } from "./aiBusinessReads";
+import { assertEquipmentScheduleAvailable, assertPersonnelScheduleAvailable } from "./studio/scheduling";
 import { resolveAIReference } from "./aiReferences";
 import { assertReservationTimeSlot, calculateContractPricing, listProjectTypes, normalizeProjectFields, previewContractTypeMetadata } from "./studio/finalWorkflow";
 
-export const creationOperations = ["customer_create", "reservation_create", "contract_create", "personnel_create", "equipment_create", "calendar_event_create", "daily_visit_create"] as const;
+export const creationOperations = ["customer_create", "reservation_create", "contract_create", "personnel_create", "equipment_create", "calendar_event_create", "daily_visit_create", "planning_equipment_assign", "planning_personnel_assign"] as const;
 export type CreationOperation = typeof creationOperations[number];
 export const isCreation = (operation: string): operation is CreationOperation => creationOperations.some(name => name === operation);
 
@@ -53,6 +54,7 @@ export async function contractTypeSelection(value: string) {
 export async function getCreationPreview(operation: CreationOperation, provided: Record<string, unknown>) {
   let input: Record<string, unknown>;
   let comparison: AIFieldChange[];
+  let params: { itemId: string } | undefined;
   const item = (field: string, value: string): AIFieldChange => ({ field, before: null, after: value });
   if (operation === "customer_create") {
     const mobile = normalizeIranianPhone(String(provided.mobile));
@@ -69,6 +71,38 @@ export async function getCreationPreview(operation: CreationOperation, provided:
   } else if (operation === "equipment_create") {
     input = { title: provided.title, category: provided.category };
     comparison = [item("نام تجهیز", String(provided.title)), item("دسته", String(provided.category)), item("وضعیت اولیه", "سالم و در آتلیه")];
+  } else if (operation === "planning_equipment_assign" || operation === "planning_personnel_assign") {
+    const equipment = operation === "planning_equipment_assign";
+    const contract = await resolveAIReference("contract", "قرارداد", undefined, provided.contractRef);
+    const resource = await resolveAIReference(equipment ? "equipment" : "personnel", equipment ? "تجهیز" : "پرسنل", undefined, provided.resourceRef);
+    const lineRef = normalizeBusinessText(String(provided.itemRef));
+    const { rows } = await db.execute(sql`SELECT i.id, i.title FROM studio_contract_items i JOIN studio_contracts r ON r.id=i.contract_id
+      WHERE r.id=${contract.id}::uuid AND r.status='signed' AND lower(trim(i.title))=lower(${lineRef}) LIMIT 2`);
+    if (rows.length !== 1) throw new ApiError(422, "یک آیتم فعال و یکتا از قرارداد تأییدشده مشخص کنید.");
+    const start = readCreationDate(String(provided.start));
+    const end = readCreationDate(String(provided.end));
+    if (start >= end) throw new ApiError(422, "زمان پایان باید پس از شروع باشد.");
+    params = { itemId: String(rows[0].id) };
+    const itemId = params.itemId;
+    input = { startsAt: start.toISOString(), endsAt: end.toISOString(), expectedNewAssignment: true };
+    comparison = [item("قرارداد", contract.label), item("آیتم قرارداد", String(rows[0].title)), item(equipment ? "تجهیز" : "پرسنل", resource.label),
+      item("شروع", dateLabel(start)), item("پایان", dateLabel(end))];
+    if (equipment) {
+      const prior = await db.execute(sql`SELECT id FROM equipment_reservations WHERE contract_item_id=${itemId}::uuid AND equipment_id=${resource.id}::uuid LIMIT 1`);
+      if (prior.rows.length) throw new ApiError(409, "این تجهیز قبلاً به این آیتم تخصیص داده شده است.");
+      await db.transaction(tx => assertEquipmentScheduleAvailable(tx, resource.id, start, end));
+      input.equipmentId = resource.id;
+    } else {
+      const wage = normalizeBusinessText(String(provided.wage)).replace(/[,٬]/g, "");
+      if (!/^\d{1,12}(?:\.\d{1,2})?$/.test(wage) || Number(wage) <= 0) throw new ApiError(422, "دستمزد توافق‌شده را به تومان وارد کنید.");
+      const person = await db.execute(sql`SELECT id FROM studio_personnel WHERE id=${resource.id}::uuid AND employee_id IS NULL AND status='active'
+        AND NOT EXISTS (SELECT 1 FROM studio_planning_personnel WHERE contract_item_id=${itemId}::uuid AND personnel_id=${resource.id}::uuid)`);
+      if (!person.rows.length) throw new ApiError(409, "برای تغییر مجوز پروژه یا تخصیص موجود از برنامه‌ریزی سامانه استفاده کنید.");
+      await db.transaction(tx => assertPersonnelScheduleAvailable(tx, resource.id, start, end));
+      input.personnelId = resource.id;
+      input.wageAmount = Number(wage);
+      comparison.push(item("تعهد دستمزد", formatMoney(Number(wage))));
+    }
   } else if (operation === "calendar_event_create") {
     const eventTypes = { "عکاسی": "shooting", "مشاوره": "consultation", "انتخاب عکس": "selection_session", "بازدید محل": "venue_visit", "تحویل": "delivery", "تعمیر": "maintenance" } as const;
     const label = normalizeBusinessText(String(provided.eventType)) as keyof typeof eventTypes;
@@ -133,7 +167,7 @@ export async function getCreationPreview(operation: CreationOperation, provided:
     input.customerRevision = { studioId: target.id, ...customer };
   }
   if (provided.notes) comparison.push(item("یادداشت", String(provided.notes)));
-  return { input, comparison };
+  return { input, comparison, params };
 }
 
 export async function verifyCreationCustomer(input: Record<string, unknown>) {
