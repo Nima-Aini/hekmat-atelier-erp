@@ -157,6 +157,7 @@ try {
  assert.ok(newCustomer?.comparison.some(row => row.after === groundedNames[4]));
  assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_customers")).rows[0].count, 4);
  await confirmGrounded(newCustomer);
+ await auditPool.query("INSERT INTO studio_leads(name,mobile) VALUES ('سرنخ مصنوعی شمارش','09125551897')");
  const count = await askGrounded("چند مشتری داریم؟");
  assert.match(count.reply, /۵ مشتری/);
  const missing = await askGrounded("مشتری با نام کاملاً‌ناموجود را پیدا کن");
@@ -244,14 +245,26 @@ try {
  });
  assert.ok(financeAccount.ok(), await financeAccount.text());
  const reportAccountId = (await financeAccount.json()).account.id;
- for (const [paidAt, amount] of [["2026-09-10T12:00:00Z", 12000], ["2026-10-10T12:00:00Z", 34000]]) {
+ for (const [paidAt, amount] of [["2012-09-10T12:00:00Z", 12000], ["2012-10-10T12:00:00Z", 34000]]) {
   const deposit = await page.request.post(`${base}/api/atelier/finance/receipts`, {
    data: { sourceType: "manual", accountId: reportAccountId, title: "دریافت مصنوعی آزمون بازه", amount, paidAt, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
   });
   assert.ok(deposit.ok(), await deposit.text());
  }
- const report = await askGrounded("گزارش مالی از 2026/09/01 تا 2026/09/30");
- const canonicalReport = await page.request.get(`${base}/api/atelier/finance?reportFrom=2026-09-01&reportTo=2026-09-30`);
+ const todayReport = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
+ const currentCash = result => Number(Array.from(result.business.metrics.find(metric => metric.label === "وجه دریافت‌شده").value)
+  .filter(char => /[۰-۹]/.test(char)).map(char => "۰۱۲۳۴۵۶۷۸۹".indexOf(char)).join(""));
+ const now = new Date();
+ for (const [paidAt, amount] of [[now.toISOString(), 77000], [new Date(now.getTime() - 70 * 86400000).toISOString(), 88000]]) {
+  const deposit = await page.request.post(`${base}/api/atelier/finance/receipts`, {
+   data: { sourceType: "manual", accountId: reportAccountId, title: "دریافت مصنوعی آزمون ماه شمسی", amount, paidAt, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
+  });
+  assert.ok(deposit.ok(), await deposit.text());
+ }
+ const updatedMonth = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
+ assert.equal(currentCash(updatedMonth) - currentCash(todayReport), 77000);
+ const report = await askGrounded("گزارش مالی از 2012/09/01 تا 2012/09/30");
+ const canonicalReport = await page.request.get(`${base}/api/atelier/finance?reportFrom=2012-09-01&reportTo=2012-09-30`);
  assert.ok(canonicalReport.ok(), await canonicalReport.text());
  const canonicalTotals = (await canonicalReport.json()).data.reports.totals;
  assert.equal(canonicalTotals.collected, 12000);
