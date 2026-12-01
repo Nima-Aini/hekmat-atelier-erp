@@ -632,6 +632,7 @@ export async function createPendingContract(
 export async function approveContract(
   actor: EmployeeContext,
   contractId: string,
+  confirmation?: { expectedRevision: string },
 ) {
   assertUuid(contractId);
   return db.transaction(async (tx) => {
@@ -642,6 +643,9 @@ export async function approveContract(
       .for("update")
       .limit(1);
     if (!contract) throw new ApiError(404, "قرارداد یافت نشد.");
+    if (confirmation && (contract.updatedAt.toISOString() !== confirmation.expectedRevision || Number(contract.depositAmount) !== 0 || contract.status !== CONTRACT_PENDING)) {
+      throw new ApiError(409, "پیش‌قرارداد پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+    }
     if (contract.status === CONTRACT_APPROVED && contract.invoiceId)
       return getContractById(contractId, tx);
     if (contract.status !== CONTRACT_PENDING)

@@ -9,13 +9,15 @@ import { AmbiguousAIReference, findAIReferenceMatches } from "./aiReferences";
 import { AI_OPERATIONS, prepareAIOperation } from "./aiOperations";
 
 const questions: Record<CreationOperation, Record<string, string>> = {
+  personnel_create: { fullName: "نام پرسنل چیست؟", mobile: "شماره همراه پرسنل چیست؟", primaryRole: "نقش کاری پرسنل چیست؟" },
+  equipment_create: { title: "عنوان تجهیز چیست؟", category: "دستهٔ تجهیز چیست؟" },
   customer_create: { name: "نام مشتری چیست؟", mobile: "شماره همراه مشتری چیست؟" },
   reservation_create: { customerRef: "رزرو برای کدام مشتری است؟ نام یا شماره همراه را بنویسید.", date: "تاریخ و ساعت رزرو را مشخص کنید.", title: "عنوان رزرو چیست؟" },
   contract_create: { customerRef: "پیش‌قرارداد برای کدام مشتری است؟ نام یا شماره همراه را بنویسید.",
     projectTypeRef: "عنوان نوع قرارداد در تنظیمات چیست؟", date: "تاریخ و ساعت اجرای برنامه را مشخص کنید.",
     itemRef: "عنوان خدمت یا پکیج فعال را بنویسید." },
 };
-const headlines = { customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد" };
+const headlines = { customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
 
 type Draft = { id: string; operation: CreationOperation; values: Record<string, string>; revision: string };
 export function recognizeCreation(text: string): CreationOperation | undefined {
@@ -24,6 +26,8 @@ export function recognizeCreation(text: string): CreationOperation | undefined {
   if (/قرارداد/.test(clean)) return "contract_create";
   if (/رزرو/.test(clean)) return "reservation_create";
   if (/مشتری/.test(clean)) return "customer_create";
+  if (/پرسنل|همکار/.test(clean)) return "personnel_create";
+  if (/تجهیز/.test(clean)) return "equipment_create";
 }
 async function allowDraft(actor: EmployeeContext, operation: CreationOperation) {
   assertAIAdministrator(actor);
@@ -77,7 +81,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
   const key = correction ? Object.keys(questions[draft.operation]).find(name => questions[draft.operation][name].startsWith(correction[1].trim())) : current;
   if (correction && !key) return { draft: draftView(draft, "عنوان فیلد را بررسی کنید. می‌توانید پیش‌نویس را لغو کنید و از ابتدا شروع کنید.") };
   if (selectedCustomer) {
-    if (draft.operation === "customer_create" || !draft.values.customerRef) throw new ApiError(409, "پیشنهاد انتخاب مشتری در این پیش‌نویس در دسترس نیست.");
+    if (!draft.values.customerRef) throw new ApiError(409, "پیشنهاد انتخاب مشتری در این پیش‌نویس در دسترس نیست.");
     const matches = await findAIReferenceMatches("customer", "مشتری", undefined, draft.values.customerRef);
     const chosen = matches.find(match => match.id === selectedCustomer);
     if (!chosen?.reference) throw new ApiError(409, "مشتری انتخاب‌شده دیگر در دسترس نیست.");

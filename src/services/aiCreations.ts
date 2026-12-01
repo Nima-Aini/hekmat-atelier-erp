@@ -8,7 +8,7 @@ import { normalizeBusinessText, resolveBusinessPeriod } from "./aiBusinessReads"
 import { resolveAIReference } from "./aiReferences";
 import { assertReservationTimeSlot, calculateContractPricing, listProjectTypes, previewContractTypeMetadata } from "./studio/finalWorkflow";
 
-export const creationOperations = ["customer_create", "reservation_create", "contract_create"] as const;
+export const creationOperations = ["customer_create", "reservation_create", "contract_create", "personnel_create", "equipment_create"] as const;
 export type CreationOperation = typeof creationOperations[number];
 export const isCreation = (operation: string): operation is CreationOperation => creationOperations.some(name => name === operation);
 
@@ -54,6 +54,14 @@ export async function getCreationPreview(operation: CreationOperation, provided:
     if (existing) throw new ApiError(409, "این شماره همراه قبلاً برای مشتری ثبت شده است.");
     input = { name: provided.name, mobile };
     comparison = [item("نام مشتری", String(provided.name)), item("شماره همراه", mobile)];
+  } else if (operation === "personnel_create") {
+    const mobile = normalizeIranianPhone(String(provided.mobile));
+    if (!/^09\d{9}$/.test(mobile)) throw new ApiError(422, "شماره همراه پرسنل معتبر نیست.");
+    input = { fullName: provided.fullName, mobile, primaryRole: provided.primaryRole };
+    comparison = [item("نام پرسنل", String(provided.fullName)), item("شماره همراه", mobile), item("نقش کاری", String(provided.primaryRole)), item("حساب ورود", "ایجاد نمی‌شود")];
+  } else if (operation === "equipment_create") {
+    input = { title: provided.title, category: provided.category };
+    comparison = [item("نام تجهیز", String(provided.title)), item("دسته", String(provided.category)), item("وضعیت اولیه", "سالم و در آتلیه")];
   } else {
     const target = await resolveAIReference("customer", "مشتری", undefined, provided.customerRef);
     const { rows } = await db.execute(sql`SELECT c.name, c.mobile FROM studio_customers s JOIN customers c ON c.id=s.customer_id WHERE s.id=${target.id}::uuid`);

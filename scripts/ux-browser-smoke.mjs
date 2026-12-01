@@ -118,6 +118,7 @@ try {
  const settings = await (await page.request.get(`${base}/api/atelier/settings`)).json();
  assert.equal(settings.success, true, settings.error || "Settings request failed");
  // Use a fresh database before the broader application fixtures add customers.
+ {
  const groundedNames = ["مینا احمدی", "سارا محمدی", "نیما کریمی", "پریسا نوری", "امیر شریفی"];
  await page.goto(`${base}/ai`);
  const askGrounded = async message => {
@@ -199,8 +200,13 @@ try {
  const contractSaved = await confirmGrounded(contractProposal);
  assert.equal(contractSaved.contract.status, "draft");
  assert.equal(Number(contractSaved.contract.totalAmount), 432100);
- const approved = await page.request.post(`${base}/api/atelier/contracts/${contractSaved.contract.id}/approve`);
- assert.ok(approved.ok(), await approved.text());
+ const approval = (await askGrounded(`پیش‌قرارداد ${contractSaved.contract.contractNumber} را تأیید کن`)).confirmation;
+ assert.equal(approval.requiredPhrase, "تأیید عملیات");
+ assert.equal((await auditPool.query("SELECT invoice_id FROM studio_contracts WHERE id=$1", [contractSaved.contract.id])).rows[0].invoice_id, null);
+ await page.getByLabel(/برای تأیید عبارت/).fill(approval.requiredPhrase);
+ const approved = await confirmGrounded(approval);
+ assert.equal(approved.contract.status, "signed");
+ assert.ok(approved.contract.invoiceId);
  const debtors = await askGrounded("مشتریانی که بدهی دارند را نمایش بده.");
  assert.equal(debtors.business.table.total, 1);
  assert.equal(debtors.business.table.rows[0][0], groundedNames[0]);
@@ -258,7 +264,21 @@ try {
  await page.getByRole("button", { name: "لغو", exact: true }).click();
  await page.getByRole("button", { name: "تأیید و اعمال تغییرات", exact: true }).waitFor({ state: "hidden" });
  assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_reservations WHERE title=$1", ["رزرو آزمایشی انتخاب مشتری"])).rows[0].count, 0);
+ await askGrounded("پرسنل جدید ثبت کن");
+ await askGrounded("همکار آزمایشی دستیار");
+ await askGrounded("09125559876");
+ const personnelProposal = (await askGrounded("عکاس")).confirmation;
+ assert.ok(personnelProposal?.comparison.some(row => row.after === "عکاس"));
+ const staff = await confirmGrounded(personnelProposal);
+ assert.equal(staff.personnel.employeeId, null);
+ await askGrounded("تجهیز جدید ثبت کن");
+ await askGrounded("دوربین آزمایشی دستیار");
+ const equipmentProposal = (await askGrounded("دوربین")).confirmation;
+ assert.ok(equipmentProposal?.comparison.some(row => row.after === "دوربین"));
+ const equipment = await confirmGrounded(equipmentProposal);
+ assert.equal(equipment.equipment.title, "دوربین آزمایشی دستیار");
  console.log("AI_GROUNDED_BROWSER=passed");
+ }
  const response = await page.request.post(`${base}/api/atelier/contracts`, { data: { idempotencyKey: crypto.randomUUID(), projectTypeId: settings.projectTypes[0].id, customerName: "تست مرورگر", mobile: "09120000666", programDate: "2035-06-20T20:30:00Z", items: [{ title: "تست", unitPrice: 10000 }] } });
  const body = await response.json(); assert.equal(body.success, true, JSON.stringify(body));
  const id = body.contract.id;

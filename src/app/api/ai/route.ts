@@ -93,8 +93,13 @@ export async function POST(req: Request) {
         return json({ success: true, reply: business.reply, business });
       }
       if (typeof latest === "string") {
+        const approval = latest.trim().match(/^(?:پیش[‌ -]?)?قرارداد\s+([^\s]+)\s+(?:را|رو)\s+(?:تأیید|تایید) کن[.! ]*$/u);
+        if (approval) {
+          const prepared = await prepareAIOperation(actor, "contract_approve", { targetRef: approval[1] });
+          return json({ success: true, reply: "پیش‌نمایش تأیید پیش‌قرارداد آماده است.", ...prepared });
+        }
         const creation = recognizeCreation(latest);
-        if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {
+        if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد|پرسنل|همکار|تجهیز) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {
           const draft = await startCreationDraft(actor, creation);
           return json({ success: true, draft, reply: draft.reply });
         }

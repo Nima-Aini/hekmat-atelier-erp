@@ -43,8 +43,11 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
     email: str("ایمیل", 254, true), storeName: str("نام مجموعه", 200, true), city: str("شهر", 200, true),
     region: str("منطقه", 200, true), postalCode: str("کد پستی", 200, true), address: str("آدرس", 2000, true),
   } },
+  contract_approve: { target: "پیش‌قرارداد" },
   contract_update: { target: "قرارداد", input: { notes: note, executionLocation: str("محل اجرا", 2000, true) } },
   reservation_update: { target: "رزرو", dated: true, input: { title: str("عنوان رزرو", 180), notes: note } },
+  personnel_create: { input: { fullName: req("نام کامل پرسنل", 180), mobile: req("شماره همراه", 32), primaryRole: req("نقش کاری", 80) } },
+  equipment_create: { input: { title: req("نام تجهیز", 180), category: req("دستهٔ تجهیز", 80) } },
   personnel_update: { target: "پرسنل", input: { fullName: str("نام پرسنل"), primaryRole: str("نقش کاری"), portfolioUrl: str("پیوند نمونه‌کار", 2000, true), notes: note } },
   equipment_update: { target: "تجهیز", input: {
     title: str("عنوان تجهیز"), category: str("دسته"), brand: str("برند", 200, true),

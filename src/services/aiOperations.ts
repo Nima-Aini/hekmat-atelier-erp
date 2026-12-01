@@ -1,3 +1,6 @@
+import { approveContract } from "./studio/finalWorkflow";
+import { requireStudioResourceAccess } from "./studio/access";
+import { formatMoney } from "@/lib/dateUtils";
 import { getCreationPreview, isCreation, verifyCreationCustomer } from "./aiCreations";
 import { createStudioCustomer, getStudioCustomerById } from "./studio/customerService";
 import { randomUUID } from "node:crypto";
@@ -330,8 +333,25 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
   }
   if (isCreation(operation) && !actor.permissions.has("*")) throw new ApiError(403, "ایجاد سراسری با دستیار به دسترسی کامل مدیر نیاز دارد.");
   const creation = isCreation(operation) ? await getCreationPreview(operation, parameters.input ?? {}) : null;
-  const comparison = change?.comparison ?? creation?.comparison ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
-  const stored = { ...parameters, input: { ...(change?.input ?? creation?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
+  let approval: { comparison: AIFieldChange[]; input: Record<string, unknown> } | null = null;
+  if (operation === "contract_approve") {
+    assertUuidWithMessage(parameters.targetId);
+    await requireStudioResourceAccess("contract", parameters.targetId, "studio.contract.approve");
+    const { contract } = await dispatch(AI_OPERATIONS.contract_read, { targetId: parameters.targetId });
+    if (contract?.status !== "draft" || typeof contract.updatedAt !== "string" || !Array.isArray(contract.items) || !contract.items.length) {
+      throw new ApiError(422, "فقط پیش‌قرارداد دارای آیتم قابل تأیید است.");
+    }
+    if (!Object.hasOwn(contract, "depositAmount") || Number(contract.depositAmount) !== 0) throw new ApiError(422, "پیش‌قرارداد دارای بیعانه را از صفحهٔ قرارداد تأیید کنید.");
+    const amount = Number(contract.totalAmount);
+    if (!Number.isFinite(amount)) throw new ApiError(422, "برای تأیید باید مبلغ قرارداد قابل مشاهده باشد.");
+    approval = { input: { expectedRevision: contract.updatedAt, expectedAmount: amount }, comparison: [
+      { field: "وضعیت", before: "پیش‌قرارداد", after: "تأییدشده" },
+      { field: "فاکتور", before: "بدون فاکتور", after: formatMoney(amount) },
+      { field: "وجه دریافتی", before: null, after: "بدون دریافت وجه" },
+    ] };
+  }
+  const comparison = change?.comparison ?? creation?.comparison ?? approval?.comparison ?? creationComparison(operation, parameters.input ?? {}, accountLabel);
+  const stored = { ...parameters, input: { ...(change?.input ?? creation?.input ?? approval?.input ?? parameters.input), ...(preview ? { token: preview.token, confirmed: true } : {}), idempotencyKey: `ai:${confirmationId}` } };
   await db.transaction(async tx => {
     await tx.execute(sql`INSERT INTO atelier_ai_actions(id, actor_id, operation, target_id, parameters, expires_at) VALUES (${confirmationId}::uuid, ${actor.employeeId}::uuid, ${operation}, ${parameters.targetId || null}, ${JSON.stringify(stored)}::jsonb, now() + interval '10 minutes')`);
     await logAuditEvent("AI_OPERATION_PREPARED", "ai_operation", confirmationId, { operation, target: parameters.targetId || null }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
@@ -351,6 +371,23 @@ export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
 
 async function verifyCommittedAction(operation: string, tool: Operation, parameters: Parameters, result: Record<string, any>) {
   const input = parameters.input ?? {};
+  if (operation === "personnel_create" || operation === "equipment_create") {
+    const entity = operation === "personnel_create" ? "personnel" : "equipment";
+    const record = result[entity];
+    assertUuidWithMessage(record?.id);
+    const detail = AI_OPERATIONS[entity === "personnel" ? "personnel_read" : "equipment_read"];
+    const { [entity]: saved } = await dispatch(detail, { targetId: record.id });
+    return entity === "personnel"
+      ? saved?.fullName === input.fullName && saved.mobile === input.mobile && saved.primaryRole === input.primaryRole && !saved.employeeId
+      : saved?.title === input.title && saved.category === input.category && saved.code === record.code;
+  }
+  if (operation === "contract_approve") {
+    const { contract } = await dispatch(AI_OPERATIONS.contract_read, { targetId: parameters.targetId });
+    assertUuidWithMessage(contract?.invoiceId);
+    const { rows } = await db.execute(sql`SELECT id FROM invoices WHERE id=${contract.invoiceId}::uuid
+      AND grand_total=${Number(input.expectedAmount)}::numeric AND paid_amount=0 AND status='issued'`);
+    return contract.status === "signed" && rows.length === 1;
+  }
   if (operation === "customer_create") {
     assertUuidWithMessage(result.customer?.id);
     const saved = await getStudioCustomerById(result.customer.id);
@@ -438,6 +475,13 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
     if (row.operation === "customer_create") {
       const input = row.parameters.input ?? {};
       result = { customer: await createStudioCustomer({ name: String(input.name), mobile: String(input.mobile) }, undefined, false, true) };
+    } else if (row.operation === "contract_approve") {
+      const contractId = row.parameters.targetId;
+      assertUuidWithMessage(contractId);
+      const expectedRevision = row.parameters.input?.expectedRevision;
+      if (typeof expectedRevision !== "string") throw new ApiError(409, "پیش‌نمایش تازه بگیرید.");
+      const resource = await requireStudioResourceAccess("contract", contractId, "studio.contract.approve");
+      result = { contract: await approveContract(resource.actor, contractId, { expectedRevision }) };
     } else result = await dispatch(tool, row.parameters);
   } catch (error) {
     await db.execute(sql`UPDATE atelier_ai_actions SET status='failed', updated_at=now() WHERE id=${id}::uuid`);
