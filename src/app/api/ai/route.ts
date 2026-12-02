@@ -227,7 +227,10 @@ export async function POST(req: Request) {
     const result = await queryAIAssistant(body.question, allowedProjectIds, actor.employeeId, unscoped, access, providerRequest);
     return json({ success: true, result });
   } catch (error) {
-    console.warn("ai.request_failed", { requestId, stage, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "UNEXPECTED" });
+    const cause = error instanceof Error ? error.cause : undefined;
+    const sqlState = cause && typeof cause === "object" && "code" in cause && typeof cause.code === "string" && /^[0-9A-Z]{5}$/.test(cause.code)
+      ? cause.code : undefined;
+    console.warn("ai.request_failed", { requestId, stage, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "UNEXPECTED", sqlState });
     const response = apiError(error instanceof ApiError ? error
       : new ApiError(500, "درخواست دستیار انجام نشد. دوباره تلاش کنید.", "AI_UNEXPECTED_ERROR"), `AI ${stage}`);
     const body = await response.json();
