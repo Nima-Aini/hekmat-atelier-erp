@@ -5,6 +5,7 @@ import type { BusinessResult } from "./aiBusinessContract";
 type ProviderStatus = { configured: boolean; automatic: boolean; lastModel: string | null; lastSuccess: string | null };
 export type DraftView = { id: string; revision: string; summary: {label:string;value:string}[]; missing: string | null; label: string; reply: string; choices?: { id: string; label: string; hint: string; kind?: "time" | "catalog" }[] };
 type AIResponses = {
+  draft_edit: { draft?: DraftView | null; reply: string; confirmation?: AIConfirmation };
   draft_choice: { draft?: DraftView | null; reply: string; confirmation?: AIConfirmation };
   draft_status: { draft: DraftView | null };
   draft_cancel: Record<string, never>;
@@ -33,6 +34,7 @@ function validResponse(action: AIAction, data: Record<string, unknown>) {
     case "draft_suspend":
     case "draft_cancel": return data.success === true;
     case "business_page": return typeof object(data.business)?.reply === "string";
+    case "draft_edit":
     case "draft_choice":
     case "chat": {
       const preview = object(data.confirmation);

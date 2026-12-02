@@ -9,13 +9,19 @@ import { AmbiguousAIReference, findAIReferenceMatches } from "./aiReferences";
 import { formatMoney, getBusinessDateTimeParts } from "@/lib/dateUtils";
 import { customerReference, relativeInstallments, scheduleParts } from "./aiDraftInput";
 import { moneyUnits, parseInstallmentDates } from "@/lib/contractPaymentPlan";
+import { operationSchema } from "./aiProposalSchema";
 import { AI_OPERATIONS, prepareAIOperation } from "./aiOperations";
 
-type DraftOperation = CreationOperation | "customer_update";
-const isDraftOperation = (operation: string): operation is DraftOperation => operation === "customer_update" || isCreation(operation);
+const editKinds = {contract_update:"contract",reservation_update:"reservation",personnel_update:"personnel",equipment_update:"equipment",settings_update:null} as const;
+type EditDraft = keyof typeof editKinds;
+export const isEditDraft = (operation:string): operation is EditDraft => Object.hasOwn(editKinds,operation);
+type DraftOperation = CreationOperation | "customer_update" | EditDraft;
+const isDraftOperation = (operation: string): operation is DraftOperation => operation === "customer_update" || isEditDraft(operation) || isCreation(operation);
+const editQuestions={targetRef:"نام یا شمارهٔ کدام رکورد را می‌خواهید تغییر دهید؟",editField:"کدام فیلد را می‌خواهید تغییر دهید؟",editValue:"مقدار جدید را وارد کنید."};
 const planQuestions = { contractRef: "شماره قرارداد تأییدشده چیست؟", itemRef: "عنوان آیتم قرارداد چیست؟", resourceRef: "نام تجهیز یا پرسنل چیست؟",
   start: "تاریخ و ساعت شروع را مشخص کنید.", end: "تاریخ و ساعت پایان را مشخص کنید." };
 const questions: Record<DraftOperation, Record<string, string>> = {
+  contract_update:editQuestions,reservation_update:editQuestions,personnel_update:editQuestions,equipment_update:editQuestions,settings_update:editQuestions,
   planning_equipment_assign: planQuestions,
   planning_rental_create: { contractRef: planQuestions.contractRef, itemRef: planQuestions.itemRef, itemTitle: "تجهیز اجاره‌ای چیست؟",
     supplierName: "نام اجاره‌دهنده چیست؟", start: "تاریخ و ساعت تحویل تجهیز را مشخص کنید.", end: "تاریخ و ساعت بازگشت تجهیز را مشخص کنید.",
@@ -32,7 +38,7 @@ const questions: Record<DraftOperation, Record<string, string>> = {
     projectTypeRef: "عنوان نوع قرارداد در تنظیمات چیست؟", date: "تاریخ و ساعت اجرای برنامه را مشخص کنید.",
     itemRef: "عنوان خدمت یا پکیج فعال را بنویسید." },
 };
-const headlines = { planning_rental_create: "ثبت نیاز به اجاره", planning_equipment_assign: "تخصیص تجهیز", planning_personnel_assign: "تخصیص پرسنل", daily_visit_create: "ثبت مراجعه", calendar_event_create: "ثبت رویداد تقویم", customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
+const headlines = { contract_update:"ویرایش قرارداد",reservation_update:"ویرایش رزرو",personnel_update:"ویرایش پرسنل",equipment_update:"ویرایش تجهیز",settings_update:"ویرایش تنظیمات آتلیه",planning_rental_create: "ثبت نیاز به اجاره", planning_equipment_assign: "تخصیص تجهیز", planning_personnel_assign: "تخصیص پرسنل", daily_visit_create: "ثبت مراجعه", calendar_event_create: "ثبت رویداد تقویم", customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
 
 type Draft = { id: string; operation: DraftOperation; values: Record<string, string>; revision: string };
 export function recognizeCreation(text: string): CreationOperation | undefined {
@@ -59,6 +65,13 @@ async function loadDraft(actor: EmployeeContext) {
 }
 async function fieldsForDraft(draft: Draft) {
   const fields = { ...questions[draft.operation] };
+  if (isEditDraft(draft.operation)) {
+    if (!editKinds[draft.operation]) delete fields.targetRef;
+    const inputs=operationSchema(draft.operation)?.input ?? {};
+    const field=draft.values.editField;
+    if (field && inputs[field]) fields.editValue = `مقدار جدید «${inputs[field].label}» چیست؟`;
+    else fields.editField = `کدام فیلد را تغییر دهیم؟ ${Object.values(inputs).map(field=>field.label).join("، ")}`;
+  }
   if (draft.operation === "contract_create" && draft.values.projectTypeRef) {
     try {
       const { fields: configured } = await contractTypeSelection(draft.values.projectTypeRef);
@@ -101,8 +114,10 @@ function contractInput(values: Record<string, string>, text: string) {
   }
   const currency = "(\\d[\\d,٬]*(?:[.٫]\\d{1,2})?(?:\\s+(?:میلیون|هزار))?(?:\\s+تومان)?)";
   if (!fields.manualAmount) fields.manualAmount = clean.match(new RegExp(`(?:مبلغ(?:ش| قرارداد)?|قیمت)\\s+${currency}`, "u"))?.[1] ?? "";
-  if (!fields.expectedDeposit) fields.expectedDeposit = clean.match(new RegExp(`${currency}\\s+بیعانه`, "u"))?.[1] ?? "";
-  if (!fields.discount) fields.discount = clean.match(new RegExp(`${currency}\\s+تخفیف`, "u"))?.[1] ?? "";
+  if (!fields.expectedDeposit) fields.expectedDeposit = clean.match(new RegExp(`${currency}\\s+بیعانه`, "u"))?.[1]
+    ?? clean.match(new RegExp(`بیعانه(?:\\s+موردانتظار)?\\s+${currency}`, "u"))?.[1] ?? "";
+  if (!fields.discount) fields.discount = clean.match(new RegExp(`${currency}\\s+تخفیف`, "u"))?.[1]
+    ?? (!/درصد/u.test(clean) ? clean.match(new RegExp(`تخفیف\\s+${currency}`, "u"))?.[1] : undefined) ?? "";
   if (!fields.discountPercent) fields.discountPercent = clean.match(/(\d{1,3}(?:[.٫]\d{1,2})?)\s*درصد\s+تخفیف/u)?.[1] ?? "";
   const count = clean.match(/(\d{1,2}|دو|سه|چهار|پنج|شش)\s*قسط/u)?.[1];
   if (/تخفیف/u.test(clean)) fields._discount = "yes";
@@ -135,7 +150,9 @@ function dateFields(text: string, previous: Record<string,string>, short = false
 export function startContractFields(text: string) {
   const clean = normalizeBusinessText(text);
   const customer = clean.match(/برای\s+(?:مشتری\s+)?(.+?)(?:[،,؛;]|\s+(?:ثبت|بساز|ایجاد)|$)/u)?.[1]?.trim();
-  return contractInput({ ...(customer && customer !== "مشتری" ? { customerRef: customer } : {}), ...dateFields(clean,{}) }, clean);
+  const scheduled=dateFields(clean,{});
+  delete scheduled.duration;
+  return contractInput({ ...(customer && customer !== "مشتری" ? { customerRef: customer } : {}), ...scheduled }, clean);
 }
 
 async function reservationAlternatives(draft: Draft) {
@@ -160,7 +177,7 @@ function pendingField(draft: Draft, fields = questions[draft.operation]) {
   return Object.keys(fields).find(key => !draft.values[key] || key === "customerRef" && !draft.values._customerId);
 }
 type DraftChoice = { id: string; label: string; hint: string; kind?: "time" | "catalog" };
-const labels: Record<string,string> = {customerRef:"مشتری",mobile:"شماره همراه",name:"نام",projectTypeRef:"نوع قرارداد",itemRef:"پکیج و خدمت",date:"تاریخ و ساعت",title:"عنوان",duration:"مدت",discount:"تخفیف",discountPercent:"درصد تخفیف",expectedDeposit:"بیعانهٔ موردانتظار",installmentDates:"سررسید اقساط",manualTitle:"عنوان قلم دستی",manualAmount:"مبلغ قلم دستی"};
+const labels: Record<string,string> = {customerRef:"مشتری",targetRef:"رکورد هدف",editValue:"مقدار جدید",mobile:"شماره همراه",name:"نام",projectTypeRef:"نوع قرارداد",itemRef:"پکیج و خدمت",date:"تاریخ و ساعت",title:"عنوان",duration:"مدت",discount:"تخفیف",discountPercent:"درصد تخفیف",expectedDeposit:"بیعانهٔ موردانتظار",installmentDates:"سررسید اقساط",manualTitle:"عنوان قلم دستی",manualAmount:"مبلغ قلم دستی"};
 function draftView(draft: Draft, message?: string, choices?: DraftChoice[], fields = questions[draft.operation]) {
   const missing = pendingField(draft, fields);
   const summary = Object.entries(draft.values).filter(([key]) => Object.hasOwn(labels,key) || !draft.values.date && ["_day","_time"].includes(key)).map(([key,value]) => ({
@@ -264,10 +281,11 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
   const correctionFields = draft.operation === "contract_create" ? { ...optionalContract, ...fields } :
     draft.operation === "reservation_create" ? { duration: "مدت", personnelRef: "پرسنل", equipmentRefs: "تجهیزات", managerRefs: "مدیران", ...fields } : fields;
   const correction = text.match(/^اصلاح\s+([^:：]+)[:：]\s*(.+)$/u);
-  const correctionKey = correction ? Object.keys(correctionFields).find(name => correctionFields[name].startsWith(correction[1].trim())) : undefined;
+  const correctionLabel=correction?.[1].trim();
+  const correctionKey = correctionLabel ? Object.keys(correctionFields).find(name => labels[name]===correctionLabel || correctionFields[name].startsWith(correctionLabel)) : undefined;
   if (correction && !correctionKey) return { draft: draftView(draft, "عنوان فیلد را بررسی کنید.", undefined,fields) };
   const clean = normalizeBusinessText(text);
-  const naturalCorrection = Boolean(correction || /^(?:نه[،, ]|منظورم|اصلاح)|(?:بکن|بذار|عوض کن|تغییر بده)/u.test(clean) || interpreted?.intent==="correction");
+  const naturalCorrection = Boolean(correction || /^(?:بیعانه|تخفیف|شماره جدیدش).*باشه/u.test(clean) || /^(?:نه[،, ]|منظورم|اصلاح)|(?:بکن|بذار|عوض کن|تغییر بده)/u.test(clean) || interpreted?.intent==="correction");
   const values = { ...draft.values };
   const updates: Record<string,string> = {};
   let attempted = current;
@@ -298,7 +316,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
           const supplied=contractInput({},text);
           // Intent flags are set only by initial requests or explicit amounts.
           for (const [key,value] of Object.entries(supplied)) if (!key.startsWith("_")) updates[key]=value;
-          const schedule=(current==="installmentDates" || naturalCorrection) && values.date && relativeInstallments(text,Number(updates.installmentCount ?? values.installmentCount),readCreationDate(values.date));
+          const schedule=(current==="installmentDates" || naturalCorrection) && values.date && relativeInstallments(text,Number(values.installmentCount ?? updates.installmentCount),readCreationDate(values.date));
           if (schedule) updates.installmentDates=schedule;
         }
         if (["reservation_create","contract_create"].includes(draft.operation) && current!=="installmentDates" && !updates.installmentDates) {
@@ -323,7 +341,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
           if (current==="customerRef" && values.customerRef && !values._customerId && !naturalCorrection
             && (await findAIReferenceMatches("customer","مشتری",undefined,values.customerRef)).length>1)
             return {draft:await customerDraftView(draft,fields)};
-          const short=clean.replace(/^(?:نه[،, ]+)?منظورم\s+/u,"").replace(/\s+بود$/u,"");
+          const short=naturalCorrection ? clean.replace(/^(?:نه[،, ]+)?منظورم\s+/u,"").replace(/\s+بود$/u,"") : text.trim();
           if (current==="date" && ["reservation_create","contract_create"].includes(draft.operation)) return {draft:draftView(draft,fields.date,undefined,fields)};
           updates[current]=current==="customerRef" ? customerReference(short) : current==="title" ? short.replace(/^برای\s+/u,"") : short;
         }
@@ -339,7 +357,25 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
         await contractTypeSelection(value);
         if (values[key]!==value) for (const field of Object.keys(values)) if (field.startsWith("meta:")) delete values[field];
       }
-      if (key==="itemRef") values._catalog = updates._catalog ?? (await resolveDraftCatalog(value)).map(row=>row.id).join(",");
+      if (isEditDraft(draft.operation)) {
+        const input = operationSchema(draft.operation)?.input ?? {};
+        if (key==="editField") {
+          const field=Object.entries(input).find(([,candidate])=>normalizeBusinessText(candidate.label)===normalizeBusinessText(value));
+          if (!field) throw new ApiError(422,"یکی از عنوان‌های فیلد را انتخاب کنید.");
+          if (values.editField!==field[0]) delete values.editValue;
+          values.editField=field[0];
+          continue;
+        }
+        if (key==="targetRef") {
+          const kind=editKinds[draft.operation];
+          const matches=kind ? await findAIReferenceMatches(kind,"رکورد هدف",undefined,value) : [];
+          if (matches.length!==1) throw new ApiError(422,matches.length ? "چند رکورد پیدا شد. نام یا شمارهٔ دقیق را بنویسید." : "رکورد پیدا نشد. نام یا شمارهٔ دیگری بنویسید.");
+          values._targetId=matches[0].id;
+          values.targetRef=matches[0].label;
+          continue;
+        }
+      }
+      if (key==="itemRef" && draft.operation==="contract_create") values._catalog = updates._catalog ?? (await resolveDraftCatalog(value)).map(row=>row.id).join(",");
       if (["discount","expectedDeposit","manualAmount"].includes(key)) moneyUnits(value,labels[key]);
       if (key==="discountPercent" && (!/^\d+(?:\.\d{1,2})?$/.test(normalizeBusinessText(value)) || Number(normalizeBusinessText(value))>100)) throw new ApiError(422,"درصد تخفیف باید بین صفر و صد باشد.");
       if (key==="installmentDates") {
@@ -359,7 +395,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
       if (!rows[0]) throw new ApiError(409,"پیش‌نویس این گفتگو تغییر کرده است.","AI_DRAFT_STALE");
       draft.revision=String(rows[0].revision);
     }
-    if (attempted==="itemRef") return {draft:(await draftCatalog(actor,draft.id,draft.revision,false)).draft, reply:error.message};
+    if (attempted==="itemRef" && draft.operation==="contract_create") return {draft:(await draftCatalog(actor,draft.id,draft.revision,false)).draft, reply:error.message};
     return {draft:draftView(draft,error.message,undefined,fields)};
   }
   if (attempted===values._invalid) delete values._invalid;
@@ -384,14 +420,16 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
         draft.values.installmentDates?.split(/[،,]/).length !== Number(draft.values.installmentCount))
       throw new ApiError(422, "تعداد تاریخ‌های سررسید با تعداد اقساط یکسان نیست.");
     const inputs=Object.fromEntries(Object.entries(draft.values).filter(([key]) => !key.startsWith("meta:") && !key.startsWith("_") && key !== "installmentCount"));
-    if (draft.values._catalog) inputs.catalogIds=draft.values._catalog;
+    if (draft.operation==="contract_create" && draft.values._catalog) inputs.catalogIds=draft.values._catalog;
     if (draft.values._customerId) { delete inputs.customerRef; inputs.customerId=draft.values._customerId; }
-    const prepared = await prepareAIOperation(actor, draft.operation, draft.operation === "customer_update"
-      ? { targetId: draft.values._customerId, input: { mobile: draft.values.mobile } }
+    const proposal = isEditDraft(draft.operation)
+      ? { ...(draft.values._targetId ? {targetId:draft.values._targetId} : {}), input:{[draft.values.editField]:draft.values.editValue} }
+      : draft.operation === "customer_update" ? { targetId: draft.values._customerId, input: { mobile: draft.values.mobile } }
       : { input: draft.operation === "contract_create" ? {
         ...inputs,
         metadataJson: JSON.stringify(Object.fromEntries(Object.entries(draft.values).filter(([key]) => key.startsWith("meta:")).map(([key, value]) => [key.slice(5), value]))),
-      } : inputs });
+      } : inputs };
+    const prepared=await prepareAIOperation(actor,draft.operation,proposal);
     await db.execute(sql`DELETE FROM atelier_ai_actions WHERE id=${draft.id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='conversation_preparing'`);
     return { draft: null, ...prepared };
   } catch (error) {

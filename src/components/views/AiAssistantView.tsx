@@ -22,6 +22,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const [mode, setMode] = useState<"chat" | "analysis">("chat");
   const [messages, setMessages] = useState<ChatMsg[]>([welcome()]);
   const [chatInput, setChatInput] = useState("");
+  const [draftEdit, setDraftEdit] = useState<{label:string;value:string} | null>(null);
   const [chatLoading, setChatLoading] = useState(false);
   const [analysisQuestion, setAnalysisQuestion] = useState("");
   const [analysisLoading, setAnalysisLoading] = useState(false);
@@ -44,8 +45,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     const recovery=sessionStorage.getItem("atelier-ai-confirmation");
     if (recovery) {
       try {
-        const saved=JSON.parse(recovery) as AIConfirmation;
-        if (typeof saved.confirmationId==="string") {setConfirmation(saved);setCheckRequired(true);}
+        const saved=JSON.parse(recovery) as {confirmation:AIConfirmation};
+        if (typeof saved.confirmation?.confirmationId==="string") {setConfirmation(saved.confirmation);setCheckRequired(true);}
       } catch { sessionStorage.removeItem("atelier-ai-confirmation"); }
     }
     void requestAI({ action: "provider_status" }).then(({ provider }) => {
@@ -53,6 +54,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     }).catch(() => {});
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (confirmation) sessionStorage.setItem("atelier-ai-confirmation", JSON.stringify({confirmation}));
+  }, [confirmation]);
 
   const newConversation = async () => {
     if (chatLoading || confirmation) return;
@@ -84,7 +89,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       setConfirmation(result.confirmation ?? null);
       if (result.draft !== undefined) setDraft(result.draft);
       setPhrase("");
-    } catch (error) { appendError(error instanceof AIRequestError ? error.message : "ارتباط با سرور برقرار نشد."); }
+    } catch (error) { appendError(error instanceof AIRequestError ? error.message + (error.requestId && error.uncertain ? ` کد پیگیری ${error.requestId}` : "") : "ارتباط با سرور برقرار نشد."); }
     finally { setChatLoading(false); }
   };
 
@@ -111,7 +116,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     if (!confirmation || checkRequired || chatLoading) return;
     setChatLoading(true);
     const confirmationId = confirmation.confirmationId;
-    if (action==="execute_action") sessionStorage.setItem("atelier-ai-confirmation",JSON.stringify(confirmation));
+    if (action==="execute_action") sessionStorage.setItem("atelier-ai-confirmation",JSON.stringify({confirmation}));
     try {
       const completed = action === "execute_action" ? await requestAI({ action, confirmationId, confirmed: true, phrase } satisfies AIConfirmationRequest) : undefined;
       if (action === "cancel_action") await requestAI({ action, confirmationId } satisfies AIConfirmationRequest);
@@ -171,8 +176,23 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       <h3 className="font-bold">{draft.label}</h3>
       <p>{draft.reply}</p>
       {draft.summary?.length > 0 && <dl className="grid gap-1 sm:grid-cols-2">{draft.summary.map(row =>
-        <div key={row.label} className="break-words"><dt className="inline font-semibold">{row.label} </dt><dd className="inline">{row.value}</dd></div>)}</dl>}
+        <div key={row.label} className="break-words"><dt className="inline font-semibold">{row.label} </dt><dd className="inline">{row.value}</dd>
+        {["مشتری","شماره همراه","نام","عنوان","پکیج و خدمت","بیعانهٔ موردانتظار","تخفیف"].includes(row.label) && <button type="button" className="mr-2 underline" disabled={chatLoading}
+          onClick={()=>setDraftEdit({label:row.label,value:row.value})}>ویرایش</button>}</div>)}</dl>}
       {draft.missing && draft.missing!==draft.reply && <p>{draft.missing}</p>}
+      {draftEdit && <form className="flex flex-wrap gap-2" onSubmit={async event=>{
+        event.preventDefault();
+        if (chatLoading || !draftEdit.value.trim()) return;
+        setChatLoading(true);
+        try {
+          const result=await requestAI({action:"draft_edit",draftId:draft.id,draftRevision:draft.revision,field:draftEdit.label,value:draftEdit.value});
+          setDraft(result.draft??null); setConfirmation(result.confirmation??null); setDraftEdit(null);
+        } catch (error) {appendError(error instanceof AIRequestError ? error.message : "ویرایش پیش‌نویس انجام نشد.");}
+        finally {setChatLoading(false);}
+      }}><label>{draftEdit.label} <input className="atelier-input" value={draftEdit.value} onChange={event=>setDraftEdit({...draftEdit,value:event.target.value})}/></label>
+        <button type="submit" className="atelier-button-secondary" disabled={chatLoading}>ثبت در پیش‌نویس</button>
+        <button type="button" className="atelier-button-secondary" onClick={()=>setDraftEdit(null)}>انصراف</button></form>}
+      <button type="button" className="atelier-button-secondary" disabled={chatLoading} onClick={()=>void handleSendChat("پیش‌نمایش")}>ادامهٔ پیش‌نویس</button>
       {draft.choices?.map(choice => <button key={choice.id} type="button" className="atelier-button-secondary ml-2" disabled={chatLoading} onClick={async () => {
         setChatLoading(true);
         try {

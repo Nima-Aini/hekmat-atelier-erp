@@ -5,7 +5,7 @@ import { assertAIAdministrator, canAccessPermission, getEmployeeContext } from "
 import { queryAIAssistant, chatWithAI, geminiStatus, testGemini, interpretDraftMessage, type ChatMessage } from "@/services/ai";
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
-import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startReservationFields, startCreationDraft, resumeCreationDraft, draftCatalog } from "@/services/aiCreationDrafts";
+import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startReservationFields, startCreationDraft, isEditDraft, resumeCreationDraft, draftCatalog } from "@/services/aiCreationDrafts";
 import { mobileRequest } from "@/services/aiDraftInput";
 import { presentBusinessDetail } from "@/services/aiBusinessDetails";
 import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
@@ -34,6 +34,14 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => { throw new ApiError(400, "درخواست دستیار معتبر نیست.", "AI_REQUEST_INVALID"); });
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "درخواست دستیار معتبر نیست.");
     if (body.action === "draft_status") return json({ success: true, draft: await activeCreationDraft(actor) });
+    if (body.action==="draft_edit") {
+      assertUuidWithMessage(body.draftId);
+      const fields: Record<string,string> = {"مشتری":"مشتری","شماره همراه":"شماره همراه","نام":"نام","عنوان":"عنوان","پکیج و خدمت":"پکیج و خدمت","بیعانهٔ موردانتظار":"بیعانهٔ موردانتظار","تخفیف":"تخفیف"};
+      if (typeof body.field!=="string" || !Object.hasOwn(fields,body.field) || typeof body.value!=="string" || !body.value.trim() || body.value.length>200)
+        throw new ApiError(400,"فیلد یا مقدار ویرایش معتبر نیست.");
+      const next=await continueCreationDraft(actor,body.draftId,`اصلاح ${fields[body.field]}: ${body.value}`,undefined,undefined,body.draftRevision);
+      return json({success:true,...next,reply:next.reply ?? next.draft?.reply ?? "پیش‌نمایش آماده است."});
+    }
     if (body.action === "draft_choice") {
       assertUuidWithMessage(body.draftId);
       if (body.catalogOption !== undefined) {
@@ -212,6 +220,9 @@ export async function POST(req: Request) {
               await cancelCreationDraft(actor,body.draftId,body.draftRevision);
               return json({success:true,draft:null,reply:"پیش‌نویس لغو شد."});
             }
+            if (interpretation.intent==="related_read") {
+              return json({success:true,draft:active,reply:active.missing ?? active.reply});
+            }
             if (["answer","selection","correction","preview","continue"].includes(interpretation.intent)) {
               return draftReply(await continueCreationDraft(actor,body.draftId,latest,undefined,undefined,body.draftRevision,undefined,interpretation));
             }
@@ -223,6 +234,10 @@ export async function POST(req: Request) {
       advance("proposal");
       const chatRes = await chatWithAI(body.messages, allowedProjectIds, actor.employeeId, unscoped, access, await availableAIOperations(actor), true, providerRequest);
       advance("preparation");
+      if (chatRes.incompleteOperation && isEditDraft(chatRes.incompleteOperation)) {
+        const next=await startCreationDraft(actor,chatRes.incompleteOperation,{},body.draftId,body.draftRevision);
+        return json({success:true,...next,reply:next.draft?.reply ?? chatRes.reply});
+      }
         if (chatRes.actionProposal?.operation === "customers_list" || chatRes.actionProposal?.operation === "finance_read") {
           const business = await readBusinessInformation(actor, chatRes.actionProposal.operation === "customers_list"
             ? { kind: "customers", search: chatRes.actionProposal.parameters.query?.search }

@@ -255,11 +255,19 @@ try {
  const currentCash = result => Number(Array.from(result.business.metrics.find(metric => metric.label === "وجه دریافت‌شده").value)
   .filter(char => /[۰-۹]/.test(char)).map(char => "۰۱۲۳۴۵۶۷۸۹".indexOf(char)).join(""));
  const now = new Date();
- for (const [paidAt, amount] of [[now.toISOString(), 77000], [new Date(now.getTime() - 70 * 86400000).toISOString(), 88000]]) {
+ for (const [paidAt, amount] of [[new Date(now.getTime() - 70 * 86400000).toISOString(), 88000], [now.toISOString(), 77000]]) {
   const deposit = await page.request.post(`${base}/api/atelier/finance/receipts`, {
    data: { sourceType: "manual", accountId: reportAccountId, title: "دریافت مصنوعی آزمون ماه شمسی", amount, paidAt, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
   });
   assert.ok(deposit.ok(), await deposit.text());
+  if (amount === 88000) {
+   await auditPool.query("UPDATE invoices SET due_date=now()-interval '10 days' WHERE id=$1",[approved.contract.invoiceId]);
+   const zeroMonth=await askGrounded("وضعیت مالی این ماه را تحلیل کن");
+   assert.equal(currentCash(zeroMonth),0);
+   const suggestions=await askGrounded("با توجه به اطلاعات واقعی آتلیه برای افزایش سود چه پیشنهادی داری؟");
+   assert.ok(suggestions.business.recommendations.some(row=>row.includes(contractSaved.contract.contractNumber)));
+   assert.ok(suggestions.business.metrics.some(row=>row.label==="وصول ثبت‌شده در دوره" && /۸۸/.test(row.value)));
+  }
  }
  const updatedMonth = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
  assert.equal(currentCash(updatedMonth) - currentCash(todayReport), 77000);
@@ -569,6 +577,25 @@ try {
  await page.getByLabel("پرسش از دستیار").waitFor();
  const nextWeek=await askGrounded("رزروهای هفته آینده رو بگو");
  assert.ok(nextWeek.business.period && !nextWeek.draft);
+ const splitStart=(await askGrounded("رزرو جدید ثبت کن")).draft;
+ const splitDay=(await askGrounded("جلسهٔ تصویربرداری - عمادی - پس فردا")).draft;
+ assert.match(splitDay.reply,/ساعت/);
+ const staleDraft=await page.request.post(`${base}/api/ai`,{data:{
+  action:"chat",messages:[{role:"user",content:"۱۸"}],draftId:splitStart.id,draftRevision:splitStart.revision,
+ }});
+ assert.equal(staleDraft.status(),409);
+ assert.equal((await staleDraft.json()).code,"AI_DRAFT_STALE");
+ const splitPreview=(await askGrounded("۱۵")).confirmation;
+ const splitReserved=await confirmGrounded(splitPreview);
+ assert.equal(new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Tehran",hour:"2-digit",minute:"2-digit"}).format(new Date(splitReserved.reservation.reservedAt)),"15:00");
+ await askGrounded("یه رزرو جدید برای فردا ساعت ۱۵ الی ۱۶ ثبت کن");
+ await askGrounded("عمادی");
+ const timed=(await askGrounded("رزرو با بازهٔ یک‌ساعته")).confirmation;
+ assert.ok(timed?.comparison.some(row=>row.field==="پایان رزرو"));
+ const timedSaved=await confirmGrounded(timed);
+ const actualInterval=(await auditPool.query("SELECT extract(epoch from reserved_until-reserved_at)/60 AS minutes FROM studio_reservations WHERE id=$1",[timedSaved.reservation.id])).rows[0];
+ assert.equal(Number(actualInterval.minutes),60);
+
  console.log("AI_CONVERSATION_REGRESSION=passed");
  console.log("AI_GROUNDED_BROWSER=passed");
  }

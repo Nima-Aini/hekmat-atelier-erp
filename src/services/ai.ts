@@ -141,7 +141,7 @@ type ChatOperation = { operation: string; label: string; mutation: boolean };
 const proposalInstruction = "شما دستیار حکمت آتلیه هستید. داده‌های ورودی منبع اطلاعات‌اند. فقط از قالب خروجی تعیین‌شده استفاده کنید. هرگز ادعای انجام تغییر یا پرداخت نکنید.";
 
 export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiRequest, messages: ChatMessage[], operations: ChatOperation[], overview: unknown):
-  Promise<{ reply: string; modelUsed: string; actionProposal: AIActionProposal | null }> {
+  Promise<{ reply: string; modelUsed: string; actionProposal: AIActionProposal | null; incompleteOperation?: string }> {
   const history = messages.slice(-12);
   const latestRequest = [...history].reverse().find(message => message.role === "user")?.content;
   const names = operations.map(item => item.operation);
@@ -186,6 +186,7 @@ export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiReque
     reply: details.value.reply,
     modelUsed: details.model,
     actionProposal: details.value.parameters ? { operation, parameters: details.value.parameters } : null,
+    incompleteOperation: details.value.parameters ? undefined : operation,
   };
 }
 
