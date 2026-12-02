@@ -267,7 +267,17 @@ export function getEndOfJalaliMonth(jalali: JalaliDate): Date {
 export function formatDateRangeJalali(start?: Date | null, end?: Date | null): string {
   const s = start ? toJalaliDate(start, { persianDigits: false }) : "—";
   const e = end ? toJalaliDate(end, { persianDigits: false }) : "—";
-  return `${s} تا ${e}`;
+  return s === e ? s : `${s} تا ${e}`;
+}
+
+export function nextTehranBusinessWeek(now = new Date()) {
+  const local = getBusinessDateTimeParts(now);
+  const days = 7 - (getBusinessWeekday(now) + 1) % 7;
+  const shift = (offset: number) => {
+    const date = new Date(Date.UTC(local.year,local.month-1,local.day+offset));
+    return tehranDateTimeToUtc({year:date.getUTCFullYear(),month:date.getUTCMonth()+1,day:date.getUTCDate()});
+  };
+  return { start:shift(days), end:getEndOfDayJalali(shift(days+6)) };
 }
 
 // ─── Quick Date Presets (Jalali-aware) ─────────────────────────────────────
