@@ -73,6 +73,7 @@ const highRiskConsequences: Record<string, string> = {
   contract_cancel: "ابطال قرارداد وضعیت قرارداد، تعهدات و سندهای برگشت حسابداری را تغییر می‌دهد.",
   wage_pay: "پرداخت دستمزد در حساب مالی ثبت می‌شود و مانده تعهد دستمزد تغییر می‌کند.",
   receipt_create: "دریافت در حساب مالی ثبت می‌شود و ممکن است مانده فاکتور را تغییر دهد.",
+  planning_rental_create: "نیاز به اجاره و برآورد مالی ثبت می‌شود. وجهی پرداخت نمی‌شود.",
   planning_personnel_assign: "تخصیص پرسنل تعهد دستمزد ثبت می‌کند. وجهی پرداخت نمی‌شود.",
   daily_visit_create: "فاکتور مراجعه ثبت می‌شود و دریافت وجه انجام نمی‌شود.",
   expense_create: "هزینه ثبت می‌شود و در صورت انتخاب پرداخت، از مانده حساب مالی کسر خواهد شد.",
@@ -247,9 +248,6 @@ async function resolveOperationParameters(operation: string, parameters: Paramet
     if (!rows.length) throw new ApiError(404, "دستمزد پرداخت‌نشده برای این پرسنل پیدا نشد.", "AI_SALARY_NOT_FOUND");
     if (rows.length > 1) throw new ApiError(409, "این فرد چند دستمزد پرداخت‌نشده دارد. دستمزد موردنظر را از پروندهٔ پرسنل مشخص کنید.", "AI_SALARY_AMBIGUOUS");
     params.salaryId = String(rows[0].id);
-  }
-  if (operation === "planning_rental_create") {
-    params.itemId = (await resolveAIReference("item", "آیتم قرارداد", params.itemId)).id;
   }
   const input = { ...resolved.input };
   if (operation === "receipt_create" || operation === "wage_pay" || (operation === "expense_create" && input.paid) || input.accountId || input.accountRef) {
@@ -466,6 +464,18 @@ export async function cancelAIOperation(actor: EmployeeContext, id: unknown) {
 
 async function verifyCommittedAction(operation: string, tool: Operation, parameters: Parameters, result: Record<string, any>) {
   const input = parameters.input ?? {};
+  if (operation === "planning_rental_create") {
+    const id: unknown = result.rental?.id;
+    assertUuidWithMessage(id);
+    const { rows } = await db.execute(sql`SELECT r.id FROM rental_equipment r
+      LEFT JOIN atelier_expense_sources s ON s.source_id=r.id AND s.source_type='rental' LEFT JOIN expenses e ON e.id=s.expense_id
+      WHERE r.id=${id}::uuid AND r.contract_item_id=${String(parameters.params?.itemId)}::uuid
+        AND r.item_title=${String(input.itemTitle)} AND r.rental_company=${String(input.supplierName)}
+        AND r.pickup_date=${String(input.neededAt)}::timestamp AND r.return_date=${String(input.returnAt)}::timestamp
+        AND r.rental_cost=${String(input.estimatedCost)}::numeric AND r.status='planned'
+        AND COALESCE(e.amount,0)=r.rental_cost AND COALESCE(e.paid_amount,0)=0`);
+    return rows.length === 1;
+  }
   if (operation === "planning_equipment_assign") {
     const id: unknown = result.reservation?.id;
     assertUuidWithMessage(id);

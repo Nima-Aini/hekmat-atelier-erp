@@ -15,6 +15,9 @@ const planQuestions = { contractRef: "شماره قرارداد تأییدشده
   start: "تاریخ و ساعت شروع را مشخص کنید.", end: "تاریخ و ساعت پایان را مشخص کنید." };
 const questions: Record<DraftOperation, Record<string, string>> = {
   planning_equipment_assign: planQuestions,
+  planning_rental_create: { contractRef: planQuestions.contractRef, itemRef: planQuestions.itemRef, itemTitle: "تجهیز اجاره‌ای چیست؟",
+    supplierName: "نام اجاره‌دهنده چیست؟", start: "تاریخ و ساعت تحویل تجهیز را مشخص کنید.", end: "تاریخ و ساعت بازگشت تجهیز را مشخص کنید.",
+    estimatedCost: "برآورد هزینه اجاره به تومان چیست؟" },
   planning_personnel_assign: { ...planQuestions, wage: "دستمزد توافق‌شده به تومان چقدر است؟" },
   calendar_event_create: { title: "عنوان رویداد چیست؟", start: "تاریخ و ساعت شروع را مشخص کنید.", end: "تاریخ و ساعت پایان را مشخص کنید.", eventType: "نوع رویداد چیست؟ مثلاً مشاوره یا تحویل." },
   daily_visit_create: { customerRef: "مراجعه برای کدام مشتری است؟", date: "تاریخ و ساعت مراجعه را مشخص کنید.", title: "عنوان آیتم سادهٔ مراجعه در تنظیمات چیست؟" },
@@ -27,7 +30,7 @@ const questions: Record<DraftOperation, Record<string, string>> = {
     projectTypeRef: "عنوان نوع قرارداد در تنظیمات چیست؟", date: "تاریخ و ساعت اجرای برنامه را مشخص کنید.",
     itemRef: "عنوان خدمت یا پکیج فعال را بنویسید." },
 };
-const headlines = { planning_equipment_assign: "تخصیص تجهیز", planning_personnel_assign: "تخصیص پرسنل", daily_visit_create: "ثبت مراجعه", calendar_event_create: "ثبت رویداد تقویم", customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
+const headlines = { planning_rental_create: "ثبت نیاز به اجاره", planning_equipment_assign: "تخصیص تجهیز", planning_personnel_assign: "تخصیص پرسنل", daily_visit_create: "ثبت مراجعه", calendar_event_create: "ثبت رویداد تقویم", customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
 
 type Draft = { id: string; operation: DraftOperation; values: Record<string, string>; revision: string };
 export function recognizeCreation(text: string): CreationOperation | undefined {

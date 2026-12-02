@@ -11,7 +11,7 @@ import { assertEquipmentScheduleAvailable, assertPersonnelScheduleAvailable, ass
 import { resolveAIReference } from "./aiReferences";
 import { assertReservationTimeSlot, calculateContractPricing, listProjectTypes, normalizeProjectFields, previewContractTypeMetadata } from "./studio/finalWorkflow";
 
-export const creationOperations = ["customer_create", "reservation_create", "contract_create", "personnel_create", "equipment_create", "calendar_event_create", "daily_visit_create", "planning_equipment_assign", "planning_personnel_assign"] as const;
+export const creationOperations = ["customer_create", "reservation_create", "contract_create", "personnel_create", "equipment_create", "calendar_event_create", "daily_visit_create", "planning_equipment_assign", "planning_personnel_assign", "planning_rental_create"] as const;
 export type CreationOperation = typeof creationOperations[number];
 export const isCreation = (operation: string): operation is CreationOperation => creationOperations.some(name => name === operation);
 
@@ -72,10 +72,9 @@ export async function getCreationPreview(operation: CreationOperation, provided:
   } else if (operation === "equipment_create") {
     input = { title: provided.title, category: provided.category };
     comparison = [item("نام تجهیز", String(provided.title)), item("دسته", String(provided.category)), item("وضعیت اولیه", "سالم و در آتلیه")];
-  } else if (operation === "planning_equipment_assign" || operation === "planning_personnel_assign") {
+  } else if (operation === "planning_equipment_assign" || operation === "planning_personnel_assign" || operation === "planning_rental_create") {
     const equipment = operation === "planning_equipment_assign";
     const contract = await resolveAIReference("contract", "قرارداد", undefined, provided.contractRef);
-    const resource = await resolveAIReference(equipment ? "equipment" : "personnel", equipment ? "تجهیز" : "پرسنل", undefined, provided.resourceRef);
     const lineRef = normalizeBusinessText(String(provided.itemRef));
     const { rows } = await db.execute(sql`SELECT i.id, i.title FROM studio_contract_items i JOIN studio_contracts r ON r.id=i.contract_id
       WHERE r.id=${contract.id}::uuid AND r.status='signed' AND lower(trim(i.title))=lower(${lineRef}) LIMIT 2`);
@@ -85,6 +84,15 @@ export async function getCreationPreview(operation: CreationOperation, provided:
     if (start >= end) throw new ApiError(422, "زمان پایان باید پس از شروع باشد.");
     params = { itemId: String(rows[0].id) };
     const itemId = params.itemId;
+    if (operation === "planning_rental_create") {
+      const estimatedCost = fixedMoney(moneyUnits(provided.estimatedCost, "برآورد هزینه اجاره"));
+      return { params, input: { itemTitle: provided.itemTitle, supplierName: provided.supplierName,
+        neededAt: start.toISOString(), returnAt: end.toISOString(), estimatedCost, notes: provided.notes },
+        comparison: [item("قرارداد", contract.label), item("آیتم قرارداد", String(rows[0].title)), item("تجهیز اجاره‌ای", String(provided.itemTitle)),
+          item("اجاره‌دهنده", String(provided.supplierName)), item("دریافت تجهیز", dateLabel(start)), item("بازگشت تجهیز", dateLabel(end)),
+          item("هزینه برآوردی", formatMoney(estimatedCost)), item("پرداخت", "بدون پرداخت وجه")] };
+    }
+    const resource = await resolveAIReference(equipment ? "equipment" : "personnel", equipment ? "تجهیز" : "پرسنل", undefined, provided.resourceRef);
     input = { startsAt: start.toISOString(), endsAt: end.toISOString(), expectedNewAssignment: true };
     comparison = [item("قرارداد", contract.label), item("آیتم قرارداد", String(rows[0].title)), item(equipment ? "تجهیز" : "پرسنل", resource.label),
       item("شروع", dateLabel(start)), item("پایان", dateLabel(end))];

@@ -452,6 +452,22 @@ try {
  assert.equal(trend.business.table.rows.length, 2);
  const upcoming = await askGrounded("برای هفته آینده چه مشکلات مالی یا کاری داریم؟");
  assert.ok(upcoming.business.period && upcoming.business.metrics.some(row => row.label === "روزهای دارای بار سنگین قرارداد"));
+ await askGrounded("نیاز به اجاره تجهیز ثبت کن");
+ await askGrounded(explicitContract.contractNumber);
+ await askGrounded("بسته عکاسی دستی");
+ await askGrounded("نور اجاره‌ای آزمایشی");
+ await askGrounded("اجاره‌دهنده آزمایشی");
+ await askGrounded("۱۴۱۵/۰۴/۲۳ ساعت ۱۷:۰۰");
+ await askGrounded("۱۴۱۵/۰۴/۲۳ ساعت ۱۹:۰۰");
+ const rentalProposal = (await askGrounded("۱ میلیون تومان")).confirmation;
+ assert.ok(rentalProposal?.comparison.some(row => row.field === "هزینه برآوردی"));
+ const rentalCount = async () => (await auditPool.query("SELECT count(*)::int count FROM rental_equipment WHERE item_title='نور اجاره‌ای آزمایشی'")).rows[0].count;
+ assert.equal(await rentalCount(), 0);
+ await page.getByLabel(/برای تأیید عبارت/).fill(rentalProposal.requiredPhrase);
+ const rentalCreated = await confirmGrounded(rentalProposal);
+ assert.equal(rentalCreated.rental.status, "planned");
+ assert.equal(await rentalCount(), 1);
+
 
 
  await askGrounded("رزرو جدید ثبت کن");

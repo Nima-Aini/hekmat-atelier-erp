@@ -2021,16 +2021,25 @@ export async function addRentalRequirement(
       "تاریخ بازگشت",
       new Date(start.getTime() + 24 * 60 * 60 * 1000),
     );
+  if (end <= start) throw new ApiError(422, "زمان بازگشت باید پس از تحویل تجهیز باشد.");
   const estimated = money(value.estimatedCost, "هزینه برآوردی");
+  const idempotencyKey = typeof value.idempotencyKey === "string" ? cleanText(value.idempotencyKey, "شناسه درخواست", false, 180) : undefined;
   return db.transaction(async (tx) => {
-      const info = await approvedItem(tx, itemId);
-      await assertPlanningScope(actor, info.project);
+    const info = await approvedItem(tx, itemId);
+    await assertPlanningScope(actor, info.project);
+    if (idempotencyKey) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"rental-requirement:" + idempotencyKey}, 0))`);
+      const [prior] = await tx.select().from(rentalEquipment).where(eq(rentalEquipment.idempotencyKey, idempotencyKey)).limit(1);
+      if (prior?.contractItemId === itemId) return prior;
+      if (prior) throw new ApiError(409, "شناسهٔ درخواست اجاره قبلاً استفاده شده است.");
+    }
     const [row] = await tx
       .insert(rentalEquipment)
       .values({
         studioProjectId: info.project.id,
         contractItemId: itemId,
         itemTitle: title,
+        idempotencyKey,
         rentalCompany:
           cleanText(value.supplierName, "اجاره‌دهنده", false, 180) ||
           "تعیین نشده",
