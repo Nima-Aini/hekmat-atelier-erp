@@ -9,7 +9,7 @@ if (!['127.0.0.1', 'localhost'].includes(new URL(base).hostname) || process.env.
 if (!process.env.UX_ADMIN_USERNAME || !process.env.UX_ADMIN_PASSWORD) throw new Error("Explicit disposable administrator credentials are required.");
 const databaseUrl = new URL(process.env.DATABASE_URL || "postgresql://localhost/");
 assert.ok(["localhost", "127.0.0.1"].includes(databaseUrl.hostname) && /^\/atelier_ux(?:_[a-z0-9]+)?$/.test(databaseUrl.pathname), "Browser evidence requires a named disposable loopback database.");
-const auditPool = new Pool({ connectionString: databaseUrl.toString() });
+const auditPool = new Pool({ connectionString: databaseUrl.toString(), options: "-c timezone=UTC" });
 const browser = await chromium.launch({ executablePath: process.env.UX_CHROMIUM_PATH, headless: true, args: ["--no-sandbox", ...(process.env.UX_SINGLE_PROCESS === "true" ? ["--single-process", "--no-zygote", "--disable-dev-shm-usage", "--disable-gpu", "--disable-software-rasterizer"] : [])] });
 
 const liveGemini = Boolean(process.env.GEMINI_API_KEY);
