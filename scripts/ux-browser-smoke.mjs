@@ -344,6 +344,10 @@ try {
   assert.equal((await conflict.json()).code, code);
  }
  assert.equal((await auditPool.query("SELECT count(*)::int count FROM studio_reservations WHERE title=$1", ["رزرو متداخل با آفیش پروژه"])).rows[0].count, 0);
+ const equipmentReport = await askGrounded("گزارش استفاده تجهیزات از ۱۴۱۵/۰۳/۲۳ تا ۱۴۱۵/۰۳/۲۴");
+ assert.ok(equipmentReport.business.table.rows.some(row => row[0] === equipment.equipment.title && row[2] === "۶۰"));
+ const staffReport = await askGrounded("بار کاری پرسنل از ۱۴۱۵/۰۳/۲۳ تا ۱۴۱۵/۰۳/۲۴");
+ assert.ok(staffReport.business.table.rows.some(row => row[0] === staff.personnel.fullName && row[2] === "۶۰"));
  const contractReceipt = await page.request.post(`${base}/api/atelier/finance/receipts`, {
   data: { sourceType: "contract", sourceId: contractSaved.contract.id, accountId: reportAccountId, amount: 5000, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
  });
@@ -379,6 +383,8 @@ try {
  assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_calendar_events WHERE title=$1", ["جلسه آزمایشی دستیار"])).rows[0].count, 0);
  const calendar = await confirmGrounded(eventProposal);
  assert.equal(calendar.event.title, "جلسه آزمایشی دستیار");
+ const eventList = await askGrounded("رویدادهای تقویم را نمایش بده");
+ assert.ok(eventList.business.table.rows.some(row => row[0] === calendar.event.title));
  async function financeContract(discountText) {
   await askGrounded(`یه قرارداد جدید برای ${groundedNames[0]} ثبت کن، مبلغش ۳۰ میلیون تومان باشه، ${discountText}، ۱۰ میلیون بیعانه و سه قسط`);
   await askGrounded(syntheticType);

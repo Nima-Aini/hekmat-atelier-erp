@@ -219,7 +219,7 @@ async function prepareRecordUpdate(tool: Operation, parameters: Parameters, conf
 
 const targetKinds = {
   customer_read: "customer", customer_update: "customer", customer_task_create: "customer", customer_task_update: "customer", installment_pay: "contract",
-  contract_read: "contract", contract_update: "contract", contract_approve: "contract", installment_pay: "contract",
+  contract_read: "contract", contract_update: "contract", contract_approve: "contract",
   contract_delete_draft: "contract", contract_cancel: "contract",
   reservation_read: "reservation", reservation_update: "reservation",
   personnel_read: "personnel", personnel_update: "personnel", wage_pay: "personnel",
@@ -530,9 +530,9 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
       if (allocations.rows.length !== 1) return false;
     }
     if (!Array.isArray(input.schedule)) return true;
-    const installments = await db.execute(sql`SELECT amount,due_date FROM studio_installments WHERE contract_id=${contract.id}::uuid ORDER BY position`);
+    const installments = await db.execute(sql`SELECT amount,to_char(due_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS due_date FROM studio_installments WHERE contract_id=${contract.id}::uuid ORDER BY position`);
     return installments.rows.length === input.schedule.length && input.schedule.every((row, i) =>
-      Number(installments.rows[i].amount) === Number(row.amount) && new Date(String(installments.rows[i].due_date)).toISOString() === row.dueDate);
+      Number(installments.rows[i].amount) === Number(row.amount) && installments.rows[i].due_date === row.dueDate);
   }
   if (operation === "customer_create") {
     assertUuidWithMessage(result.customer?.id);

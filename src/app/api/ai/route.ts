@@ -9,6 +9,7 @@ import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recogn
 import { presentBusinessDetail } from "@/services/aiBusinessDetails";
 import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
 import { moneyUnits, fixedMoney } from "@/lib/contractPaymentPlan";
+import { managementReports } from "@/lib/aiBusinessContract";
 import { toLatinDigits } from "@/lib/dateUtils";
 import { geminiRequest } from "@/services/geminiRouter";
 
@@ -100,6 +101,8 @@ export async function POST(req: Request) {
       const read = body.kind === "customers" && (body.search == null || typeof body.search === "string" && body.search.length <= 200)
         ? { kind: "customers" as const, search: body.search as string | undefined }
         : body.kind === "finance" && typeof body.period === "string" && body.period.length <= 12000 ? { kind: "finance" as const, period: body.period }
+        : body.kind === "management" && managementReports.includes(body.report) && typeof body.period === "string" && body.period.length <= 12000
+          ? { kind: "management" as const, report: body.report as typeof managementReports[number], period: body.period }
         : body.kind === "debtors" ? { kind: "debtors" as const }
           : isBusinessCollection(body.kind) && (body.filter === undefined || ["today", "tomorrow", "upcoming", "active", "signed", "draft", "cancelled", "maintenance"].includes(body.filter))
             ? { kind: body.kind, filter: body.filter as string | undefined } : null;

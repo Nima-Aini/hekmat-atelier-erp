@@ -96,7 +96,7 @@ export class GeminiRouter {
     if (request.signal?.aborted || Date.now() >= request.deadline || request.remaining < 1) throw new ApiError(503, "مهلت پاسخ دستیار به پایان رسید. دوباره تلاش کنید.", "AI_DEADLINE");
     const models = await this.models();
     if (request.signal?.aborted || Date.now() >= request.deadline) throw new ApiError(503, "مهلت پاسخ دستیار به پایان رسید. دوباره تلاش کنید.", "AI_DEADLINE");
-    const preference = process.env.GEMINI_MODEL?.trim().replace(/^models\//, "");
+    const preference = process.env.GEMINI_MODEL?.trim().replace(/^models\//, "") || "gemini-3.1-flash-lite";
     const rank = (model: Model) => {
       const h = this.catalog.health.get(model.name);
       const version = Math.min(10, Number(/^gemini-(\d+(?:\.\d+)?)-/.exec(model.name)?.[1] ?? 0));

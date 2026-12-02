@@ -6,6 +6,7 @@ import type { BusinessCollection, BusinessRead, BusinessResult } from "@/lib/aiB
 import { formatDateRangeJalali, formatMoney, formatNumber, getBusinessDateTimeParts, getBusinessWeekday, getEndOfDayJalali, getJalaliMonthLength, getJalaliPresetRange, getStartOfDayJalali, gregorianToJalali, jalaliToGregorian, parseReportDateParam, tehranDateTimeToUtc, toLatinDigits } from "@/lib/dateUtils";
 import { assertAIAdministrator, canAccessPermission, getScopedProjectIds, type EmployeeContext } from "./access";
 import { getAtelierFinanceCenter } from "./studio/financeCenter";
+import { readManagementReport } from "./aiManagementReads";
 import { readAICollection } from "./aiBusinessCollections";
 import { listStudioCustomers } from "./studio/customerService";
 
@@ -16,6 +17,10 @@ const customerWord = /مشتری/;
 export function recognizeBusinessRead(message: string): BusinessRead | undefined {
   const text = normalizeBusinessText(message);
   if (!text || /ثبت کن|ایجاد کن|ویرایش کن|تغییر بده|اضافه کن|حذف کن|اصلاح کن|پرداخت کن/.test(text)) return;
+  if (/مشتری/.test(text) && /تکراری|بازگشتی|وفادار|رتبه.*ارزش/.test(text)) return { kind: "management", report: "retention", period: text };
+  if (/تجهیز/.test(text) && /بهره.برداری|استفاده|نیاز.*سرویس|نگهداری|پرتقاضا/.test(text)) return { kind: "management", report: "equipment", period: text };
+  if (/پرسنل|کارکنان/.test(text) && /هزینه|بهره.وری|بار کاری|تخصیص ها/.test(text)) return { kind: "management", report: "staffing", period: text };
+  if (/رزرو|تقویم|برنامه کاری/.test(text) && /ظرفیت|بار کاری|شلوغ|تراکم/.test(text)) return { kind: "management", report: "calendar", period: text };
   if (/مشتری|بدهکاران/.test(text) && /بدهکار|بدهی|مانده بده|مانده حساب/.test(text)) return /سررسید|بیشترین|رتبه/.test(text) ? { kind: "finance", period: text } : { kind: "debtors" };
   if (customerWord.test(text) && /چند|تعداد|شمار/.test(text) && !/چندتا از|چند تا از|شماره|فعال|جدید|این ماه|امروز|دیروز|هفته|امسال/.test(text)) return { kind: "customer_count" };
   const search = text.match(/(?:جست[‌ ]?وجو|جستجو|پیدا)\s*(?:کن)?\s*(?:برای)?\s*(?:مشتری)(?:\s+(?:به نام|بنام|با نام))?\s+(.+?)\s*[؟?!.]*$/)
@@ -59,6 +64,10 @@ export function resolveBusinessPeriod(question: string) {
     const fromSaturday = (getBusinessWeekday(now) + 1) % 7;
     return { start: shift(-7 - fromSaturday), end: getEndOfDayJalali(shift(-1 - fromSaturday)) };
   }
+  if (/هفته آینده/.test(text)) {
+    const untilSaturday = 7 - (getBusinessWeekday(now) + 1) % 7;
+    return { start: shift(untilSaturday), end: getEndOfDayJalali(shift(untilSaturday + 6)) };
+  }
   for (const [phrase, preset] of presets) if (text.includes(phrase)) return getJalaliPresetRange(preset)!;
   const relativeDay = /دیروز/.test(text) ? -1 : /فردا/.test(text) ? 1 : /امروز/.test(text) ? 0 : null;
   if (relativeDay !== null) return { start: getStartOfDayJalali(shift(relativeDay)), end: getEndOfDayJalali(shift(relativeDay)) };
@@ -82,6 +91,7 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
   if (read.kind === "contracts" || read.kind === "reservations" || read.kind === "personnel" || read.kind === "equipment") {
     return readAICollection(actor, read, projectIds, page, pageSize);
   }
+  if (read.kind === "management") return readManagementReport(actor, read, projectIds, resolveBusinessPeriod(read.period), page);
   if (read.kind === "view") throw new ApiError(400, "مسیر خواندن معتبر نیست.");
   const customerRead = read.kind === "customer_count" || read.kind === "customers";
   if (!await canAccessPermission(actor, customerRead ? "studio.customers.view" : "studio.finance.view", projectIds?.[0])) {

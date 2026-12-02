@@ -84,3 +84,14 @@ it("limits the generation budget shared across stages", async () => {
   await expect(router.generate(request, "second", "instructions", parse)).rejects.toMatchObject({ code: "AI_DEADLINE" });
   expect(generateContent).toHaveBeenCalledTimes(1);
 });
+
+
+it("prefers the default and accepts a server configured model", async () => {
+  const preferred = "gemini-3.1-flash-lite";
+  vi.stubEnv("GEMINI_MODEL", undefined);
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => catalog(lite, preferred)));
+  generateContent.mockResolvedValue({ text: "ok" });
+  await expect(run(create())).resolves.toMatchObject({ model: preferred });
+  vi.stubEnv("GEMINI_MODEL", `models/${lite}`);
+  await expect(run(create())).resolves.toMatchObject({ model: lite });
+});
