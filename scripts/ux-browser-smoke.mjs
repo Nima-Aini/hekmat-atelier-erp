@@ -262,11 +262,19 @@ try {
   assert.ok(deposit.ok(), await deposit.text());
   if (amount === 88000) {
    await auditPool.query("UPDATE invoices SET due_date=now()-interval '10 days' WHERE id=$1",[approved.contract.invoiceId]);
-   const zeroMonth=await askGrounded("وضعیت مالی این ماه را تحلیل کن");
-   assert.equal(currentCash(zeroMonth),0);
-   const suggestions=await askGrounded("با توجه به اطلاعات واقعی آتلیه برای افزایش سود چه پیشنهادی داری؟");
-   assert.ok(suggestions.business.recommendations.some(row=>row.includes(contractSaved.contract.contractNumber)));
-   assert.ok(suggestions.business.metrics.some(row=>row.label==="وصول ثبت‌شده در دوره" && /۸۸/.test(row.value)));
+   // Seeded starting receipts may already be dated this month. Temporarily age
+   // just those fixture receipts while checking the zero-current-month scenario.
+   const recent=(await auditPool.query("SELECT id,payment_date::text AS original FROM payments WHERE payment_date>=now()-interval '31 days'")).rows;
+   try {
+    await auditPool.query("UPDATE payments SET payment_date=payment_date-interval '60 days' WHERE id=ANY($1::uuid[])",[recent.map(row=>row.id)]);
+    const zeroMonth=await askGrounded("وضعیت مالی این ماه را تحلیل کن");
+    assert.equal(currentCash(zeroMonth),0);
+    const suggestions=await askGrounded("با توجه به اطلاعات واقعی آتلیه برای افزایش سود چه پیشنهادی داری؟");
+    assert.ok(suggestions.business.recommendations.some(row=>row.includes(contractSaved.contract.contractNumber)));
+    assert.ok(suggestions.business.metrics.some(row=>row.label==="وصول ثبت‌شده در دوره" && /۸۸/.test(row.value)));
+   } finally {
+    for (const row of recent) await auditPool.query("UPDATE payments SET payment_date=$2::timestamp WHERE id=$1",[row.id,row.original]);
+   }
   }
  }
  const updatedMonth = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
@@ -548,7 +556,7 @@ try {
  assert.ok(invalidItem.draft.choices.some(row=>row.label===syntheticPackage));
  await askGrounded("آزمایشی دستیار");
  // Package and service titles both contain the generic phrase; use the actual package option.
- const confirmedCatalog = await askGrounded("پکیج آزمایشی دستیار");
+ const confirmedCatalog = await askGrounded("پکیج آزمایشی");
  assert.equal(confirmedCatalog.draft.id,startedContract.id);
  await askGrounded("سالن گفتگوی آزمایشی");
  await askGrounded("۱۰۰۰ تومان");

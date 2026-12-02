@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
-import { ApiError } from "@/lib/apiError";
+import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
 import { assertAIAdministrator, canAccessPermission, type EmployeeContext } from "./access";
 import { normalizeBusinessText } from "./aiBusinessReads";
 import { activeDraftCatalog, resolveDraftCatalog, contractTypeSelection, getCreationPreview, isCreation, normalizeIranianPhone, readCreationDate, type CreationOperation } from "./aiCreations";
@@ -43,7 +43,7 @@ const headlines = { contract_update:"ویرایش قرارداد",reservation_up
 type Draft = { id: string; operation: DraftOperation; values: Record<string, string>; revision: string };
 export function recognizeCreation(text: string): CreationOperation | undefined {
   const clean = normalizeBusinessText(text);
-  if (!/ثبت|ایجاد|بساز|اضافه/.test(clean) || !/جدید|تازه/.test(clean) || /نکن|نمی خواهم/.test(clean)) return;
+  if (!/ثبت|ایجاد|بساز|اضافه/.test(clean) || !/جدید|تازه/.test(clean) || /نکن|نمی خواهم|^(?:آیا|چرا|چطور|چگونه)/u.test(clean)) return;
   if (/قرارداد/.test(clean)) return "contract_create";
   if (/مراجعه/.test(clean)) return "daily_visit_create";
   if (/رویداد/.test(clean)) return "calendar_event_create";
@@ -274,7 +274,13 @@ export async function draftCatalog(actor: EmployeeContext, id: string, revision:
 export async function continueCreationDraft(actor: EmployeeContext, draftId: string, text: string, selectedCustomer?: string, selectedTime?: string, revision?: string, selectedCatalog?: string, interpreted?: {intent:string; fields:Record<string,string>}) {
   assertAIAdministrator(actor);
   const draft = await loadDraft(actor);
-  if (!draft || draft.id !== draftId || draft.revision !== revision) throw new ApiError(409, "پیش‌نویس این گفتگو تغییر کرده یا منقضی شده است. صفحه را تازه کنید.", "AI_DRAFT_STALE");
+  if (!draft || draft.id !== draftId || draft.revision !== revision) {
+    assertUuidWithMessage(draftId);
+    const {rows}=await db.execute(sql`SELECT expires_at<=now() AS expired FROM atelier_ai_actions WHERE id=${draftId}::uuid
+      AND actor_id=${actor.employeeId}::uuid AND status='conversation_draft'`);
+    if (rows[0]?.expired) throw new ApiError(409,"مهلت پیش‌نویس تمام شده است. عملیات را دوباره شروع کنید.","AI_DRAFT_EXPIRED");
+    throw new ApiError(409,"پیش‌نویس این گفتگو تغییر کرده است. صفحه را تازه کنید.","AI_DRAFT_STALE");
+  }
   await allowDraft(actor, draft.operation);
   let fields = await fieldsForDraft(draft);
   const current = pendingField(draft, fields);

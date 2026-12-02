@@ -62,8 +62,9 @@ export async function resolveDraftCatalog(reference: string) {
   const catalog = await activeDraftCatalog();
   const match = (text: string) => {
     const value = catalogText(text);
-    const exact = catalog.filter(row => catalogText(row.name) === value);
-    return exact.length || value.length < 2 ? exact : catalog.filter(row => catalogText(row.name).includes(value));
+    const candidates = /^پکیج\s+/u.test(normalizeBusinessText(text)) ? catalog.filter(row=>row.kind==="package") : catalog;
+    const exact = candidates.filter(row => catalogText(row.name) === value);
+    return exact.length || value.length < 2 ? exact : candidates.filter(row => catalogText(row.name).includes(value));
   };
   const full = reference ? match(reference) : [];
   const selected = full.length ? [full] : reference.split(/[,،]/).map(value => value.trim()).filter(Boolean).map(match);
