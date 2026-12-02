@@ -247,13 +247,14 @@ export async function interpretDraftMessage(text: string, operation: string, mis
   const result = await router().generate(request,JSON.stringify({text,operation,missing}),
     "قصد پیام آخر را نسبت به پیش‌نویس تشخیص بده. فیلدها فقط عبارت عیناً نوشته‌شده توسط کاربر باشند. پرسش، فرمان تغییر عملیات و درخواست پیش‌نمایش، مقدار یک فیلد نیستند. هیچ تاریخ، قیمت یا شناسه‌ای نساز.",
     (raw: string) => {
-      const parsed: unknown=JSON.parse(raw);
+      let parsed:unknown;
+      try { parsed=JSON.parse(raw); } catch { throw new AIProposalValidationError("invalid_json","قصد پیام پیش‌نویس"); }
       if (!parsed || typeof parsed!=="object" || !("intent" in parsed) || !intents.includes(String(parsed.intent)) ||
-        !("fields" in parsed) || !Array.isArray(parsed.fields) || parsed.fields.length>8 || Object.keys(parsed).length!==2) throw new Error("Invalid draft interpretation");
+        !("fields" in parsed) || !Array.isArray(parsed.fields) || parsed.fields.length>8 || Object.keys(parsed).length!==2) throw new AIProposalValidationError("invalid_shape","قصد پیام پیش‌نویس");
       const entries: [string,string][]=[];
       for (const field of parsed.fields) {
         if (!field || typeof field!=="object" || Object.keys(field).length!==2 || !fields.includes(field.key) ||
-            typeof field.value!=="string" || !field.value.trim() || field.value.length>200 || entries.some(([key])=>key===field.key)) throw new Error("Invalid draft field");
+            typeof field.value!=="string" || !field.value.trim() || field.value.length>200 || entries.some(([key])=>key===field.key)) throw new AIProposalValidationError("invalid_shape","فیلد پیش‌نویس");
         entries.push([field.key,field.value]);
       }
       return {intent:String(parsed.intent),fields:Object.fromEntries(entries)};

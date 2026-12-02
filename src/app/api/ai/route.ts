@@ -6,6 +6,7 @@ import { queryAIAssistant, chatWithAI, geminiStatus, testGemini, interpretDraftM
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
 import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startReservationFields, startCreationDraft, isEditDraft, resumeCreationDraft, draftCatalog } from "@/services/aiCreationDrafts";
+import { isCreation } from "@/services/aiCreations";
 import { mobileRequest } from "@/services/aiDraftInput";
 import { presentBusinessDetail } from "@/services/aiBusinessDetails";
 import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
@@ -135,6 +136,7 @@ export async function POST(req: Request) {
       }
       const userMessages = (body.messages as ChatMessage[]).filter(message => message.role === "user");
       const latest = userMessages.at(-1)?.content;
+      let readOnlyFallback = false;
       const customerDetail = latest?.trim().match(/^پرونده(?:ٔ)? مشتری\s+(.{2,130}?)(?:\s+(?:را|رو)\s+(?:نمایش بده|بگو))?[.!؟? ]*$/u);
       if (customerDetail) {
         const prepared = await prepareAIOperation(actor, "customer_read", { targetRef: customerDetail[1] });
@@ -199,6 +201,12 @@ export async function POST(req: Request) {
           await cancelCreationDraft(actor,body.draftId,body.draftRevision,/بیخیال/u.test(latest));
           return json({success:true,draft:null,reply:"پیش‌نویس از این گفتگو خارج شد."});
         }
+        const edit = latest.trim().match(/^ویرایش (مشتری|قرارداد|رزرو|پرسنل|تجهیز|تنظیمات)(?: را)? (?:شروع کن|انجام بده)[.! ]*$/u);
+        if (edit) {
+          const operations = {"مشتری":"customer_update","قرارداد":"contract_update","رزرو":"reservation_update","پرسنل":"personnel_update","تجهیز":"equipment_update","تنظیمات":"settings_update"} as const;
+          const operation=operations[edit[1] as keyof typeof operations];
+          return draftReply(await start(operation,operation==="customer_update" ? {_genericEdit:"yes"} : undefined));
+        }
         const mobileEdit = mobileRequest(latest);
         if (mobileEdit) return draftReply(await start("customer_update",mobileEdit));
         if (/^نیاز (?:به )?اجاره(?:ٔ)? تجهیز ثبت کن[.! ]*$/u.test(latest.trim())) return draftReply(await start("planning_rental_create"));
@@ -226,16 +234,18 @@ export async function POST(req: Request) {
             if (["answer","selection","correction","preview","continue"].includes(interpretation.intent)) {
               return draftReply(await continueCreationDraft(actor,body.draftId,latest,undefined,undefined,body.draftRevision,undefined,interpretation));
             }
+            readOnlyFallback=interpretation.intent!=="new_operation";
           } else {
             return draftReply(await continueCreationDraft(actor,body.draftId,latest,undefined,undefined,body.draftRevision));
           }
         }
       }
       advance("proposal");
-      const chatRes = await chatWithAI(body.messages, allowedProjectIds, actor.employeeId, unscoped, access, await availableAIOperations(actor), true, providerRequest);
+      const operations = (await availableAIOperations(actor)).filter(item=>!readOnlyFallback || !item.mutation);
+      const chatRes = await chatWithAI(body.messages, allowedProjectIds, actor.employeeId, unscoped, access, operations, true, providerRequest);
       advance("preparation");
-      if (chatRes.incompleteOperation && isEditDraft(chatRes.incompleteOperation)) {
-        const next=await startCreationDraft(actor,chatRes.incompleteOperation,{},body.draftId,body.draftRevision);
+      if (chatRes.incompleteOperation && (isEditDraft(chatRes.incompleteOperation) || isCreation(chatRes.incompleteOperation) || chatRes.incompleteOperation==="customer_update")) {
+        const next=await startCreationDraft(actor,chatRes.incompleteOperation,chatRes.incompleteOperation==="customer_update" ? {_genericEdit:"yes"} : {},body.draftId,body.draftRevision);
         return json({success:true,...next,reply:next.draft?.reply ?? chatRes.reply});
       }
         if (chatRes.actionProposal?.operation === "customers_list" || chatRes.actionProposal?.operation === "finance_read") {

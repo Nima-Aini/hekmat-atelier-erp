@@ -550,6 +550,17 @@ try {
  const editByName = (await askGrounded("عمادی")).confirmation;
  await confirmGrounded(editByName);
  assert.equal((await auditPool.query("SELECT mobile FROM customers WHERE name=$1",[emadi.customer.name])).rows[0].mobile,"09125559883");
+ const generic=await askGrounded("ویرایش مشتری شروع کن");
+ assert.equal(generic.draft.label,"ویرایش مشتری");
+ await askGrounded("عمادی");
+ await askGrounded("شهر");
+ const cityEdit=(await askGrounded("شیراز")).confirmation;
+ assert.ok(cityEdit?.comparison.some(row=>row.field==="شهر" && row.after==="شیراز"));
+ await confirmGrounded(cityEdit);
+ const editedProfile=await askGrounded("پرونده مشتری عمادی");
+ assert.match(editedProfile.reply,/عمادی/);
+ assert.equal((await auditPool.query("SELECT city FROM customers WHERE name=$1",[emadi.customer.name])).rows[0].city,"شیراز");
+
  await askGrounded("یه قرارداد جدید با تخفیف، بیعانه و سه قسط ثبت کن.");
  await askGrounded("عمادی");
  await askGrounded(syntheticType);

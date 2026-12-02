@@ -205,13 +205,15 @@ export async function getCreationPreview(operation: CreationOperation, provided:
         rawItems.push({ title: provided.manualTitle, quantity: 1, unitPrice: fixedMoney(moneyUnits(provided.manualAmount, "قیمت قلم دستی")) });
       }
       const subtotal = moneyUnits(calculateContractPricing(rawItems).total.toFixed(2), "جمع اقلام");
-      if (provided.discount && provided.discountPercent) throw new ApiError(422, "تخفیف را فقط به‌صورت مبلغ ثابت یا درصد مشخص کنید.");
+      if (provided.discount && provided.discountPercent) throw new ApiError(422, "تخفیف را فقط به‌صورت مبلغ ثابت یا درصد مشخص کنید.", "AI_DRAFT_DISCOUNT");
       const percent = provided.discountPercent ? moneyUnits(provided.discountPercent, "درصد") : BigInt(0);
       if (percent > BigInt(10000)) throw new ApiError(422, "درصد تخفیف حداکثر ۱۰۰ است.");
       const discount = provided.discount ? moneyUnits(provided.discount, "تخفیف") : (subtotal * percent + BigInt(5000)) / BigInt(10000);
-      if (discount > subtotal) throw new ApiError(422, "تخفیف نباید بیشتر از جمع اقلام باشد.");
+      if (discount > subtotal) throw new ApiError(422, "تخفیف نباید بیشتر از جمع اقلام باشد.", "AI_DRAFT_DISCOUNT");
       const { items, total } = calculateContractPricing(rawItems, fixedMoney(discount));
       const totalText = total.toFixed(2);
+      if (provided.expectedDeposit && moneyUnits(provided.expectedDeposit,"بیعانه")>moneyUnits(totalText,"مبلغ قرارداد"))
+        throw new ApiError(422,"بیعانه از مبلغ نهایی قرارداد بیشتر است.","AI_DRAFT_DEPOSIT");
       const plan = parseContractPlan({
         expectedDeposit: provided.expectedDeposit ?? "0",
         dueDates: typeof provided.installmentDates === "string" ? parseInstallmentDates(provided.installmentDates) : [],

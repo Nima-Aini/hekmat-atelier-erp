@@ -41,6 +41,9 @@ const questions: Record<DraftOperation, Record<string, string>> = {
 const headlines = { contract_update:"ویرایش قرارداد",reservation_update:"ویرایش رزرو",personnel_update:"ویرایش پرسنل",equipment_update:"ویرایش تجهیز",settings_update:"ویرایش تنظیمات آتلیه",planning_rental_create: "ثبت نیاز به اجاره", planning_equipment_assign: "تخصیص تجهیز", planning_personnel_assign: "تخصیص پرسنل", daily_visit_create: "ثبت مراجعه", calendar_event_create: "ثبت رویداد تقویم", customer_update: "ویرایش شماره همراه مشتری", customer_create: "ثبت مشتری", reservation_create: "ثبت رزرو", contract_create: "ثبت پیش‌قرارداد", personnel_create: "ثبت پرسنل", equipment_create: "ثبت تجهیز" };
 
 type Draft = { id: string; operation: DraftOperation; values: Record<string, string>; revision: string };
+const usesGenericEditor = (draft: Draft) => isEditDraft(draft.operation) || (draft.operation === "customer_update" && draft.values._genericEdit === "yes");
+const editTarget = (operation: DraftOperation) => operation === "customer_update" ? "customer" : isEditDraft(operation) ? editKinds[operation] : null;
+
 export function recognizeCreation(text: string): CreationOperation | undefined {
   const clean = normalizeBusinessText(text);
   if (!/ثبت|ایجاد|بساز|اضافه/.test(clean) || !/جدید|تازه/.test(clean) || /نکن|نمی خواهم|^(?:آیا|چرا|چطور|چگونه)/u.test(clean)) return;
@@ -64,9 +67,10 @@ async function loadDraft(actor: EmployeeContext) {
   return { id: row.id, operation: row.operation, values: row.parameters, revision: row.revision };
 }
 async function fieldsForDraft(draft: Draft) {
-  const fields = { ...questions[draft.operation] };
-  if (isEditDraft(draft.operation)) {
-    if (!editKinds[draft.operation]) delete fields.targetRef;
+  const generic = usesGenericEditor(draft);
+  const fields: Record<string,string> = { ...(generic ? editQuestions : questions[draft.operation]) };
+  if (generic) {
+    if (!editTarget(draft.operation)) delete fields.targetRef;
     const inputs=operationSchema(draft.operation)?.input ?? {};
     const field=draft.values.editField;
     if (field && inputs[field]) fields.editValue = `مقدار جدید «${inputs[field].label}» چیست؟`;
@@ -92,7 +96,7 @@ async function fieldsForDraft(draft: Draft) {
     }
     if (draft.values._discount && !draft.values.discountPercent) fields.discount = "مبلغ تخفیف چقدر است؟ می‌توانید درصد را هم بگویید.";
     if (draft.values._deposit) fields.expectedDeposit = "مبلغ بیعانهٔ موردانتظار چقدر است؟";
-    if (draft.values.installmentCount) fields.installmentDates = "سررسید اقساط را مشخص کنید. مثلاً «هر ماه همین روز».";
+    if (draft.values.installmentCount) fields.installmentDates = "سررسید اقساط را مشخص کنید. مثلاً «هر ماه همین روز». برای ماه کوتاه‌تر، آخرین روز ماه در نظر گرفته می‌شود.";
   }
   if (["reservation_create","contract_create"].includes(draft.operation) && draft.values._day && !draft.values._time) {
     fields.date = "ساعت چند؟";
@@ -184,7 +188,7 @@ function draftView(draft: Draft, message?: string, choices?: DraftChoice[], fiel
     label:labels[key] ?? (key==="_day" ? "روز" : "ساعت"), value:key==="date" && value.includes("T") ? new Date(value).toLocaleString("fa-IR",{timeZone:"Asia/Tehran"}) : value,
   }));
   const reply = missing === "mobile" && draft.operation === "customer_update" && draft.values._customerId ? "مشتری پیدا شد. شماره همراه جدید را وارد کنید." : missing ? fields[missing] : "اطلاعات لازم جمع شده است. پیش‌نمایش را بررسی کنید.";
-  return { id: draft.id, revision:draft.revision, label: headlines[draft.operation], summary, missing: missing ? fields[missing] : null, choices, reply: message ?? reply };
+  return { id: draft.id, revision:draft.revision, label: usesGenericEditor(draft) && draft.operation==="customer_update" ? "ویرایش مشتری" : headlines[draft.operation], summary, missing: missing ? fields[missing] : null, choices, reply: message ?? reply };
 }
 export async function activeCreationDraft(actor: EmployeeContext) {
   assertAIAdministrator(actor);
@@ -363,7 +367,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
         await contractTypeSelection(value);
         if (values[key]!==value) for (const field of Object.keys(values)) if (field.startsWith("meta:")) delete values[field];
       }
-      if (isEditDraft(draft.operation)) {
+      if (usesGenericEditor(draft)) {
         const input = operationSchema(draft.operation)?.input ?? {};
         if (key==="editField") {
           const field=Object.entries(input).find(([,candidate])=>normalizeBusinessText(candidate.label)===normalizeBusinessText(value));
@@ -373,7 +377,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
           continue;
         }
         if (key==="targetRef") {
-          const kind=editKinds[draft.operation];
+          const kind=editTarget(draft.operation);
           const matches=kind ? await findAIReferenceMatches(kind,"رکورد هدف",undefined,value) : [];
           if (matches.length!==1) throw new ApiError(422,matches.length ? "چند رکورد پیدا شد. نام یا شمارهٔ دقیق را بنویسید." : "رکورد پیدا نشد. نام یا شمارهٔ دیگری بنویسید.");
           values._targetId=matches[0].id;
@@ -428,7 +432,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
     const inputs=Object.fromEntries(Object.entries(draft.values).filter(([key]) => !key.startsWith("meta:") && !key.startsWith("_") && key !== "installmentCount"));
     if (draft.operation==="contract_create" && draft.values._catalog) inputs.catalogIds=draft.values._catalog;
     if (draft.values._customerId) { delete inputs.customerRef; inputs.customerId=draft.values._customerId; }
-    const proposal = isEditDraft(draft.operation)
+    const proposal = usesGenericEditor(draft)
       ? { ...(draft.values._targetId ? {targetId:draft.values._targetId} : {}), input:{[draft.values.editField]:draft.values.editValue} }
       : draft.operation === "customer_update" ? { targetId: draft.values._customerId, input: { mobile: draft.values.mobile } }
       : { input: draft.operation === "contract_create" ? {
@@ -439,7 +443,20 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
     await db.execute(sql`DELETE FROM atelier_ai_actions WHERE id=${draft.id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='conversation_preparing'`);
     return { draft: null, ...prepared };
   } catch (error) {
-    const restored=await db.execute(sql`UPDATE atelier_ai_actions SET status='conversation_draft' WHERE id=${draft.id}::uuid
+    if (error instanceof ApiError) {
+      const badField = error.code==="AI_DRAFT_DISCOUNT" ? (draft.values.discountPercent ? "discountPercent" : "discount")
+        : error.code==="AI_DRAFT_DEPOSIT" ? "expectedDeposit"
+        : error.code==="AI_CATALOG_SELECTION" ? "itemRef"
+        : usesGenericEditor(draft) && [400,422].includes(error.status) ? "editValue"
+        : draft.operation==="customer_update" && error.status===400 ? "mobile" : undefined;
+      if (badField) {
+        delete draft.values[badField];
+        draft.values._invalid=badField;
+        if (badField==="discountPercent") draft.values._discount="yes";
+        if (badField==="itemRef") delete draft.values._catalog;
+      }
+    }
+    const restored=await db.execute(sql`UPDATE atelier_ai_actions SET status='conversation_draft', parameters=${JSON.stringify(draft.values)}::jsonb WHERE id=${draft.id}::uuid
       AND actor_id=${actor.employeeId}::uuid AND status='conversation_preparing' RETURNING xmin::text AS revision`);
     draft.revision=String(restored.rows[0]?.revision);
     if (error instanceof AmbiguousAIReference && error.kind === "customer") {
@@ -451,6 +468,6 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
       const options = await reservationAlternatives(draft);
       if (options.length) return { draft: draftView(draft, "در این زمان رزرو فعال یا تداخل منابع وجود دارد. گزینه‌های زیر در برنامهٔ رزرو و منابع تداخل ندارند.", options) };
     }
-    return { draft: draftView(draft, `${error.message} می‌توانید مقدار موردنظر را در گفتگو اصلاح کنید.`, undefined,fields) };
+    return { draft: draftView(draft, `${error.message} مقدار تازه را وارد کنید.`, undefined,await fieldsForDraft(draft)) };
   }
 }
