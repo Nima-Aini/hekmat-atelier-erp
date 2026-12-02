@@ -3,7 +3,7 @@ import { Pool } from "pg";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
+const { chromium, request: playwrightRequest } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
 const base = process.env.UX_BASE_URL || "http://127.0.0.1:3310";
 if (!['127.0.0.1', 'localhost'].includes(new URL(base).hostname) || process.env.UX_DISPOSABLE_DATABASE !== "true") throw new Error("Browser mutation checks require an explicitly disposable local database.");
 if (!process.env.UX_ADMIN_USERNAME || !process.env.UX_ADMIN_PASSWORD) throw new Error("Explicit disposable administrator credentials are required.");
@@ -513,13 +513,13 @@ try {
  assert.equal((await (await ai("operation_status", { confirmationId: expired.confirmationId })).json()).status, "expired");
  assert.equal((await (await ai("execute_action", { confirmationId: expired.confirmationId, confirmed: true })).json()).code, "AI_CONFIRMATION_EXPIRED");
  assert.equal(await customerCity(), beforeCity);
- const unauthenticated = await browser.newContext();
+ const unauthenticated = await playwrightRequest.newContext();
  try {
-  const response = await unauthenticated.request.post(`${base}/api/ai`, {
+  const response = await unauthenticated.post(`${base}/api/ai`, {
    data: { action: "operation_status", confirmationId: expired.confirmationId }, maxRedirects: 0,
   });
   assert.ok([401, 403, 307, 308].includes(response.status()), `Anonymous status endpoint returned ${response.status()}`);
- } finally { await unauthenticated.close(); }
+ } finally { await unauthenticated.dispose(); }
 
  const stale = (await (await propose("تبریز")).json()).confirmation;
  const competingChange = await page.request.put(`${base}/api/atelier/customers/${customerId}`, { data: { city: "کرج" } });
