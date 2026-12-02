@@ -289,13 +289,14 @@ try {
  });
  assert.ok(duplicateFixture.ok(), await duplicateFixture.text());
  await askGrounded("رزرو جدید ثبت کن");
- await askGrounded("برای سارا محمدی، ۱۴۱۵/۰۳/۲۲ ساعت ۴ عصر");
- const ambiguous = await askGrounded("رزرو آزمایشی انتخاب مشتری");
+ const ambiguous = await askGrounded("برای سارا محمدی، ۱۴۱۵/۰۳/۲۲ ساعت ۴ عصر");
  assert.equal(ambiguous.draft.choices.length, 2);
  const choiceResponse = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "draft_choice");
  await page.getByRole("button", { name: /سارا محمدی پایان شماره ۳۳۳۱|سارا محمدی پایان شماره 1331/ }).click();
  const choice = await (await choiceResponse).json();
- assert.ok(choice.confirmation?.comparison.some(row => row.after === "09125551331"));
+ assert.ok(choice.draft.summary.some(row=>row.value==="سارا محمدی"));
+ const selected=(await askGrounded("رزرو آزمایشی انتخاب مشتری")).confirmation;
+ assert.ok(selected?.comparison.some(row => row.after === "09125551331"));
  await page.getByRole("button", { name: "لغو", exact: true }).click();
  await page.getByRole("button", { name: "تأیید و اعمال تغییرات", exact: true }).waitFor({ state: "hidden" });
  assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_reservations WHERE title=$1", ["رزرو آزمایشی انتخاب مشتری"])).rows[0].count, 0);

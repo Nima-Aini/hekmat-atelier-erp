@@ -320,6 +320,9 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
         if (packageCorrection && draft.operation==="contract_create") updates.itemRef=packageCorrection[1];
         const safeShort = clean.length <= 180 && !/[؟?]|^(?:آیا|چرا|چطور|چند|کدام|سلام|ممنون|لطفا بگو)|چیا|چی داریم|به من بگو|نمایش بده|ثبت کن|ایجاد کن|تغییر بده/u.test(clean);
         if (!Object.keys(updates).length && current && safeShort && !interpreted) {
+          if (current==="customerRef" && values.customerRef && !values._customerId && !naturalCorrection
+            && (await findAIReferenceMatches("customer","مشتری",undefined,values.customerRef)).length>1)
+            return {draft:await customerDraftView(draft,fields)};
           const short=clean.replace(/^(?:نه[،, ]+)?منظورم\s+/u,"").replace(/\s+بود$/u,"");
           if (current==="date" && ["reservation_create","contract_create"].includes(draft.operation)) return {draft:draftView(draft,fields.date,undefined,fields)};
           updates[current]=current==="customerRef" ? customerReference(short) : current==="title" ? short.replace(/^برای\s+/u,"") : short;
