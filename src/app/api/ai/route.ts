@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, apiError, assertUuidWithMessage } from "@/lib/apiError";
 import { NextResponse } from "next/server";
-import { assertAIAdministrator, getEmployeeContext } from "@/services/access";
-import { queryAIAssistant, chatWithAI, explainAIReadResult, geminiStatus, testGemini } from "@/services/ai";
+import { assertAIAdministrator, canAccessPermission, getEmployeeContext } from "@/services/access";
+import { queryAIAssistant, chatWithAI, geminiStatus, testGemini, type ChatMessage } from "@/services/ai";
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
+import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startCreationDraft } from "@/services/aiCreationDrafts";
+import { presentBusinessDetail } from "@/services/aiBusinessDetails";
+import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
+import { moneyUnits, fixedMoney } from "@/lib/contractPaymentPlan";
+import { managementReports } from "@/lib/aiBusinessContract";
+import { toLatinDigits } from "@/lib/dateUtils";
 import { geminiRequest } from "@/services/geminiRouter";
 
 export async function POST(req: Request) {
@@ -26,6 +32,18 @@ export async function POST(req: Request) {
     advance("request");
     const body = await req.json().catch(() => { throw new ApiError(400, "درخواست دستیار معتبر نیست.", "AI_REQUEST_INVALID"); });
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "درخواست دستیار معتبر نیست.");
+    if (body.action === "draft_status") return json({ success: true, draft: await activeCreationDraft(actor) });
+    if (body.action === "draft_choice") {
+      assertUuidWithMessage(body.draftId);
+      if (body.timeOption === undefined) assertUuidWithMessage(body.customerId);
+      else if (typeof body.timeOption !== "string" || body.timeOption.length > 40) throw new ApiError(400, "زمان پیشنهادی معتبر نیست.");
+      const next = await continueCreationDraft(actor, body.draftId, "", body.customerId, body.timeOption);
+      return json({ success: true, ...next, reply: next.draft?.reply ?? "پیش‌نمایش آماده است." });
+    }
+    if (body.action === "draft_cancel") {
+      await cancelCreationDraft(actor);
+      return json({ success: true });
+    }
     if (body.action === "operations") return json({ success: true, operations: await availableAIOperations(actor) });
     if (body.action === "provider_status") return json({ success: true, provider: geminiStatus() });
     if (body.action === "test_provider") {
@@ -52,8 +70,45 @@ export async function POST(req: Request) {
     if (body.projectId != null) assertUuidWithMessage(body.projectId, "شناسه محدوده پروژه معتبر نیست.", "AI_PROJECT_ID_INVALID");
     const allowedProjectIds = body.projectId ? [body.projectId] : null;
     const unscoped = allowedProjectIds === null;
-    const access = { finance: true, wages: true };
+    const access = {
+      finance: await canAccessPermission(actor, "studio.finance.view", body.projectId),
+      wages: await canAccessPermission(actor, "studio.personnel.finance.view", body.projectId),
+    };
 
+    if ((body.action === "business_page" || body.action === "business_view") && body.kind === "view") {
+      const page = body.action === "business_view" ? 1 : body.page;
+      if (!Number.isInteger(page) || page < 1 || page > 10000 || typeof body.operation !== "string" ||
+          !isAIReadOperation(body.operation) || typeof body.question !== "string" || body.question.length > 12000) {
+        throw new ApiError(400, "درخواست مشاهده معتبر نیست.");
+      }
+      const parameters = body.parameters ?? {};
+      if (body.operation === "customers_list" || body.operation === "finance_read") {
+        const read = body.operation === "customers_list"
+          ? { kind: "customers" as const, search: typeof parameters?.query?.search === "string" ? parameters.query.search.slice(0, 200) : undefined }
+          : { kind: "finance" as const, period: body.question };
+        const business = await readBusinessInformation(actor, read, allowedProjectIds, page);
+        return json({ success: true, reply: business.reply, business });
+      }
+      const paged = ["projects_list","personnel_list","equipment_list"].includes(body.operation);
+      const full = paged ? { ...parameters, query: { ...parameters.query, page: String(page), pageSize: "20" } } : parameters;
+      const prepared = await prepareAIOperation(actor, body.operation, full);
+      const read = { kind: "view" as const, operation: body.operation, parameters, question: body.question };
+      const business = presentBusinessDetail(body.operation, "result" in prepared ? prepared.result : undefined, body.question, page, read);
+      if (!business) throw new ApiError(422, "نتیجهٔ این خواندن قالب قابل نمایش ندارد.");
+      return json({ success: true, reply: business.reply, business });
+    }
+    if (body.action === "business_page") {
+      const read = body.kind === "customers" && (body.search == null || typeof body.search === "string" && body.search.length <= 200)
+        ? { kind: "customers" as const, search: body.search as string | undefined }
+        : body.kind === "finance" && typeof body.period === "string" && body.period.length <= 12000 ? { kind: "finance" as const, period: body.period }
+        : body.kind === "management" && managementReports.includes(body.report) && typeof body.period === "string" && body.period.length <= 12000
+          ? { kind: "management" as const, report: body.report as typeof managementReports[number], period: body.period }
+        : body.kind === "debtors" ? { kind: "debtors" as const }
+          : isBusinessCollection(body.kind) && (body.filter === undefined || ["today", "tomorrow", "upcoming", "active", "signed", "draft", "cancelled", "maintenance"].includes(body.filter))
+            ? { kind: body.kind, filter: body.filter as string | undefined } : null;
+      if (!read || !Number.isInteger(body.page) || body.page < 1 || body.page > 10000) throw new ApiError(400, "صفحهٔ درخواستی معتبر نیست.");
+      return json({ success: true, business: await readBusinessInformation(actor, read, allowedProjectIds, body.page) });
+    }
     if (body.action === "chat") {
       if (!Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 50 ||
         body.messages.some((message: unknown) => {
@@ -63,14 +118,101 @@ export async function POST(req: Request) {
         })) {
         throw new ApiError(400, "لیست پیام‌های گفتگو الزامی است.", "AI_MESSAGE_REQUIRED");
       }
+      const userMessages = (body.messages as ChatMessage[]).filter(message => message.role === "user");
+      const latest = userMessages.at(-1)?.content;
+      const customerDetail = latest?.trim().match(/^پرونده(?:ٔ)? مشتری\s+(.{2,130}?)(?:\s+(?:را|رو)\s+(?:نمایش بده|بگو))?[.!؟? ]*$/u);
+      if (customerDetail) {
+        const prepared = await prepareAIOperation(actor, "customer_read", { targetRef: customerDetail[1] });
+        const business = presentBusinessDetail("customer_read", "result" in prepared ? prepared.result : undefined, "", 1, {kind:"view",operation:"customer_read",parameters:{targetRef:customerDetail[1]},question:""});
+        if (business) return json({ success: true, reply: business.reply, business });
+      }
+      const requestedRead = typeof latest === "string" && !/ثبت کن|ویرایش کن|حذف کن|تغییر بده/.test(latest)
+        ? /رویدادهای تقویم/.test(latest) ? "calendar_events_list" : /^تقویم/.test(latest) && !/ظرفیت|بار کاری|شلوغ|تراکم/.test(latest) ? "calendar_read" : /فهرست برنامه.ریزی|لیست برنامه.ریزی/.test(latest) ? "planning_list"
+          : /فهرست مراجعات|لیست مراجعات/.test(latest) ? "daily_visits_list" : /تنظیمات کسب.وکار/.test(latest) ? "settings_read" : undefined
+        : undefined;
+      if (requestedRead) {
+        const prepared = await prepareAIOperation(actor, requestedRead, {});
+        const business = presentBusinessDetail(requestedRead, "result" in prepared ? prepared.result : undefined, latest ?? "", 1,
+          { kind: "view", operation: requestedRead, parameters: {}, question: latest ?? "" });
+        if (business) return json({ success: true, reply: business.reply, business });
+      }
+      const followPreviousList = typeof latest === "string" && /همه.*(?:یه|یک) صفحه/.test(latest);
+      const read = typeof latest === "string" ? recognizeBusinessRead(followPreviousList ? userMessages.at(-2)?.content ?? latest : latest) : undefined;
+      if (read) {
+        advance("business_read");
+        const business = await readBusinessInformation(actor, read, allowedProjectIds);
+        return json({ success: true, reply: business.reply, business });
+      }
+      if (typeof latest === "string") {
+        const installment = latest.trim().match(/^دریافت قسط ([^؛]+)؛ قرارداد: ([^؛]+)؛ مبلغ: ([^؛]+)؛ حساب: ([^؛]+)؛ روش: ([a-z_]+)$/u);
+        if (installment) {
+          const prepared = await prepareAIOperation(actor, "installment_pay", { targetRef: installment[2],
+            input: { installmentRef: "قسط " + toLatinDigits(installment[1]), amount: Number(fixedMoney(moneyUnits(installment[3], "مبلغ دریافت"))), accountRef: installment[4], paymentMethod: installment[5] } });
+          return json({ success: true, reply: "پیش‌نمایش دریافت قسط آماده است.", ...prepared });
+        }
+        const withReceipt = latest.trim().match(/^(?:پیش[‌ -]?)?قرارداد\s+(\S+)\s+(?:را|رو)\s+(?:تأیید|تایید) کن؛ دریافت بیعانه: ([^؛]+)؛ حساب: ([^؛]+)؛ روش: ([a-z_]+)$/u);
+        if (withReceipt) {
+          const prepared = await prepareAIOperation(actor, "contract_approve", { targetRef: withReceipt[1],
+            input: { depositReceipt: withReceipt[2], accountRef: withReceipt[3], paymentMethod: withReceipt[4] } });
+          return json({ success: true, reply: "پیش‌نمایش تأیید و ثبت دریافت آماده است.", ...prepared });
+        }
+        const approval = latest.trim().match(/^(?:پیش[‌ -]?)?قرارداد\s+([^\s]+)\s+(?:را|رو)\s+(?:تأیید|تایید) کن[.! ]*$/u);
+        if (approval) {
+          const prepared = await prepareAIOperation(actor, "contract_approve", { targetRef: approval[1] });
+          return json({ success: true, reply: "پیش‌نمایش تأیید پیش‌قرارداد آماده است.", ...prepared });
+        }
+        const cancellation = latest.trim().match(/^قرارداد\s+([^\s]+)\s+(?:را|رو)\s+باطل کن[.، ]*\s*(?:به دلیل|دلیل[:：])\s*(.{3,2000})$/u);
+        if (cancellation) {
+          const prepared = await prepareAIOperation(actor, "contract_cancel", { targetRef: cancellation[1], input: { reason: cancellation[2] } });
+          return json({ success: true, reply: "پیش‌نمایش ابطال و آثار مالی آماده است.", ...prepared });
+        }
+        const reservationEdit = latest.trim().match(/^زمان رزرو\s+(.+?)\s+(?:را|رو)\s+به\s+(.+?)\s+تغییر بده[.! ]*$/u);
+        if (reservationEdit) {
+          const prepared = await prepareAIOperation(actor, "reservation_update", { targetRef: reservationEdit[1], input: { date: reservationEdit[2] } });
+          return json({ success: true, reply: "پیش‌نمایش تغییر زمان رزرو آماده است.", ...prepared });
+        }
+        const mobileEdit = latest.trim().match(/^(?:شماره تماس|شماره همراه|شماره موبایل)\s+(?:مشتری\s+)?(.{2,100}?)\s+(?:را|رو)\s+تغییر بده[.! ]*$/u);
+        if (mobileEdit) {
+          const draft = await startCreationDraft(actor, "customer_update", { customerRef: mobileEdit[1] });
+          return json({ success: true, draft, reply: draft.reply });
+        }
+        if (/^نیاز (?:به )?اجاره(?:ٔ)? تجهیز ثبت کن[.! ]*$/u.test(latest.trim())) {
+          const draft = await startCreationDraft(actor, "planning_rental_create");
+          return json({ success: true, draft, reply: draft.reply });
+        }
+        const assignment = latest.trim().match(/^تخصیص (تجهیز|پرسنل) ثبت کن[.! ]*$/u);
+        if (assignment) {
+          const draft = await startCreationDraft(actor, assignment[1] === "تجهیز" ? "planning_equipment_assign" : "planning_personnel_assign");
+          return json({ success: true, draft, reply: draft.reply });
+        }
+        const creation = recognizeCreation(latest);
+        if (creation === "contract_create" && /برای|مبلغ|میلیون|بیعانه|تخفیف/.test(latest)) {
+          const draft = await startCreationDraft(actor, creation, startContractFields(latest));
+          return json({ success: true, draft, reply: draft.reply });
+        }
+        if (creation && /^(?:لطفا[ً]?\s*)?(?:یه |یک )?(?:پیش[‌ -]?)?(?:مشتری|رزرو|قرارداد|پرسنل|همکار|تجهیز|مراجعه|رویداد) (?:جدید|تازه) (?:ثبت|ایجاد|اضافه) کن(?: خب)?[.!؟? ]*$/.test(latest.trim())) {
+          const draft = await startCreationDraft(actor, creation);
+          return json({ success: true, draft, reply: draft.reply });
+        }
+        if (typeof body.draftId === "string" && !creation && !/[؟?]|چند|کدام|را نشان|را نمایش|را بگو|تغییر بده|ویرایش کن|حذف کن|ثبت کن|ایجاد کن|^سلام$|^ممنون$/.test(latest)) {
+          const next = await continueCreationDraft(actor, body.draftId, latest);
+          if (next) return json({ success: true, ...next, reply: next.draft?.reply ?? "پیش‌نمایش آماده است." });
+        }
+      }
       advance("proposal");
       const chatRes = await chatWithAI(body.messages, allowedProjectIds, actor.employeeId, unscoped, access, await availableAIOperations(actor), true, providerRequest);
       advance("preparation");
+        if (chatRes.actionProposal?.operation === "customers_list" || chatRes.actionProposal?.operation === "finance_read") {
+          const business = await readBusinessInformation(actor, chatRes.actionProposal.operation === "customers_list"
+            ? { kind: "customers", search: chatRes.actionProposal.parameters.query?.search }
+            : { kind: "finance", period: latest ?? "" }, allowedProjectIds);
+          return json({ success: true, reply: business.reply, business });
+        }
       const prepared = chatRes.actionProposal ? await prepareAIOperation(actor, chatRes.actionProposal.operation, chatRes.actionProposal.parameters) : {};
       if (chatRes.actionProposal && isAIReadOperation(chatRes.actionProposal.operation) && "result" in prepared) {
-        advance("explanation");
-        const answer = await explainAIReadResult(body.messages, chatRes.actionProposal.operation, prepared.result, providerRequest);
-        return json({ success: true, ...answer });
+        const business = presentBusinessDetail(chatRes.actionProposal.operation, prepared.result, latest ?? "", 1, {kind:"view", ...chatRes.actionProposal, question:latest ?? ""});
+        if (business) return json({ success: true, reply: business.reply, business });
+        throw new ApiError(422, "نتیجهٔ این خواندن قالب قابل نمایش ندارد. بخش مربوطه را در سامانه باز کنید.");
       }
       return json({ success: true, reply: chatRes.reply, modelUsed: chatRes.modelUsed, ...prepared });
     }
@@ -81,10 +223,18 @@ export async function POST(req: Request) {
     }
 
     advance("analysis");
+    const read = recognizeBusinessRead(body.question);
+    if (read) {
+      const business = await readBusinessInformation(actor, read, allowedProjectIds);
+      return json({ success: true, result: { answer: business.reply, facts: [], recommendations: [], business } });
+    }
     const result = await queryAIAssistant(body.question, allowedProjectIds, actor.employeeId, unscoped, access, providerRequest);
     return json({ success: true, result });
   } catch (error) {
-    console.warn("ai.request_failed", { requestId, stage, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "UNEXPECTED" });
+    const cause = error instanceof Error ? error.cause : undefined;
+    const sqlState = cause && typeof cause === "object" && "code" in cause && typeof cause.code === "string" && /^[0-9A-Z]{5}$/.test(cause.code)
+      ? cause.code : undefined;
+    console.warn("ai.request_failed", { requestId, stage, code: error instanceof ApiError ? error.code || `HTTP_${error.status}` : "UNEXPECTED", sqlState });
     const response = apiError(error instanceof ApiError ? error
       : new ApiError(500, "درخواست دستیار انجام نشد. دوباره تلاش کنید.", "AI_UNEXPECTED_ERROR"), `AI ${stage}`);
     const body = await response.json();

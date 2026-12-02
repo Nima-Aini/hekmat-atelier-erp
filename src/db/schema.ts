@@ -1136,6 +1136,7 @@ export const equipmentReservations = pgTable("equipment_reservations", {
   studioProjectId: uuid("studio_project_id").references(() => studioProjects.id, { onDelete: "cascade" }),
   assignedPersonnelId: uuid("assigned_personnel_id").references(() => studioPersonnel.id, { onDelete: "set null" }),
   contractItemId: uuid("contract_item_id").references(() => studioContractItems.id, { onDelete: "cascade" }),
+  studioReservationId: uuid("studio_reservation_id"),
   reservedFrom: timestamp("reserved_from").notNull(),
   reservedTo: timestamp("reserved_to").notNull(),
   status: text("status").default("reserved").notNull(), // reserved, checked_out, returned_safe, damaged, cancelled
@@ -1281,6 +1282,7 @@ export const studioReservations = pgTable("studio_reservations", {
   id: uuid("id").defaultRandom().primaryKey(),
   title: text("title").notNull(),
   reservedAt: timestamp("reserved_at").notNull(),
+  reservedUntil: timestamp("reserved_until"),
   price: numeric("price", { precision: 15, scale: 2 }).default("0").notNull(),
   paidAmount: numeric("paid_amount", { precision: 15, scale: 2 }).default("0").notNull(),
   customerName: text("customer_name").notNull(),

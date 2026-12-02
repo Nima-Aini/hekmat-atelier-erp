@@ -1,10 +1,17 @@
 import type { AIConfirmation, AIConfirmationStatus } from "./aiActionContract";
 
+import type { BusinessResult } from "./aiBusinessContract";
+
 type ProviderStatus = { configured: boolean; automatic: boolean; lastModel: string | null; lastSuccess: string | null };
+export type DraftView = { id: string; label: string; reply: string; choices?: { id: string; label: string; hint: string; kind?: "time" }[] };
 type AIResponses = {
-  chat: { reply: string; modelUsed?: string; confirmation?: AIConfirmation; result?: unknown };
-  analysis: { result: { answer: string; facts: string[]; recommendations: string[] } };
-  execute_action: { outcome: { verified: true; label: string } };
+  draft_choice: { draft?: DraftView | null; reply: string; confirmation?: AIConfirmation };
+  draft_status: { draft: DraftView | null };
+  draft_cancel: Record<string, never>;
+  chat: { reply: string; modelUsed?: string; confirmation?: AIConfirmation; draft?: DraftView | null; business?: BusinessResult };
+  analysis: { result: { answer: string; facts: string[]; recommendations: string[]; business?: BusinessResult } };
+  business_page: { business: BusinessResult };
+  execute_action: { outcome: { verified: true; label: string; summary?: string } };
   cancel_action: Record<string, never>;
   operation_status: { status: AIConfirmationStatus };
   provider_status: { provider: ProviderStatus };
@@ -19,6 +26,10 @@ const strings = (value: unknown) => Array.isArray(value) && value.every(item => 
 
 function validResponse(action: AIAction, data: Record<string, unknown>) {
   switch (action) {
+    case "draft_status": return data.draft === null || typeof object(data.draft)?.reply === "string";
+    case "draft_cancel": return data.success === true;
+    case "business_page": return typeof object(data.business)?.reply === "string";
+    case "draft_choice":
     case "chat": {
       const preview = object(data.confirmation);
       return typeof data.reply === "string" && (data.modelUsed === undefined || typeof data.modelUsed === "string") &&

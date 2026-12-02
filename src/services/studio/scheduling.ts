@@ -1,5 +1,5 @@
 import { and, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
-import { equipmentReservations, studioCalendarEvents, studioEquipment } from "@/db/schema";
+import { equipmentReservations, studioCalendarEvents, studioEquipment, studioPlanningPersonnel, studioReservations } from "@/db/schema";
 import { ApiError, assertUuid } from "@/lib/apiError";
 import type { Transaction } from "@/services/product";
 
@@ -45,6 +45,7 @@ export async function assertPersonnelScheduleAvailable(
   end: Date,
   excludeEventId?: string,
   excludeReservationId?: string,
+  excludeStudioReservationId?: string,
 ) {
   assertUuid(personnelId);
   const eventFilters = [
@@ -67,5 +68,31 @@ export async function assertPersonnelScheduleAvailable(
     .from(equipmentReservations)
     .where(and(...reservationFilters))
     .limit(1);
+  await assertPersonnelReservationAvailable(tx, personnelId, start, end, excludeStudioReservationId);
   if (eventConflict || reservationConflict) { console.warn("scheduling.personnel_conflict", { personnelId, eventId: eventConflict?.id || null, reservationId: reservationConflict?.id || null }); throw new ApiError(409, "پرسنل در بازه انتخاب‌شده برنامه فعال دیگری دارد.", "PERSONNEL_SCHEDULE_CONFLICT"); }
+}
+
+
+export async function assertPersonnelReservationAvailable(tx: Transaction, personnelId: string, start: Date, end: Date, excludedId?: string) {
+  const [reservation] = await tx.select({ id: studioReservations.id }).from(studioReservations).where(and(
+    eq(studioReservations.assignedPersonnelId, personnelId), ne(studioReservations.status, "cancelled"),
+    lt(studioReservations.reservedAt, end), gt(studioReservations.reservedUntil, start),
+    excludedId ? ne(studioReservations.id, excludedId) : undefined,
+  )).limit(1);
+  if (reservation) throw new ApiError(409, "پرسنل در این بازه به رزرو دیگری اختصاص دارد.", "PERSONNEL_SCHEDULE_CONFLICT");
+}
+
+export async function assertReservationResources(tx: Transaction, personnelId: string | null, equipmentIds: string[], start: Date, end: Date, studioReservationId?: string) {
+  for (const equipmentId of equipmentIds) {
+    const [existing] = studioReservationId ? await tx.select({ id: equipmentReservations.id }).from(equipmentReservations)
+      .where(and(eq(equipmentReservations.studioReservationId, studioReservationId), eq(equipmentReservations.equipmentId, equipmentId))).limit(1) : [];
+    await assertEquipmentScheduleAvailable(tx, equipmentId, start, end, existing?.id);
+  }
+  if (!personnelId) return;
+  await assertPersonnelScheduleAvailable(tx, personnelId, start, end, undefined, undefined, studioReservationId);
+  const [plan] = await tx.select({ id: studioPlanningPersonnel.id }).from(studioPlanningPersonnel).where(and(
+    eq(studioPlanningPersonnel.personnelId, personnelId), eq(studioPlanningPersonnel.status, "active"),
+    lt(studioPlanningPersonnel.startsAt, end), gt(studioPlanningPersonnel.endsAt, start),
+  )).limit(1);
+  if (plan) throw new ApiError(409, "پرسنل در این بازه به برنامهٔ دیگری اختصاص دارد.", "PERSONNEL_SCHEDULE_CONFLICT");
 }

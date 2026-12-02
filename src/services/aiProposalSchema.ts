@@ -15,6 +15,8 @@ const sourceFields = {
   sourceRef: str("شماره قرارداد یا عنوان منبع دریافت"),
   sourceId: identifier("شناسه منبع دریافت"),
 };
+const assignmentFields = { contractRef: req("شماره قرارداد"), itemRef: req("عنوان آیتم قرارداد"), resourceRef: req("نام تجهیز یا پرسنل"),
+  start: req("تاریخ و ساعت شروع", 100), end: req("تاریخ و ساعت پایان", 100) };
 const accountFields = { accountRef: str("نام دقیق یا کد حساب"), accountId: identifier("شناسه حساب") };
 const paymentMethod: Field = { ...str("روش دریافت یا پرداخت"), values: ["card_transfer", "cash", "pos", "bank_transfer", "online", "other"] };
 
@@ -25,24 +27,46 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   reservation_read: { target: "رزرو", dated: true }, reservations_list: {},
   personnel_read: { target: "پرسنل" }, personnel_list: { query: { ...paging, status: str("وضعیت"), primaryRole: str("نقش کاری") } },
   equipment_read: { target: "تجهیز" }, equipment_list: { query: { ...paging, category: str("دسته"), healthStatus: str("وضعیت سلامت"), locationType: str("محل تجهیز") } },
+  planning_equipment_assign: { input: assignmentFields },
+  planning_personnel_assign: { input: { ...assignmentFields, wage: req("دستمزد توافق‌شده به تومان", 32) } },
+  planning_rental_create: { input: { contractRef: req("شماره قرارداد"), itemRef: req("عنوان آیتم قرارداد"), itemTitle: req("نام تجهیز اجاره‌ای", 160),
+    supplierName: req("نام اجاره‌دهنده", 180), start: req("تاریخ و ساعت تحویل تجهیز", 100), end: req("تاریخ و ساعت بازگشت تجهیز", 100),
+    estimatedCost: req("برآورد هزینهٔ اجاره به تومان", 60), notes: note } },
   planning_list: {}, daily_visits_list: { query: { ...paging, ...dateRange, payment: str("وضعیت پرداخت") } },
-  reports_read: {}, calendar_read: {},
+  reports_read: {}, calendar_read: {}, calendar_events_list: { query: { from: str("شروع بازه به قالب ISO 8601"), to: str("پایان بازه به قالب ISO 8601") } },
   finance_read: { query: { reportFrom: str("از تاریخ"), reportTo: str("تا تاریخ"), reportPaymentType: str("نوع تراکنش") } },
   settings_read: {},
   settings_update: { input: { name: str("نام آتلیه"), phone: str("تلفن آتلیه", 50, true), address: str("آدرس آتلیه", 2000, true), printInfo: str("اطلاعات سربرگ", 2000, true) } },
+  calendar_event_create: { input: { title: req("عنوان رویداد", 180), start: req("تاریخ و ساعت شروع", 100), end: req("تاریخ و ساعت پایان", 100), eventType: req("نوع رویداد", 80) } },
+  daily_visit_create: { input: { customerRef: req("نام یا شماره مشتری"), title: req("عنوان یا آیتم فعال مراجعه", 180), date: req("تاریخ و ساعت مراجعه", 100), notes: note } },
+  customer_create: { input: { name: req("نام مشتری", 180), mobile: req("شماره همراه", 32) } },
+  reservation_create: { input: {
+    title: req("عنوان رزرو", 180), customerRef: req("نام یا شماره مشتری"), date: req("تاریخ و ساعت رزرو", 100), duration: str("مدت رزرو به دقیقه", 32), personnelRef: str("پرسنل رزرو"), equipmentRefs: str("نام تجهیزات رزرو جدا با ویرگول", 500), managerRefs: str("مدیران رزرو جدا با ویرگول", 500), notes: note,
+  } },
+  contract_create: { input: {
+    customerRef: req("نام یا شماره مشتری"), projectTypeRef: req("نوع قرارداد"), itemRef: str("نام خدمت یا پکیج", 600), manualTitle: str("عنوان قلم دستی", 160), manualAmount: str("قیمت قلم دستی به تومان", 60), discount: str("تخفیف ثابت به تومان", 60), discountPercent: str("درصد تخفیف", 12), expectedDeposit: str("بیعانه موردانتظار به تومان", 60), installmentDates: str("تاریخ صریح هر قسط به ترتیب، جداشده با ویرگول", 900), metadataJson: { ...str("فیلدهای اختصاصی قرارداد", 6000), internal: true },
+    date: req("تاریخ و ساعت برنامه", 100), executionLocation: str("محل اجرا", 2000, true), notes: note,
+  } },
   customer_update: { target: "مشتری", input: {
     name: str("نام مشتری"), mobile: str("شماره همراه", 11), phone: str("تلفن دوم", 200, true),
     email: str("ایمیل", 254, true), storeName: str("نام مجموعه", 200, true), city: str("شهر", 200, true),
     region: str("منطقه", 200, true), postalCode: str("کد پستی", 200, true), address: str("آدرس", 2000, true),
   } },
-  contract_update: { target: "قرارداد", input: { notes: note, executionLocation: str("محل اجرا", 2000, true) } },
-  reservation_update: { target: "رزرو", dated: true, input: { title: str("عنوان رزرو", 180), notes: note } },
+  contract_approve: { target: "پیش‌قرارداد", input: { ...accountFields, paymentMethod, depositReceipt: str("مبلغ بیعانه‌ای که صریحاً درخواست ثبت دریافت آن شده است", 60) } },
+  contract_cancel: { target: "قرارداد", input: { reason: req("دلیل ابطال", 2000) } },
+  contract_update: { target: "قرارداد", input: { notes: note, executionLocation: str("محل اجرا", 2000, true), programDate: str("تاریخ و ساعت شروع برنامه", 100), programEndDate: str("تاریخ و ساعت پایان برنامه", 100), termsAndConditions: str("شرایط قرارداد", 2000, true) } },
+  reservation_update: { target: "رزرو", dated: true, input: { title: str("عنوان رزرو", 180), date: str("تاریخ و ساعت جدید رزرو", 100), notes: note } },
+  personnel_create: { input: { fullName: req("نام کامل پرسنل", 180), mobile: req("شماره همراه", 32), primaryRole: req("نقش کاری", 80) } },
+  equipment_create: { input: { title: req("نام تجهیز", 180), category: req("دستهٔ تجهیز", 80) } },
   personnel_update: { target: "پرسنل", input: { fullName: str("نام پرسنل"), primaryRole: str("نقش کاری"), portfolioUrl: str("پیوند نمونه‌کار", 2000, true), notes: note } },
   equipment_update: { target: "تجهیز", input: {
     title: str("عنوان تجهیز"), category: str("دسته"), brand: str("برند", 200, true),
     model: str("مدل", 200, true), serialNumber: str("شماره سریال", 200, true), notes: note,
   } },
   customer_task_create: { target: "مشتری", input: { title: req("عنوان خدمت یا پیگیری", 180), notes: note, date: str("زمان سررسید به قالب ISO 8601", 40, true) } },
+  customer_task_update: { target: "مشتری", input: { taskRef: req("عنوان پیگیری موجود", 180), title: str("عنوان جدید", 180),
+    status: { ...choice("وضعیت پیگیری", ["pending", "done", "cancelled"]), required: false }, notes: note, date: str("موعد پیگیری", 100, true) } },
+  installment_pay: { target: "قرارداد", input: { ...accountFields, amount, installmentRef: req("عنوان دقیق قسط یا شماره قسط"), paymentMethod: { ...paymentMethod, required: true } } },
   receipt_create: { input: { ...accountFields, ...sourceFields, amount, title: str("عنوان دریافت آزاد"), paymentMethod, notes: note } },
   expense_create: { input: { ...accountFields, amount, title: req("عنوان هزینه"), category: req("کد دستهٔ هزینه"), paid: { label: "پرداخت شده", type: "boolean", required: true }, notes: note } },
   wage_pay: { target: "پرسنل", params: { salaryId: identifier("شناسه دستمزد") }, input: { ...accountFields, amount, paymentMethod, notes: note } },
@@ -104,7 +128,7 @@ export function parseAIParameters(operation: string, value: unknown, model = fal
   if (spec.target && !targetId && !targetRef) invalid("required_field", spec.target);
   if (targetId && targetRef) invalid("conflicting_reference", spec.target ?? "رکورد هدف");
   const input = spec.input ? fieldValues(data.input, spec.input, "فیلدهای عملیات", model) : undefined;
-  if (spec.input && (!input || !Object.keys(input).length)) invalid("required_field", "مقدار جدید");
+  if (spec.input && operation !== "contract_approve" && (!input || !Object.keys(input).length)) invalid("required_field", "مقدار جدید");
   if (input) {
     if ((operation === "receipt_create" || operation === "wage_pay" || (operation === "expense_create" && input.paid)) && !input.accountRef && !input.accountId) invalid("required_field", "نام یا کد حساب مالی");
     if (operation === "receipt_create" && input.sourceType !== "manual" && !input.sourceRef && !input.sourceId) invalid("required_field", "شماره یا عنوان منبع دریافت");
@@ -147,7 +171,7 @@ export function aiDetailSchema(operation: string) {
   if (spec.input) properties.input = schemaFields(spec.input);
   if (spec.query) properties.query = schemaFields(spec.query);
   return schemaObject({ reply: textSchema("پاسخ کوتاه یا پرسش تکمیلی فارسی"), parameters: { anyOf: [
-    schemaObject(properties, [...(spec.target ? ["targetRef"] : []), ...(spec.input ? ["input"] : [])]), { type: "null" },
+    schemaObject(properties, [...(spec.target ? ["targetRef"] : []), ...(spec.input && operation !== "contract_approve" ? ["input"] : [])]), { type: "null" },
   ] } }, ["reply", "parameters"]);
 }
 

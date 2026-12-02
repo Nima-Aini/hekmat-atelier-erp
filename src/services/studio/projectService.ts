@@ -123,6 +123,7 @@ export interface CreatePaymentInput {
   accountId: string;
   invoiceId?: string | null;
   targetInstallmentId?: string | null;
+  expectedInstallmentBalance?: string;
   idempotencyKey?: string;
 }
 
@@ -1310,6 +1311,9 @@ export async function createStudioPayment(projectId: string, input: CreatePaymen
           if (!target) throw new ApiError(404, "قسط متعلق به این قرارداد یافت نشد.");
           const allocated = existingAllocations.filter((row) => row.installmentId === target.id).reduce((sum, row) => sum + Number(row.amount), 0);
           const remaining = Math.max(0, Number(target.amount) - allocated);
+          if (input.expectedInstallmentBalance !== undefined && remaining.toFixed(2) !== input.expectedInstallmentBalance) {
+            throw new ApiError(409, "ماندهٔ قسط بعد از تهیهٔ پیشنهاد تغییر کرده است. پیش‌نمایش تازه بگیرید.", "AI_RECORD_REVISION_CHANGED");
+          }
           if (amount > remaining) throw new ApiError(422, "مبلغ دریافت از مانده قسط بیشتر است.");
           await tx.insert(studioInstallmentAllocations).values({ installmentId: target.id, studioPaymentId: payment.id, amount: amount.toFixed(2) });
         } else {

@@ -106,7 +106,7 @@ jobs:
           SMOKE_BASE_URL: ${{ vars.STAGING_BASE_URL }}
           EXPECTED_GIT_SHA: ${{ github.sha }}
           EXPECTED_APP_ENV: staging
-          EXPECTED_SCHEMA_VERSION: 015_appearance_reservation_managers
+          EXPECTED_SCHEMA_VERSION: 016_reservation_intervals
 
   restore-drill:
     runs-on: ubuntu-24.04

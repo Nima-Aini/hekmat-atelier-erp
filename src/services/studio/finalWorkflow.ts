@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
+import { saveContractInstallments } from "./financeCenter";
 import { normalizeDailyVisitOptions, resolveDailyVisitItem } from "@/lib/dailyVisitItems";
 import {
   and,
@@ -58,6 +60,8 @@ import {
 } from "@/services/studio/projectService";
 import {
   assertEquipmentScheduleAvailable,
+  assertPersonnelReservationAvailable,
+  assertReservationResources,
   lockScheduleResources,
 } from "@/services/studio/scheduling";
 import { assertDailyVisitFinancialPermissions } from "@/services/studio/dailyVisitAuthorization";
@@ -111,12 +115,15 @@ type ContractInput = {
   paymentMethod?: unknown;
   customerDetails?: unknown;
   expectedRevision?: unknown;
+  customerRevision?: unknown;
+  expectedCatalog?: unknown;
+  proposedPaymentPlan?: unknown;
 };
 
 const customFieldTypes = ["text", "textarea", "number", "time", "date"] as const;
 type CustomFieldType = typeof customFieldTypes[number];
 type CustomField = { key: string; label: string; type: CustomFieldType; required: boolean };
-function normalizeProjectFields(value: unknown): CustomField[] {
+export function normalizeProjectFields(value: unknown): CustomField[] {
   if (!Array.isArray(value) || value.length > 30) throw new ApiError(400, "حداکثر ۳۰ فیلد اختصاصی معتبر است.");
   const fields = value.map((field) => {
     if (!field || typeof field !== "object" || Array.isArray(field)) throw new ApiError(400, "ساختار فیلد اختصاصی معتبر نیست.");
@@ -387,6 +394,34 @@ export async function saveProjectType(
   });
 }
 
+export function calculateContractPricing(itemsInput: unknown, discountInput?: unknown) {
+  const items = parseItems(itemsInput);
+  const itemsTotal = items.reduce(
+    (sum, item) => sum + item.quantity * item.unitPrice,
+    0,
+  );
+  const discountAmount = money(discountInput, "مبلغ تخفیف");
+  if (discountAmount > itemsTotal)
+    throw new ApiError(400, "مبلغ تخفیف نمی‌تواند بیشتر از جمع آیتم‌ها باشد.");
+  const total = itemsTotal - discountAmount;
+  return { items, total, discountAmount };
+}
+
+export function previewContractTypeMetadata(fieldSchema: unknown, metadata: Record<string, unknown>) {
+  const fields = normalizeProjectFields(fieldSchema);
+  validateProjectMetadata(metadata, fields, true);
+}
+
+async function matchConfirmedCustomer(tx: Transaction, revision: unknown, name: string, mobile: string) {
+  if (!revision || typeof revision !== "object" || !("studioId" in revision)) throw new ApiError(400, "مرجع مشتری معتبر نیست.");
+  const studioId = revision.studioId;
+  assertUuid(studioId);
+  const [customer] = await tx.select({ id: customers.id, name: customers.name, mobile: customers.mobile }).from(studioCustomers)
+    .innerJoin(customers, eq(studioCustomers.customerId, customers.id)).where(eq(studioCustomers.id, studioId)).for("share").limit(1);
+  if (!customer || customer.name !== name || customer.mobile !== mobile) throw new ApiError(409, "پروندهٔ مشتری پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+  return { id: studioId, customerId: customer.id };
+}
+
 export async function createPendingContract(
   actor: EmployeeContext,
   value: ContractInput,
@@ -420,15 +455,9 @@ export async function createPendingContract(
   );
   if (programEndDate <= programDate)
     throw new ApiError(400, "زمان پایان برنامه باید بعد از شروع باشد.");
-  const items = parseItems(value.items);
-  const itemsTotal = items.reduce(
-    (sum, item) => sum + item.quantity * item.unitPrice,
-    0,
-  );
-  const discountAmount = money(value.discountAmount, "مبلغ تخفیف");
-  if (discountAmount > itemsTotal)
-    throw new ApiError(400, "مبلغ تخفیف نمی‌تواند بیشتر از جمع آیتم‌ها باشد.");
-  const total = itemsTotal - discountAmount;
+  const { items, total, discountAmount } = calculateContractPricing(value.items, value.discountAmount);
+  const proposedPaymentPlan = value.proposedPaymentPlan === undefined ? null : parseContractPlan(value.proposedPaymentPlan, total.toFixed(2));
+  if (proposedPaymentPlan) splitInstallments(total.toFixed(2), proposedPaymentPlan.expectedDeposit, proposedPaymentPlan.dueDates);
   const paidAmount = money(value.paidAmount, "مبلغ پرداخت‌شده");
   if (paidAmount > total)
     throw new ApiError(
@@ -481,7 +510,21 @@ export async function createPendingContract(
       if (!account) throw new ApiError(404, "حساب دریافت فعال یافت نشد.");
     }
     const customerType = type.code;
-    const customer = await createStudioCustomer(
+    if (value.expectedCatalog !== undefined) {
+      const expectedRows = value.expectedCatalog;
+      if (!Array.isArray(expectedRows) || expectedRows.length > items.length || expectedRows.length > 10) throw new ApiError(400, "فهرست اقلام پیش‌نمایش معتبر نیست.");
+      for (const expected of [...expectedRows].sort((a, b) => String(a?.id).localeCompare(String(b?.id)))) {
+        assertUuid(expected?.id);
+        const catalog = await tx.execute(sql`SELECT name,description,base_price FROM studio_catalog WHERE id=${expected.id}::uuid AND active FOR SHARE`);
+        const row = catalog.rows[0];
+        if (!row || row.name !== expected.name || row.description !== expected.description || Number(row.base_price) !== Number(expected.price)) {
+          throw new ApiError(409, "خدمت یا قیمت پکیج پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+        }
+      }
+    }
+    const customer = value.customerRevision !== undefined
+      ? await matchConfirmedCustomer(tx, value.customerRevision, customerName, mobile)
+      : await createStudioCustomer(
       { name: customerName, mobile, customerType },
       tx,
       true,
@@ -523,6 +566,7 @@ export async function createPendingContract(
         projectTypeId,
         typeMetadata: {
           ...providedMetadata,
+          __paymentPlan: proposedPaymentPlan,
           __fieldLabels: Object.fromEntries(projectFields.map(field => [field.key, field.label])),
           __fieldDefinitions: projectFields,
           __customerEnteredKeys: Object.keys(customerDetails),
@@ -599,6 +643,7 @@ export async function createPendingContract(
 export async function approveContract(
   actor: EmployeeContext,
   contractId: string,
+  confirmation?: { expectedRevision: string; receipt?: { amount: string; accountId: string; method: string } },
 ) {
   assertUuid(contractId);
   return db.transaction(async (tx) => {
@@ -609,6 +654,9 @@ export async function approveContract(
       .for("update")
       .limit(1);
     if (!contract) throw new ApiError(404, "قرارداد یافت نشد.");
+    if (confirmation && (contract.updatedAt.toISOString() !== confirmation.expectedRevision || Number(contract.depositAmount) !== 0 || contract.status !== CONTRACT_PENDING)) {
+      throw new ApiError(409, "پیش‌قرارداد پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+    }
     if (contract.status === CONTRACT_APPROVED && contract.invoiceId)
       return getContractById(contractId, tx);
     if (contract.status !== CONTRACT_PENDING)
@@ -644,6 +692,14 @@ export async function approveContract(
     } | null;
     if (Number(contract.depositAmount) > 0 && !paymentDraft?.accountId)
       throw new ApiError(422, "حساب دریافت بیعانه مشخص نشده است.");
+    const plan = metadata.__paymentPlan ? parseContractPlan(metadata.__paymentPlan, contract.totalAmount) : null;
+    const receipt = confirmation?.receipt;
+    if (receipt) {
+      if (!await canAccessPermission(actor, "studio.finance.create_receipt", project.coreProjectId)) throw new ApiError(403, "دسترسی ثبت دریافت وجود ندارد.");
+      if (!plan || plan.expectedDeposit !== receipt.amount) throw new ApiError(409, "مبلغ ثبت دریافت با بیعانهٔ موردانتظار یکسان نیست.");
+    }
+    const postedDeposit = receipt?.amount ?? contract.depositAmount;
+    const schedule = splitInstallments(contract.totalAmount, postedDeposit, plan?.dueDates ?? []);
     const invoice = await createInvoice(
       {
         requestKey: `final-contract:${contract.id}`,
@@ -671,8 +727,9 @@ export async function approveContract(
           unitCost: 0,
         })),
         invoiceDiscount: Number(contract.discountAmount),
-        initialPayment:
-          Number(contract.depositAmount) > 0
+        initialPayment: receipt
+          ? { amount: Number(receipt.amount), accountId: receipt.accountId, paymentMethod: receipt.method, paymentDate: new Date() }
+          : Number(contract.depositAmount) > 0
             ? {
                 amount: Number(contract.depositAmount),
                 accountId: paymentDraft!.accountId!,
@@ -695,6 +752,7 @@ export async function approveContract(
       .update(studioContracts)
       .set({
         invoiceId: invoice.id,
+        depositAmount: postedDeposit,
         status: CONTRACT_APPROVED,
         financialStatus: "posted",
         approvedAt,
@@ -702,6 +760,11 @@ export async function approveContract(
         updatedAt: approvedAt,
       })
       .where(eq(studioContracts.id, contractId));
+    if (schedule.length) {
+      if (Number(invoice.balanceDue) !== Number(contract.totalAmount) - Number(postedDeposit) &&
+          Math.round(Number(invoice.balanceDue) * 100) !== Math.round(Number(contract.totalAmount) * 100) - Math.round(Number(postedDeposit) * 100)) throw new ApiError(409, "ماندهٔ فاکتور با برنامهٔ اقساط یکسان نیست.");
+      await saveContractInstallments(actor, contractId, schedule, tx);
+    }
     await tx
       .update(studioProjects)
       .set({
@@ -987,7 +1050,7 @@ export async function updateContract(
         !Array.isArray(value.typeMetadata)
           ? (value.typeMetadata as Record<string, unknown>)
           : {};
-      const { paymentDraft: _ignoredPaymentDraft, __customerEnteredKeys: _ignoredCustomerKeys, __fieldDefinitions: _ignoredFieldDefinitions, __fieldLabels: _ignoredFieldLabels, ...editableMetadata } = nextMetadata;
+      const { paymentDraft: _ignoredPaymentDraft, __paymentPlan: _ignoredPaymentPlan, __customerEnteredKeys: _ignoredCustomerKeys, __fieldDefinitions: _ignoredFieldDefinitions, __fieldLabels: _ignoredFieldLabels, ...editableMetadata } = nextMetadata;
       const [projectType] = current.projectTypeId ? await tx.select({ fieldSchema: studioProjectTypes.fieldSchema }).from(studioProjectTypes).where(eq(studioProjectTypes.id, current.projectTypeId)).limit(1) : [];
       const currentMetadata = (current.typeMetadata || {}) as Record<string, unknown>;
       const activeFields = projectType ? normalizeProjectFields(projectType.fieldSchema) : [];
@@ -1074,6 +1137,8 @@ export async function updateContract(
 }
 
 type SimpleMoneyInput = {
+  customerRevision?: unknown;
+  expectedVisitPrice?: unknown;
   itemId?: unknown;
   optionKey?: unknown;
   title?: unknown;
@@ -1280,6 +1345,9 @@ export async function saveDailyVisit(
       const [item] = await tx.select().from(studioDailyVisitTitles).where(eq(studioDailyVisitTitles.id, itemId)).for("share").limit(1);
       if (!item) throw new ApiError(404, "آیتم مراجعه یافت نشد.");
       const resolved = resolveDailyVisitItem(item, optionKey, value.price);
+      if (value.expectedVisitPrice !== undefined && (Number(value.expectedVisitPrice) !== Number(resolved.price) || value.title !== resolved.title)) {
+        throw new ApiError(409, "عنوان یا قیمت آیتم مراجعه پس از پیش‌نمایش تغییر کرده است.");
+      }
       normalized = { ...normalized, title: resolved.title, price: resolved.price };
       itemSnapshot = resolved.itemSnapshot;
     } else if (optionKey) throw new ApiError(400, "گزینه ثانویه بدون آیتم معتبر نیست.");
@@ -1295,6 +1363,7 @@ export async function saveDailyVisit(
         .where(eq(studioDailyVisits.id, id))
         .returning();
     } else {
+      if (value.customerRevision !== undefined) await matchConfirmedCustomer(tx, value.customerRevision, vals.customerName, vals.mobile);
       const canonical = await createSimpleInvoice(tx, actor, "daily_visit", key!, vals as ReturnType<typeof simpleValues>, cleanText(value.accountId, "حساب", false, 80), cleanText(value.paymentMethod, "روش پرداخت", false, 50));
       [row] = await tx
         .insert(studioDailyVisits)
@@ -1357,9 +1426,19 @@ export async function listReservations(reporting = false, actor?: EmployeeContex
   const assignments = (managerRows as unknown as { rows: { reservation_id: string; personnel_id: string }[] }).rows || [];
   return rows.map(row => ({ ...row, managerPersonnelIds: assignments.filter(m => m.reservation_id === row.id).map(m => m.personnel_id) }));
 }
+export async function assertReservationTimeSlot(date: Date, client: typeof db | Transaction = db, excludeId?: string, until?: Date | null, strict = true) {
+  if (until && (until <= date || +until - +date > 86400000)) throw new ApiError(422, "پایان رزرو باید بعد از شروع و در بازهٔ حداکثر ۲۴ ساعت باشد.");
+  const start = until ? lt(studioReservations.reservedAt, until) : lte(studioReservations.reservedAt, date);
+  const overlap = or(gt(studioReservations.reservedUntil, date),
+    strict || until ? and(sql`${studioReservations.reservedUntil} IS NULL`, gte(studioReservations.reservedAt, date)) : undefined);
+  const [existing] = await client.select({ id: studioReservations.id }).from(studioReservations)
+    .where(and(start, overlap, sql`${studioReservations.status} <> 'cancelled'`, excludeId ? ne(studioReservations.id, excludeId) : undefined)).limit(1);
+  if (existing) throw new ApiError(409, "برای این تاریخ و ساعت رزرو فعال ثبت شده است. ساعت دیگری انتخاب کنید.", "AI_RESERVATION_TIME_CONFLICT");
+}
+
 export async function saveReservation(
   actor: EmployeeContext,
-  value: SimpleMoneyInput & { expectedRevision?: unknown; status?: unknown; ownerEmployeeId?: unknown; assignedPersonnelId?: unknown; viewerEmployeeIds?: unknown; sharedPersonnelIds?: unknown; managerPersonnelIds?: unknown },
+  value: SimpleMoneyInput & { strictTimeSlot?: boolean; durationMinutes?: unknown; scheduledPersonnelId?: unknown; scheduledEquipmentIds?: unknown; customerRevision?: unknown; expectedRevision?: unknown; status?: unknown; ownerEmployeeId?: unknown; assignedPersonnelId?: unknown; viewerEmployeeIds?: unknown; sharedPersonnelIds?: unknown; managerPersonnelIds?: unknown },
   id?: string,
 ) {
   if (id) await (await import("./reservationAccess")).assertReservationManage(actor, id);
@@ -1372,17 +1451,50 @@ export async function saveReservation(
     mobile: cleanPhone(value.mobile),
     notes: cleanText(value.notes, "توضیحات"),
   };
+  const requestedDuration = value.durationMinutes == null ? null : Number(value.durationMinutes);
+  if (requestedDuration !== null && (!Number.isInteger(requestedDuration) || requestedDuration < 1 || requestedDuration > 1440)) {
+    throw new ApiError(422, "مدت رزرو باید بین ۱ تا ۱۴۴۰ دقیقه باشد.");
+  }
+  const requestedPersonnel = value.scheduledPersonnelId;
+  if (requestedPersonnel !== undefined) assertUuid(requestedPersonnel);
+  const requestedEquipment = value.scheduledEquipmentIds;
+  if (requestedEquipment !== undefined && (!Array.isArray(requestedEquipment) || requestedEquipment.length > 10)) throw new ApiError(422, "فهرست تجهیزات معتبر نیست.");
+  const newEquipment = Array.isArray(requestedEquipment) ? [...new Set(requestedEquipment.map(id => { assertUuid(id); return id; }))] : undefined;
+  if ((requestedPersonnel !== undefined || newEquipment !== undefined) && !actor.permissions.has("*")) throw new ApiError(403, "تخصیص منابع رزرو فقط برای مدیر مجاز است.");
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('studio-reservation-schedule', 0))`);
     let row;
+    let personnelId = typeof requestedPersonnel === "string" ? requestedPersonnel : null;
+    let equipmentIds = newEquipment ?? [];
+    const ensureResources = async () => {
+      if (!personnelId && !equipmentIds.length) return;
+      if (!reservedUntil) throw new ApiError(422, "برای تخصیص منابع، مدت رزرو را مشخص کنید.");
+      if (personnelId) {
+        const [person] = await tx.select({ id: studioPersonnel.id }).from(studioPersonnel)
+          .where(and(eq(studioPersonnel.id, personnelId), eq(studioPersonnel.status, "active"))).limit(1);
+        if (!person) throw new ApiError(422, "پرسنل فعال پیدا نشد.");
+      }
+      await lockScheduleResources(tx, equipmentIds, personnelId ? [personnelId] : []);
+      await assertReservationResources(tx, personnelId, equipmentIds, vals.reservedAt, reservedUntil, id);
+    };
+    let reservedUntil = requestedDuration === null ? null : new Date(+vals.reservedAt + requestedDuration * 60000);
+    const ensureSlot = async () => {
+      await assertReservationTimeSlot(vals.reservedAt, tx, id, reservedUntil, value.strictTimeSlot === true);
+    };
     if (id) {
       assertUuid(id);
       const [existing] = await tx.select().from(studioReservations).where(and(eq(studioReservations.id, id), await (await import("./reservationAccess")).reservationScope(actor))).for("update").limit(1);
       if (!existing || existing.status === "cancelled") throw new ApiError(404, "رزرو یافت نشد.");
-      if (value.expectedRevision !== undefined && value.expectedRevision !== existing.updatedAt.toISOString()) throw new ApiError(409, "رزرو پس از تهیه پیشنهاد تغییر کرده است.", "AI_RECORD_REVISION_CHANGED");
+      if (value.expectedRevision !== undefined && value.expectedRevision !== existing.updatedAt.toISOString()) throw new ApiError(409, "رزرو پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه بگیرید.", "AI_RECORD_REVISION_CHANGED");
       await (await import("./reservationAccess")).assertReservationManage(actor, id);
+      if (requestedDuration === null && existing.reservedUntil) reservedUntil = new Date(+vals.reservedAt + (+existing.reservedUntil - +existing.reservedAt));
+      if (requestedPersonnel === undefined) personnelId = existing.assignedPersonnelId && existing.reservedUntil ? existing.assignedPersonnelId : null;
+      if (newEquipment === undefined) equipmentIds = (await tx.select({ id: equipmentReservations.equipmentId }).from(equipmentReservations).where(eq(equipmentReservations.studioReservationId,id))).map(row => row.id);
+      await ensureSlot();
+      await ensureResources();
       [row] = await tx
         .update(studioReservations)
-        .set({ ...vals, updatedAt: new Date() })
+        .set({ ...vals, reservedUntil, ...(requestedPersonnel !== undefined ? { assignedPersonnelId: personnelId } : {}), updatedAt: new Date() })
         .where(eq(studioReservations.id, id))
         .returning();
     } else {
@@ -1390,12 +1502,22 @@ export async function saveReservation(
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`reservation:${key}`}, 0))`);
       const [prior] = await tx.select().from(studioReservations).where(eq(studioReservations.idempotencyKey, key)).limit(1);
       if (prior) { await (await import("./reservationAccess")).assertReservationAccess(actor, prior.id); return { ...prior, remainingAmount: Number(prior.price) - Number(prior.paidAmount) }; }
+      await ensureSlot();
+      await ensureResources();
+      const customer = value.customerRevision !== undefined ? await matchConfirmedCustomer(tx, value.customerRevision, vals.customerName, vals.mobile) : null;
       [row] = await tx
         .insert(studioReservations)
-        .values({ ...vals, price: "0", paidAmount: "0", idempotencyKey: key, financialStatus: "not_applicable", status: "pending", createdById: actor.employeeId })
+        .values({ ...vals, reservedUntil, assignedPersonnelId: personnelId, ...(customer ? { customerId: customer.customerId } : {}), price: "0", paidAmount: "0", idempotencyKey: key, financialStatus: "not_applicable", status: "pending", createdById: actor.employeeId })
         .returning();
     }
     if (!row) throw new ApiError(404, "رزرو یافت نشد.");
+    if (newEquipment !== undefined) {
+      await tx.delete(equipmentReservations).where(eq(equipmentReservations.studioReservationId,row.id));
+      if (equipmentIds.length && reservedUntil) await tx.insert(equipmentReservations).values(equipmentIds.map(equipmentId => ({
+        equipmentId, studioReservationId: row.id, reservedFrom: vals.reservedAt, reservedTo: reservedUntil!,
+      })));
+    } else if (equipmentIds.length && reservedUntil) await tx.update(equipmentReservations)
+      .set({ reservedFrom: vals.reservedAt, reservedTo: reservedUntil, updatedAt: new Date() }).where(eq(equipmentReservations.studioReservationId,row.id));
     await (await import("./reservationAccess")).saveReservationManagers(tx, actor, row.id, value);
     await logAuditEvent(
       id ? "RESERVATION_UPDATED" : "RESERVATION_CREATED",
@@ -1590,6 +1712,7 @@ export async function assignPersonnelToItem(
     throw new ApiError(400, "زمان پایان باید بعد از شروع باشد.");
   return db.transaction(async (tx) => {
     await lockScheduleResources(tx, [], [personnelId]);
+    await assertPersonnelReservationAvailable(tx, personnelId, start, end);
       const info = await approvedItem(tx, itemId);
       await assertPlanningScope(actor, info.project);
     const [person] = await tx
@@ -1603,6 +1726,7 @@ export async function assignPersonnelToItem(
       )
       .limit(1);
     if (!person) throw new ApiError(404, "پرسنل فعال یافت نشد.");
+    if (value.expectedNewAssignment === true && person.employeeId) throw new ApiError(409, "این تخصیص شامل دسترسی پروژه است. آن را از برنامه‌ریزی سامانه انجام دهید.");
     if (person.employeeId && info.project.projectId) {
       await tx.insert(employeeProjectAssignments).values({
         employeeId: person.employeeId,
@@ -1648,6 +1772,7 @@ export async function assignPersonnelToItem(
         ),
       )
       .limit(1);
+    if (value.expectedNewAssignment === true && existing) throw new ApiError(409, "این تخصیص بعد از پیش‌نمایش ثبت شده است.");
     let salaryRecordId = existing?.salaryRecordId || null;
     if (!salaryRecordId) {
       const [salary] = await tx
@@ -1804,6 +1929,7 @@ export async function assignEquipmentToItem(
         ),
       )
       .limit(1);
+    if (value.expectedNewAssignment === true && prior) throw new ApiError(409, "این تخصیص بعد از پیش‌نمایش ثبت شده است.");
     await assertEquipmentScheduleAvailable(
       tx,
       equipmentId,
@@ -1895,16 +2021,25 @@ export async function addRentalRequirement(
       "تاریخ بازگشت",
       new Date(start.getTime() + 24 * 60 * 60 * 1000),
     );
+  if (end <= start) throw new ApiError(422, "زمان بازگشت باید پس از تحویل تجهیز باشد.");
   const estimated = money(value.estimatedCost, "هزینه برآوردی");
+  const idempotencyKey = typeof value.idempotencyKey === "string" ? cleanText(value.idempotencyKey, "شناسه درخواست", false, 180) : undefined;
   return db.transaction(async (tx) => {
-      const info = await approvedItem(tx, itemId);
-      await assertPlanningScope(actor, info.project);
+    const info = await approvedItem(tx, itemId);
+    await assertPlanningScope(actor, info.project);
+    if (idempotencyKey) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"rental-requirement:" + idempotencyKey}, 0))`);
+      const [prior] = await tx.select().from(rentalEquipment).where(eq(rentalEquipment.idempotencyKey, idempotencyKey)).limit(1);
+      if (prior?.contractItemId === itemId) return prior;
+      if (prior) throw new ApiError(409, "شناسهٔ درخواست اجاره قبلاً استفاده شده است.");
+    }
     const [row] = await tx
       .insert(rentalEquipment)
       .values({
         studioProjectId: info.project.id,
         contractItemId: itemId,
         itemTitle: title,
+        idempotencyKey,
         rentalCompany:
           cleanText(value.supplierName, "اجاره‌دهنده", false, 180) ||
           "تعیین نشده",

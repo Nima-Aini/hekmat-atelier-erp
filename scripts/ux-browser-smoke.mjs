@@ -3,13 +3,13 @@ import { Pool } from "pg";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
+const { chromium, request: playwrightRequest } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
 const base = process.env.UX_BASE_URL || "http://127.0.0.1:3310";
 if (!['127.0.0.1', 'localhost'].includes(new URL(base).hostname) || process.env.UX_DISPOSABLE_DATABASE !== "true") throw new Error("Browser mutation checks require an explicitly disposable local database.");
 if (!process.env.UX_ADMIN_USERNAME || !process.env.UX_ADMIN_PASSWORD) throw new Error("Explicit disposable administrator credentials are required.");
 const databaseUrl = new URL(process.env.DATABASE_URL || "postgresql://localhost/");
 assert.ok(["localhost", "127.0.0.1"].includes(databaseUrl.hostname) && /^\/atelier_ux(?:_[a-z0-9]+)?$/.test(databaseUrl.pathname), "Browser evidence requires a named disposable loopback database.");
-const auditPool = new Pool({ connectionString: databaseUrl.toString() });
+const auditPool = new Pool({ connectionString: databaseUrl.toString(), options: "-c timezone=UTC" });
 const browser = await chromium.launch({ executablePath: process.env.UX_CHROMIUM_PATH, headless: true, args: ["--no-sandbox", ...(process.env.UX_SINGLE_PROCESS === "true" ? ["--single-process", "--no-zygote", "--disable-dev-shm-usage", "--disable-gpu", "--disable-software-rasterizer"] : [])] });
 
 const liveGemini = Boolean(process.env.GEMINI_API_KEY);
@@ -117,6 +117,402 @@ try {
  await verifySectionRendering(page, "light");
  const settings = await (await page.request.get(`${base}/api/atelier/settings`)).json();
  assert.equal(settings.success, true, settings.error || "Settings request failed");
+ // Use a fresh database before the broader application fixtures add customers.
+ {
+ const groundedNames = ["مینا احمدی", "سارا محمدی", "نیما کریمی", "پریسا نوری", "امیر شریفی"];
+ await page.goto(`${base}/ai`);
+ const askGrounded = async message => {
+  const request = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "chat");
+  await page.getByLabel("پرسش از دستیار").fill(message);
+  await page.getByRole("button", { name: "ارسال", exact: true }).click();
+  const response = await request;
+  const body = await response.json();
+  assert.ok(response.ok(), JSON.stringify(body));
+  return body;
+ };
+ const confirmGrounded = async proposal => {
+  const request = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "execute_action");
+  await page.getByRole("button", { name: "تأیید و اعمال تغییرات", exact: true }).click();
+  const response = await request;
+  const body = await response.json();
+  assert.ok(response.ok(), JSON.stringify(body));
+  assert.equal(response.request().postDataJSON().confirmationId, proposal.confirmationId);
+  assert.equal(body.outcome.verified, true);
+  await page.getByRole("button", { name: "تأیید و اعمال تغییرات", exact: true }).waitFor({ state: "hidden" });
+  const audit = await auditPool.query("SELECT action FROM audit_logs WHERE entity_type='ai_operation' AND entity_id=$1", [proposal.confirmationId]);
+  assert.deepEqual(audit.rows.map(row => row.action).sort(), ["AI_OPERATION_PREPARED", "AI_OPERATION_STARTED", "AI_OPERATION_SUCCEEDED"]);
+  const replay = await page.request.post(`${base}/api/ai`, { data: { action: "execute_action", confirmationId: proposal.confirmationId, confirmed: true } });
+  assert.equal((await replay.json()).code, "AI_CONFIRMATION_ALREADY_EXECUTED");
+  return body.result;
+ };
+ for (let i = 0; i < groundedNames.length - 1; i++) {
+  const created = await page.request.post(`${base}/api/studio/customers`, { data: { name: groundedNames[i], mobile: `0912555133${i}` } });
+  assert.equal(created.status(), 201, await created.text());
+ }
+ assert.match((await askGrounded("مشتری جدید ثبت کن")).draft.reply, /نام مشتری/);
+ assert.match((await askGrounded(groundedNames[4])).draft.reply, /شماره همراه/);
+ await page.reload();
+ await page.getByText("شماره همراه مشتری چیست؟", { exact: true }).waitFor();
+ const newCustomer = (await askGrounded("09125551334")).confirmation;
+ assert.ok(newCustomer?.comparison.some(row => row.after === groundedNames[4]));
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_customers")).rows[0].count, 4);
+ await confirmGrounded(newCustomer);
+ await auditPool.query("INSERT INTO studio_leads(name,mobile) VALUES ('سرنخ مصنوعی شمارش','09125551897')");
+ const count = await askGrounded("چند مشتری داریم؟");
+ assert.match(count.reply, /۵ مشتری/);
+ const missing = await askGrounded("مشتری با نام کاملاً‌ناموجود را پیدا کن");
+ assert.equal(missing.business.table.total, 0);
+ assert.match((await askGrounded("چند مشتری داریم؟")).reply, /۵ مشتری/);
+ const list = await askGrounded("اسم مشتری‌ها رو بگو");
+ assert.equal(list.business.table.total, 5);
+ assert.deepEqual(list.business.table.rows.flat().sort(), [...groundedNames].sort());
+ assert.doesNotMatch(JSON.stringify(list.business), /[a-z0-9]{8}(?:-[a-z0-9]{4}){3}-[a-z0-9]{12}/i);
+ await page.getByRole("cell", { name: groundedNames[0], exact: true }).waitFor();
+ const partial = await askGrounded("مشتری با نام احمدی را پیدا کن");
+ assert.deepEqual(partial.business.table.rows, [[groundedNames[0]]]);
+ await askGrounded("شماره تماس احمدی رو تغییر بده");
+ const mobileEdit = (await askGrounded("۰۹۱۲۵۵۵۱۳۳۵")).confirmation;
+ assert.deepEqual(mobileEdit.comparison, [{ field: "شماره همراه", before: "09125551330", after: "09125551335" }]);
+ await confirmGrounded(mobileEdit);
+ const edited = await auditPool.query("SELECT mobile FROM customers WHERE name=$1", [groundedNames[0]]);
+ assert.equal(edited.rows[0].mobile, "09125551335");
+ const profile = await askGrounded("پرونده مشتری احمدی");
+ assert.match(profile.reply, /مینا احمدی/);
+ assert.equal(profile.business.metrics.find(metric => metric.label === "شماره همراه").value, "09125551335");
+ const financial = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
+ assert.ok(financial.business.period && financial.business.metrics.some(metric => metric.label === "خالص جریان وجه نقد"));
+ const emptyDebtors = await askGrounded("مشتریانی که بدهی دارند را نمایش بده.");
+ assert.equal(emptyDebtors.business.table.total, 0);
+ await askGrounded("رزرو جدید ثبت کن");
+ await askGrounded("محمدی");
+ await askGrounded("۱۴۱۵/۰۳/۲۱ ساعت ۱۶:۳۰");
+ const reservationProposal = (await askGrounded("رزرو آزمایشی دستیار")).confirmation;
+ assert.ok(reservationProposal?.comparison.some(row => row.after === groundedNames[1]));
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_reservations WHERE title=$1", ["رزرو آزمایشی دستیار"])).rows[0].count, 0);
+ const reservationSaved = await confirmGrounded(reservationProposal);
+ await askGrounded("رزرو جدید ثبت کن");
+ await askGrounded("محمدی");
+ await askGrounded("۱۴۱۵/۰۳/۲۱ ساعت ۱۶:۳۰");
+ const conflict = await askGrounded("رزرو متداخل آزمایشی");
+ assert.match(conflict.reply, /رزرو فعال/);
+ await page.getByRole("button", { name: "لغو پیش‌نویس", exact: true }).click();
+ await page.getByRole("button", { name: "لغو پیش‌نویس", exact: true }).waitFor({ state: "hidden" });
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_reservations WHERE id=$1", [reservationSaved.reservation.id])).rows[0].count, 1);
+ const changedSlot = (await askGrounded("زمان رزرو رزرو آزمایشی دستیار را به ۱۴۱۵/۰۳/۲۱ ساعت ۱۸:۳۰ تغییر بده")).confirmation;
+ assert.ok(changedSlot?.comparison.some(row => row.field === "تاریخ و ساعت رزرو"));
+ const rescheduled = await confirmGrounded(changedSlot);
+ assert.notEqual(rescheduled.reservation.reservedAt, reservationSaved.reservation.reservedAt);
+ const syntheticPackage = "پکیج آزمایشی دستیار";
+ const syntheticService = "خدمت آزمایشی دستیار";
+ const syntheticType = "نوع قرارداد آزمایشی دستیار";
+ await auditPool.query("INSERT INTO studio_catalog(kind,name,job_type,base_price) VALUES ('package',$1,'portrait',432100),('service',$2,'portrait',37000)", [syntheticPackage, syntheticService]);
+ await auditPool.query("INSERT INTO studio_project_types(code,title,field_schema) VALUES ('ai_ux_detail',$1,$2::jsonb)", [syntheticType,
+  JSON.stringify([{key:"testVenue", label:"نام سالن", type:"text", required:true}])]);
+ await askGrounded("قرارداد جدید ثبت کن");
+ await askGrounded("احمدی");
+ await askGrounded(syntheticType);
+ await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۰۰");
+ const needsVenue = await askGrounded(`${syntheticPackage}، ${syntheticService}`);
+ assert.match(needsVenue.reply, /نام سالن/);
+ const contractProposal = (await askGrounded("سالن آزمایشی دستیار")).confirmation;
+ assert.ok(contractProposal?.comparison.some(row => row.field === "مبلغ کل" && row.after.replace(/[^۰-۹]/g, "") === "۴۶۹۱۰۰"));
+ assert.ok(contractProposal?.comparison.some(row => row.field === "نام سالن" && row.after === "سالن آزمایشی دستیار"));
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_contracts")).rows[0].count, 0);
+ const contractSaved = await confirmGrounded(contractProposal);
+ assert.equal(contractSaved.contract.status, "draft");
+ assert.equal(Number(contractSaved.contract.totalAmount), 469100);
+ assert.equal(contractSaved.contract.items.length, 2);
+ assert.equal(contractSaved.contract.typeMetadata.testVenue, "سالن آزمایشی دستیار");
+ const approval = (await askGrounded(`پیش‌قرارداد ${contractSaved.contract.contractNumber} را تأیید کن`)).confirmation;
+ assert.equal(approval.requiredPhrase, "تأیید عملیات");
+ assert.equal((await auditPool.query("SELECT invoice_id FROM studio_contracts WHERE id=$1", [contractSaved.contract.id])).rows[0].invoice_id, null);
+ await page.getByLabel(/برای تأیید عبارت/).fill(approval.requiredPhrase);
+ const approved = await confirmGrounded(approval);
+ assert.equal(approved.contract.status, "signed");
+ assert.ok(approved.contract.invoiceId);
+ const debtors = await askGrounded("مشتریانی که بدهی دارند را نمایش بده.");
+ assert.equal(debtors.business.table.total, 1);
+ assert.equal(debtors.business.table.rows[0][0], groundedNames[0]);
+ assert.match(debtors.business.table.rows[0][2], /۴۶۹/);
+ await page.getByRole("cell", { name: groundedNames[0], exact: true }).last().waitFor();
+ await page.screenshot({ path: "/tmp/atelier-grounded-debtors.png" });
+ const contractList = await askGrounded("فهرست قراردادها را نمایش بده");
+ assert.equal(contractList.business.table.rows[0][0], contractSaved.contract.contractNumber);
+ const reservationCount = await askGrounded("چند رزرو داریم؟");
+ assert.match(reservationCount.reply, /۱ رکورد/);
+ const financeAccount = await page.request.post(`${base}/api/accounts`, {
+  data: { name: "صندوق آزمایش گزارش بازه‌ای", code: "AI-PERIOD", type: "cash", balance: 0 },
+ });
+ assert.ok(financeAccount.ok(), await financeAccount.text());
+ const reportAccountId = (await financeAccount.json()).account.id;
+ for (const [paidAt, amount] of [["2012-09-10T12:00:00Z", 12000], ["2012-10-10T12:00:00Z", 34000]]) {
+  const deposit = await page.request.post(`${base}/api/atelier/finance/receipts`, {
+   data: { sourceType: "manual", accountId: reportAccountId, title: "دریافت مصنوعی آزمون بازه", amount, paidAt, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
+  });
+  assert.ok(deposit.ok(), await deposit.text());
+ }
+ const todayReport = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
+ const currentCash = result => Number(Array.from(result.business.metrics.find(metric => metric.label === "وجه دریافت‌شده").value)
+  .filter(char => /[۰-۹]/.test(char)).map(char => "۰۱۲۳۴۵۶۷۸۹".indexOf(char)).join(""));
+ const now = new Date();
+ for (const [paidAt, amount] of [[now.toISOString(), 77000], [new Date(now.getTime() - 70 * 86400000).toISOString(), 88000]]) {
+  const deposit = await page.request.post(`${base}/api/atelier/finance/receipts`, {
+   data: { sourceType: "manual", accountId: reportAccountId, title: "دریافت مصنوعی آزمون ماه شمسی", amount, paidAt, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
+  });
+  assert.ok(deposit.ok(), await deposit.text());
+ }
+ const updatedMonth = await askGrounded("وضعیت مالی این ماه را تحلیل کن");
+ assert.equal(currentCash(updatedMonth) - currentCash(todayReport), 77000);
+ const report = await askGrounded("گزارش مالی از 2012/09/01 تا 2012/09/30");
+ const canonicalReport = await page.request.get(`${base}/api/atelier/finance?reportFrom=2012-09-01&reportTo=2012-09-30`);
+ assert.ok(canonicalReport.ok(), await canonicalReport.text());
+ const canonicalTotals = (await canonicalReport.json()).data.reports.totals;
+ assert.equal(canonicalTotals.collected, 12000);
+ assert.match(report.business.metrics.find(metric => metric.label === "وجه دریافت‌شده").value, /۱۲[٬,]۰۰۰/);
+ for (let i = 0; i < 22; i++) {
+  const created = await page.request.post(`${base}/api/studio/customers`, { data: { name: `مشتری آزمون صفحه‌بندی ${i}`, mobile: `091255519${String(i).padStart(2, "0")}` } });
+  assert.ok(created.ok(), await created.text());
+ }
+ const largeList = await askGrounded("فهرست همه مشتری‌ها");
+ assert.equal(largeList.business.table.total, 27);
+ assert.equal(largeList.business.table.rows.length, 25);
+ const continuation = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "business_page");
+ await page.getByRole("button", { name: "نمایش بیشتر", exact: true }).click();
+ const more = await continuation;
+ assert.ok(more.ok(), await more.text());
+ const remaining = (await more.json()).business.table;
+ assert.equal(remaining.rows.length, 2);
+ assert.equal(remaining.total, 27);
+ assert.equal(new Set([...largeList.business.table.rows, ...remaining.rows].flat()).size, 27);
+ const duplicateFixture = await page.request.post(`${base}/api/studio/customers`, {
+  data: { name: groundedNames[1], mobile: "09125551999" },
+ });
+ assert.ok(duplicateFixture.ok(), await duplicateFixture.text());
+ await askGrounded("رزرو جدید ثبت کن");
+ await askGrounded("برای سارا محمدی، ۱۴۱۵/۰۳/۲۲ ساعت ۴ عصر");
+ const ambiguous = await askGrounded("رزرو آزمایشی انتخاب مشتری");
+ assert.equal(ambiguous.draft.choices.length, 2);
+ const choiceResponse = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "draft_choice");
+ await page.getByRole("button", { name: /سارا محمدی پایان شماره ۳۳۳۱|سارا محمدی پایان شماره 1331/ }).click();
+ const choice = await (await choiceResponse).json();
+ assert.ok(choice.confirmation?.comparison.some(row => row.after === "09125551331"));
+ await page.getByRole("button", { name: "لغو", exact: true }).click();
+ await page.getByRole("button", { name: "تأیید و اعمال تغییرات", exact: true }).waitFor({ state: "hidden" });
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_reservations WHERE title=$1", ["رزرو آزمایشی انتخاب مشتری"])).rows[0].count, 0);
+ await askGrounded("پرسنل جدید ثبت کن");
+ await askGrounded("همکار آزمایشی دستیار");
+ await askGrounded("09125559876");
+ const personnelProposal = (await askGrounded("عکاس")).confirmation;
+ assert.ok(personnelProposal?.comparison.some(row => row.after === "عکاس"));
+ const staff = await confirmGrounded(personnelProposal);
+ assert.equal(staff.personnel.employeeId, null);
+ await askGrounded("تجهیز جدید ثبت کن");
+ await askGrounded("دوربین آزمایشی دستیار");
+ const equipmentProposal = (await askGrounded("دوربین")).confirmation;
+ assert.ok(equipmentProposal?.comparison.some(row => row.after === "دوربین"));
+ const equipment = await confirmGrounded(equipmentProposal);
+ assert.equal(equipment.equipment.title, "دوربین آزمایشی دستیار");
+ await askGrounded("تخصیص تجهیز ثبت کن");
+ await askGrounded(contractSaved.contract.contractNumber);
+ await askGrounded(syntheticService);
+ await askGrounded(equipment.equipment.title);
+ await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۰۰");
+ const equipmentAssignment = (await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۸:۰۰")).confirmation;
+ assert.ok(equipmentAssignment?.comparison.some(row => row.field === "تجهیز" && row.after === equipment.equipment.title));
+ const assignedEquipment = await confirmGrounded(equipmentAssignment);
+ assert.equal(assignedEquipment.reservation.equipmentId, equipment.equipment.id);
+ await askGrounded("تخصیص پرسنل ثبت کن");
+ await askGrounded(contractSaved.contract.contractNumber);
+ await askGrounded(syntheticService);
+ await askGrounded(staff.personnel.fullName);
+ await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۰۰");
+ await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۸:۰۰");
+ const personnelAssignment = (await askGrounded("۲۵۰۰۰")).confirmation;
+ assert.ok(personnelAssignment?.comparison.some(row => row.field === "تعهد دستمزد"));
+ await page.getByLabel(/برای تأیید عبارت/).fill(personnelAssignment.requiredPhrase);
+ const assignedPersonnel = await confirmGrounded(personnelAssignment);
+ assert.equal(assignedPersonnel.assignment.personnelId, staff.personnel.id);
+ for (const [resource, value, code] of [
+  ["personnelRef", staff.personnel.fullName, "PERSONNEL_SCHEDULE_CONFLICT"],
+  ["equipmentRefs", equipment.equipment.title, "EQUIPMENT_ALREADY_RESERVED"],
+ ]) {
+  const conflict = await page.request.post(`${base}/api/ai`, {
+   data: { action: "prepare_operation", operation: "reservation_create", parameters: { input: {
+    title: "رزرو متداخل با آفیش پروژه", customerRef: groundedNames[0], date: "۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۳۰", duration: "30", [resource]: value,
+   } } },
+  });
+  assert.equal((await conflict.json()).code, code);
+ }
+ assert.equal((await auditPool.query("SELECT count(*)::int count FROM studio_reservations WHERE title=$1", ["رزرو متداخل با آفیش پروژه"])).rows[0].count, 0);
+ const equipmentReport = await askGrounded("گزارش استفاده تجهیزات از ۱۴۱۵/۰۳/۲۳ تا ۱۴۱۵/۰۳/۲۴");
+ assert.ok(equipmentReport.business.table.rows.some(row => row[0] === equipment.equipment.title && row[2] === "۶۰"));
+ const staffReport = await askGrounded("بار کاری پرسنل از ۱۴۱۵/۰۳/۲۳ تا ۱۴۱۵/۰۳/۲۴");
+ assert.ok(staffReport.business.table.rows.some(row => row[0] === staff.personnel.fullName && row[2] === "۶۰"));
+ const contractReceipt = await page.request.post(`${base}/api/atelier/finance/receipts`, {
+  data: { sourceType: "contract", sourceId: contractSaved.contract.id, accountId: reportAccountId, amount: 5000, paymentMethod: "cash", idempotencyKey: crypto.randomUUID() },
+ });
+ assert.ok(contractReceipt.ok(), await contractReceipt.text());
+ const beforeRefund = await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId]);
+ const cancelContract = (await askGrounded(`قرارداد ${contractSaved.contract.contractNumber} را باطل کن. دلیل: ابطال آزمایشی در پایگاه موقت`)).confirmation;
+ assert.equal(cancelContract.requiredPhrase, "تأیید عملیات");
+ assert.ok(cancelContract.comparison.some(row => row.field === "مانده فاکتور"));
+ assert.match(cancelContract.comparison.find(row => row.field === "برگشت حسابداری دریافت‌ها").after, /۵[٬,]۰۰۰/);
+ await page.getByLabel(/برای تأیید عبارت/).fill(cancelContract.requiredPhrase);
+ await confirmGrounded(cancelContract);
+ assert.equal((await auditPool.query("SELECT status FROM studio_contracts WHERE id=$1", [contractSaved.contract.id])).rows[0].status, "cancelled");
+ const afterRefund = await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId]);
+ assert.equal(Number(beforeRefund.rows[0].balance) - Number(afterRefund.rows[0].balance), 5000);
+ const visitTitle = "آیتم مراجعه آزمایشی دستیار";
+ await auditPool.query("INSERT INTO studio_daily_visit_titles(title,mode,default_price) VALUES ($1,'simple',35000)", [visitTitle]);
+ await askGrounded("مراجعه جدید ثبت کن");
+ await askGrounded("کریمی");
+ await askGrounded("۱۴۱۵/۰۳/۲۴ ساعت ۱۴:۰۰");
+ const visitProposal = (await askGrounded(visitTitle)).confirmation;
+ assert.ok(visitProposal?.comparison.some(row => row.field === "مبلغ فاکتور" && /۳۵[٬,]۰۰۰/.test(row.after)));
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_daily_visits WHERE title=$1", [visitTitle])).rows[0].count, 0);
+ await page.getByLabel(/برای تأیید عبارت/).fill(visitProposal.requiredPhrase);
+ const visit = await confirmGrounded(visitProposal);
+ assert.equal(visit.visit.invoiceId !== null, true);
+ assert.equal(Number(visit.visit.paidAmount), 0);
+ await askGrounded("رویداد جدید ثبت کن");
+ await askGrounded("جلسه آزمایشی دستیار");
+ await askGrounded("۱۴۱۵/۰۳/۲۵ ساعت ۱۲:۰۰");
+ await askGrounded("۱۴۱۵/۰۳/۲۵ ساعت ۱۳:۰۰");
+ const eventProposal = (await askGrounded("مشاوره")).confirmation;
+ assert.ok(eventProposal?.comparison.some(row => row.field === "نوع" && row.after === "مشاوره"));
+ assert.equal((await auditPool.query("SELECT count(*)::int AS count FROM studio_calendar_events WHERE title=$1", ["جلسه آزمایشی دستیار"])).rows[0].count, 0);
+ const calendar = await confirmGrounded(eventProposal);
+ assert.equal(calendar.event.title, "جلسه آزمایشی دستیار");
+ const eventList = await askGrounded("رویدادهای تقویم را نمایش بده");
+ assert.ok(eventList.business.table.rows.some(row => row[0] === calendar.event.title));
+ async function financeContract(discountText) {
+  await askGrounded(`یه قرارداد جدید برای ${groundedNames[0]} ثبت کن، مبلغش ۳۰ میلیون تومان باشه، ${discountText}، ۱۰ میلیون بیعانه و سه قسط`);
+  await askGrounded(syntheticType);
+  await askGrounded("۱۴۱۵/۰۴/۲۳ ساعت ۱۷:۰۰");
+  await askGrounded("سالن آزمایشی مالی");
+  await askGrounded("بسته عکاسی دستی");
+  const proposed = (await askGrounded("۱۴۱۵/۰۵/۰۱، ۱۴۱۵/۰۶/۰۱، ۱۴۱۵/۰۷/۰۱")).confirmation;
+  assert.ok(proposed?.comparison.some(row => row.field === "وجه دریافتی"));
+  const created = await confirmGrounded(proposed);
+  assert.equal(Number(created.contract.depositAmount), 0);
+  assert.equal(created.contract.invoiceId, null);
+  return created.contract;
+ }
+ const expectedContract = await financeContract("۲ میلیون تخفیف بده");
+ assert.equal(Number(expectedContract.totalAmount), 28000000);
+ const expectedApproval = (await askGrounded(`پیش‌قرارداد ${expectedContract.contractNumber} را تأیید کن`)).confirmation;
+ await page.getByLabel(/برای تأیید عبارت/).fill(expectedApproval.requiredPhrase);
+ const noReceipt = await confirmGrounded(expectedApproval);
+ const checkSchedule = async (contractId, invoiceId, paid, remaining) => {
+  const values = (await auditPool.query("SELECT paid_amount,balance_due,grand_total FROM invoices WHERE id=$1", [invoiceId])).rows[0];
+  assert.equal(Number(values.paid_amount), paid);
+  assert.equal(Number(values.balance_due), remaining);
+  assert.equal(Number(values.grand_total), paid + remaining);
+  const schedule = (await auditPool.query("SELECT count(*)::int AS count, sum(amount) total FROM studio_installments WHERE contract_id=$1", [contractId])).rows[0];
+  assert.equal(schedule.count, 3);
+  assert.equal(Number(schedule.total), remaining);
+ };
+ await checkSchedule(expectedContract.id, noReceipt.contract.invoiceId, 0, 28000000);
+ const explicitContract = await financeContract("۱۰ درصد تخفیف بده");
+ assert.equal(Number(explicitContract.totalAmount), 27000000);
+ const beforeExplicit = Number((await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId])).rows[0].balance);
+ const explicitReceipt = (await askGrounded(`پیش‌قرارداد ${explicitContract.contractNumber} را تأیید کن؛ دریافت بیعانه: ۱۰ میلیون تومان؛ حساب: AI-PERIOD؛ روش: cash`)).confirmation;
+ assert.equal(Number((await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId])).rows[0].balance), beforeExplicit);
+ await page.getByLabel(/برای تأیید عبارت/).fill(explicitReceipt.requiredPhrase);
+ const withDeposit = await confirmGrounded(explicitReceipt);
+ await checkSchedule(explicitContract.id, withDeposit.contract.invoiceId, 10000000, 17000000);
+ assert.equal(Number((await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId])).rows[0].balance) - beforeExplicit, 10000000);
+ const staleInstallment = await page.request.post(`${base}/api/ai`, { data: {
+  action: "prepare_operation", operation: "installment_pay", parameters: { targetRef: explicitContract.contractNumber,
+   input: { installmentRef: "قسط 1", amount: 1000000, accountRef: "AI-PERIOD", paymentMethod: "cash" } },
+ } });
+ assert.ok(staleInstallment.ok(), await staleInstallment.text());
+ const staleInstallmentId = (await staleInstallment.json()).confirmation.confirmationId;
+ const installmentReceipt = (await askGrounded(`دریافت قسط ۱؛ قرارداد: ${explicitContract.contractNumber}؛ مبلغ: ۱ میلیون؛ حساب: AI-PERIOD؛ روش: cash`)).confirmation;
+ assert.ok(installmentReceipt);
+ await page.getByLabel(/برای تأیید عبارت/).fill(installmentReceipt.requiredPhrase);
+ await confirmGrounded(installmentReceipt);
+ const rejectedInstallment = await page.request.post(`${base}/api/ai`, { data: {
+  action: "execute_action", confirmationId: staleInstallmentId, confirmed: true, phrase: "تأیید عملیات",
+ } });
+ assert.equal(rejectedInstallment.status(), 409);
+ assert.equal((await rejectedInstallment.json()).code, "AI_RECORD_REVISION_CHANGED");
+ assert.equal(Number((await auditPool.query("SELECT balance_due FROM invoices WHERE id=$1", [withDeposit.contract.invoiceId])).rows[0].balance_due), 16000000);
+ const monthly = await askGrounded("این ماه نسبت به ماه قبل چقدر بهتر بودیم؟");
+ assert.ok(monthly.business.table.rows.some(row => row[0] === "وجه دریافت‌شده"));
+ const profits = await askGrounded("کدوم قراردادها بیشترین سود رو داشتن؟");
+ assert.ok(profits.business.table.columns.includes("سود برآوردی"));
+ const aging = await askGrounded("کدوم مشتری‌ها بدهی سررسید گذشته دارن؟");
+ assert.ok(aging.business.metrics.some(row => row.label === "بیش از ۹۰ روز"));
+ const repeatCustomers = await askGrounded("مشتری تکراری این ماه");
+ assert.ok(repeatCustomers.business.table.rows.some(row => row[0] === groundedNames[0] && row[1] === "۲"));
+ const pricing = await askGrounded("برای افزایش درآمد این ماه چه پیشنهادی داری؟");
+ assert.ok(pricing.business.table.rows.some(row => row[0] === "بسته عکاسی دستی" && row[1] === "۲"));
+ const trend = await askGrounded("روند دریافتی از 2012/09/01 تا 2012/10/31");
+ assert.equal(trend.business.table.rows.length, 2);
+ const upcoming = await askGrounded("برای هفته آینده چه مشکلات مالی یا کاری داریم؟");
+ assert.ok(upcoming.business.period && upcoming.business.metrics.some(row => row.label === "روزهای دارای بار سنگین قرارداد"));
+ await askGrounded("نیاز به اجاره تجهیز ثبت کن");
+ await askGrounded(explicitContract.contractNumber);
+ await askGrounded("بسته عکاسی دستی");
+ await askGrounded("نور اجاره‌ای آزمایشی");
+ await askGrounded("اجاره‌دهنده آزمایشی");
+ await askGrounded("۱۴۱۵/۰۴/۲۳ ساعت ۱۷:۰۰");
+ await askGrounded("۱۴۱۵/۰۴/۲۳ ساعت ۱۹:۰۰");
+ const rentalProposal = (await askGrounded("۱ میلیون تومان")).confirmation;
+ assert.ok(rentalProposal?.comparison.some(row => row.field === "هزینه برآوردی"));
+ const rentalCount = async () => (await auditPool.query("SELECT count(*)::int count FROM rental_equipment WHERE item_title='نور اجاره‌ای آزمایشی'")).rows[0].count;
+ assert.equal(await rentalCount(), 0);
+ await page.getByLabel(/برای تأیید عبارت/).fill(rentalProposal.requiredPhrase);
+ const rentalCreated = await confirmGrounded(rentalProposal);
+ assert.equal(rentalCreated.rental.status, "planned");
+ assert.equal(await rentalCount(), 1);
+
+
+
+ await askGrounded("رزرو جدید ثبت کن");
+ await askGrounded(groundedNames[0]);
+ await askGrounded("۱۴۱۵/۰۴/۲۳ ساعت ۱۴:۰۰");
+ await askGrounded("اصلاح مدت: ۶۰");
+ await askGrounded(`اصلاح پرسنل: ${staff.personnel.fullName}`);
+ await askGrounded(`اصلاح تجهیزات: ${equipment.equipment.title}`);
+ await askGrounded(`اصلاح مدیران: ${staff.personnel.fullName}`);
+ const interval = (await askGrounded("رزرو بازه‌ای آزمایشی")).confirmation;
+ assert.ok(interval?.comparison.some(row => row.field === "پایان رزرو"));
+ const intervalSaved = await confirmGrounded(interval);
+ const allocated = (await auditPool.query("SELECT count(*)::int count FROM equipment_reservations WHERE studio_reservation_id=$1", [intervalSaved.reservation.id])).rows[0];
+ assert.equal(allocated.count,1);
+ await askGrounded("رزرو جدید ثبت کن");
+ await askGrounded(groundedNames[0]);
+ await askGrounded("۱۴۱۵/۰۴/۲۳ ساعت ۱۴:۳۰");
+ const alternative = (await askGrounded("رزرو زمان جایگزین")).draft;
+ assert.ok(alternative?.choices.length > 0);
+ const optionResponse = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "draft_choice");
+ await page.getByRole("button", { name: alternative.choices[0].label, exact: true }).click();
+ const option = await (await optionResponse).json();
+ assert.ok(option.confirmation);
+ await confirmGrounded(option.confirmation);
+ const availableReads = await (await page.request.post(`${base}/api/ai`, { data: { action: "operations" } })).json();
+ const readReferences = {
+  customer_read: { targetRef: groundedNames[0] },
+  contract_read: { targetRef: expectedContract.contractNumber },
+  reservation_read: { targetRef: intervalSaved.reservation.title },
+  personnel_read: { targetRef: staff.personnel.fullName },
+  equipment_read: { targetRef: equipment.equipment.title },
+ };
+ const readOperations = availableReads.operations.filter(row => !row.mutation);
+ assert.equal(readOperations.length, 18);
+ for (const { operation } of readOperations) {
+  const response = await page.request.post(`${base}/api/ai`, { data: {
+   action: "business_view", kind: "view", operation, parameters: readReferences[operation] || {}, question: "",
+  } });
+  const result = await response.json();
+  assert.ok(response.ok(), `${operation}: ${JSON.stringify(result)}`);
+  assert.ok(result.business?.asOf && result.business?.source && (result.business.table || result.business.metrics?.length), operation);
+  assert.doesNotMatch(JSON.stringify({rows: result.business.table?.rows, metrics: result.business.metrics}), /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i, operation);
+ }
+ console.log("AI_GROUNDED_BROWSER=passed");
+ }
  const response = await page.request.post(`${base}/api/atelier/contracts`, { data: { idempotencyKey: crypto.randomUUID(), projectTypeId: settings.projectTypes[0].id, customerName: "تست مرورگر", mobile: "09120000666", programDate: "2035-06-20T20:30:00Z", items: [{ title: "تست", unitPrice: 10000 }] } });
  const body = await response.json(); assert.equal(body.success, true, JSON.stringify(body));
  const id = body.contract.id;
@@ -162,13 +558,13 @@ try {
  assert.equal((await (await ai("operation_status", { confirmationId: expired.confirmationId })).json()).status, "expired");
  assert.equal((await (await ai("execute_action", { confirmationId: expired.confirmationId, confirmed: true })).json()).code, "AI_CONFIRMATION_EXPIRED");
  assert.equal(await customerCity(), beforeCity);
- const unauthenticated = await browser.newContext();
+ const unauthenticated = await playwrightRequest.newContext();
  try {
-  const response = await unauthenticated.request.post(`${base}/api/ai`, {
+  const response = await unauthenticated.post(`${base}/api/ai`, {
    data: { action: "operation_status", confirmationId: expired.confirmationId }, maxRedirects: 0,
   });
   assert.ok([401, 403, 307, 308].includes(response.status()), `Anonymous status endpoint returned ${response.status()}`);
- } finally { await unauthenticated.close(); }
+ } finally { await unauthenticated.dispose(); }
 
  const stale = (await (await propose("تبریز")).json()).confirmation;
  const competingChange = await page.request.put(`${base}/api/atelier/customers/${customerId}`, { data: { city: "کرج" } });

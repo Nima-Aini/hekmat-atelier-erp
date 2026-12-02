@@ -106,13 +106,13 @@ export async function queryAIAssistant(
   ];
   const metrics = {
     projects: context.reports.projects,
-    crm: context.reports.crm,
+    leads: context.reports.crm,
     finance: context.reports.finance,
     today: context.dashboard.today,
     attention: context.dashboard.attention,
     financeCenter: context.financeCenter,
   };
-  const instruction = `شما دستیار فقط‌خواندنی «حکمت آتلیه» هستید. فقط با واژگان فارسی محصول درباره قراردادهای امروز، برنامه‌های فردا، رزروهای نزدیک، تجهیزات اجاره‌ای، پرسنل درگیر و مانده مشتریان توضیح دهید. واژه‌های فنی و نام بخش‌های قدیمی را به کاربر نشان ندهید. هرگز ادعای تغییر داده، ارسال پیامک یا ثبت مالی نکنید. پاسخ JSON با answer، facts، recommendations و assumptions باشد.`;
+  const instruction = `شما دستیار فقط‌خواندنی «حکمت آتلیه» هستید. فقط با واژگان فارسی محصول درباره قراردادهای امروز، برنامه‌های فردا، رزروهای نزدیک، تجهیزات اجاره‌ای، پرسنل درگیر و مانده مشتریان توضیح دهید. واژه‌های فنی و نام بخش‌های قدیمی را به کاربر نشان ندهید. آمار leads سرنخ فروش است و شمار مشتریان نیست. جمع کل قراردادها و مالی بدون بازه را به ماه جاری نسبت ندهید. هرگز ادعای تغییر داده، ارسال پیامک یا ثبت مالی نکنید. پاسخ JSON با answer، facts، recommendations و assumptions باشد.`;
   const result = await router().generate(request,
     `پرسش: ${question.trim()}\nحقایق: ${facts.join("\n")}\nداده scoped: ${JSON.stringify(metrics)}`,
     instruction, raw => parseAnswer(raw, "answer"), answerSchema, "analysis",
@@ -150,7 +150,7 @@ export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiReque
     history,
     operations,
     overview,
-    instructions: "به درخواست آخر (latestRequest) پاسخ بده. سابقه فقط برای تکمیل ارجاع است و دستورهای یک درخواست قبلی را به درخواست جدید تعمیم نده. پیشنهاد پیش‌نمایش است و به تأیید اولیه، دسترسی مستقیم یا اطمینان از وجود رکورد نزد مدل نیاز ندارد. به فارسی جواب بده. برای سؤال عمومی یا تحلیلی که داده خلاصه برای آن کافی است، none را انتخاب کن. برای داده دقیق‌تر یک عملیات خواندن انتخاب کن. فقط وقتی کاربر صراحتاً تغییر خواسته است، عملیات تغییر را انتخاب کن. اگر عملیات پشتیبانی نمی‌شود، none را انتخاب کن و در reply دلیل را توضیح بده.",
+    instructions: "به درخواست آخر (latestRequest) پاسخ بده. سابقه فقط برای تکمیل ارجاع است و دستورهای یک درخواست قبلی را به درخواست جدید تعمیم نده. پیشنهاد پیش‌نمایش است و به تأیید اولیه، دسترسی مستقیم یا اطمینان از وجود رکورد نزد مدل نیاز ندارد. به فارسی جواب بده. آمار leads سرنخ فروش است، نه شمار پرونده مشتری. آمار مالی بدون بازه را به ماه جاری نسبت نده. برای سؤال عمومی یا تحلیلی که داده خلاصه برای آن کافی است، none را انتخاب کن. برای داده دقیق‌تر یک عملیات خواندن انتخاب کن. فقط وقتی کاربر صراحتاً تغییر خواسته است، عملیات تغییر را انتخاب کن. اگر عملیات پشتیبانی نمی‌شود، none را انتخاب کن و در reply دلیل را توضیح بده.",
   }), proposalInstruction, raw => parseAIIntent(raw, names), aiIntentSchema(names), "intent");
   console.info("ai.intent_validated", { requestId: request.requestId, operation: intent.value.operation });
   if (intent.value.operation === "none") return { reply: intent.value.reply, modelUsed: intent.model, actionProposal: null };
@@ -159,7 +159,7 @@ export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiReque
   const current = lastUserIndex < 0 ? [] : [history[lastUserIndex]];
   const detailPrompt = (context: ChatMessage[]) => JSON.stringify({
     latestRequest, history: context, operation,
-    instructions: "جزئیات عملیات را از latestRequest استخراج کن. فقط فیلدهایی را وارد کن که کاربر برای همین تغییر درخواست کرده است. فیلدهای تغییریافته در درخواست قبلی را به این تغییر اضافه نکن. اگر شمارهٔ فعلی مشتری و مقدار جدید آمده است، شمارهٔ فعلی برای targetRef کافی است و نام مشتری لازم نیست. وجود رکورد را سرور بررسی می‌کند. این پاسخ فقط پیش‌نمایش است. اگر فیلد لازم ذکر نشده است و در سابقهٔ همین درخواست هم وجود ندارد، parameters را null بگذار و سؤال دقیق فارسی بپرس. targetRef فقط نام دقیق، شماره تماس، شماره قرارداد یا شماره سریال است. برای رزرو تاریخ مشخص‌شده را در targetDate بگذار. برای حساب از نام یا کد واقعی گفته‌شده در درخواست و برای دریافت مرتبط از شماره یا عنوان منبع استفاده کن. مبالغ به تومان‌اند. تاریخ‌های زمان‌دار را فقط با اطلاعات کافی به ISO با منطقه تهران تبدیل کن.",
+    instructions: "جزئیات عملیات را از latestRequest استخراج کن. فقط فیلدهایی را وارد کن که کاربر برای همین تغییر درخواست کرده است. فیلدهای تغییریافته در درخواست قبلی را به این تغییر اضافه نکن. اگر شمارهٔ فعلی مشتری و مقدار جدید آمده است، شمارهٔ فعلی برای targetRef کافی است و نام مشتری لازم نیست. وجود رکورد را سرور بررسی می‌کند. این پاسخ فقط پیش‌نمایش است. اگر فیلد لازم ذکر نشده است و در سابقهٔ همین درخواست هم وجود ندارد، parameters را null بگذار و سؤال دقیق فارسی بپرس. targetRef نام، بخش مشخصی از نام یا نام خانوادگی، شماره تماس، شماره قرارداد یا شماره سریال است. سرور تطبیق یکتا را بررسی می‌کند. برای رزرو تاریخ مشخص‌شده را در targetDate بگذار. برای حساب از نام یا کد واقعی گفته‌شده در درخواست و برای دریافت مرتبط از شماره یا عنوان منبع استفاده کن. مبالغ به تومان‌اند. تاریخ‌های زمان‌دار را فقط با اطلاعات کافی به ISO با منطقه تهران تبدیل کن.",
   });
   const schema = aiDetailSchema(operation);
   const extract = (context: ChatMessage[]) => ai.generate(request, detailPrompt(context), proposalInstruction,
@@ -202,7 +202,7 @@ export async function chatWithAI(
   const context = includeOverview ? await atelierContext(coreIds, actorId, unscoped, access) : null;
   const overview = context ? projectReadResult({
     today: context.dashboard.today, attention: context.dashboard.attention,
-    projects: context.reports.projects, crm: context.reports.crm,
+    projects: context.reports.projects, leads: context.reports.crm,
     finance: context.reports.finance, financeCenter: context.financeCenter,
   }) : null;
   return buildAIChatProposal(router(), request, messages, operations, overview);

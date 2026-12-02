@@ -67,6 +67,7 @@ export interface ListStudioCustomerFilter {
   page?: number;
   pageSize?: number;
   allowedCoreProjectIds?: string[] | null;
+  normalizeSearch?: boolean;
 }
 
 export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
@@ -91,6 +92,13 @@ export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
 
   if (filter.search && filter.search.trim()) {
     const pattern = `%${filter.search.trim()}%`;
+    if (filter.normalizeSearch) {
+      const phrase = filter.search.trim();
+      const plain = (column: typeof customers.name | typeof customers.mobile | typeof customers.phone) =>
+        sql`lower(trim(regexp_replace(translate(${column}, 'يىك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩‌‍', 'ییک01234567890123456789  '), '[[:space:]]+', ' ', 'g')))`;
+      conditions.push(or(...[customers.name, customers.mobile, customers.phone].map(column =>
+        sql`strpos(${plain(column)}, lower(${phrase})) > 0`))!);
+    } else
     conditions.push(
       or(
         ilike(customers.name, pattern),
@@ -139,7 +147,7 @@ export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
     .from(studioCustomers)
     .innerJoin(customers, eq(studioCustomers.customerId, customers.id))
     .where(whereClause)
-    .orderBy(desc(studioCustomers.createdAt))
+    .orderBy(desc(studioCustomers.createdAt), desc(studioCustomers.id))
     .limit(pageSize)
     .offset(offset);
 
@@ -212,7 +220,7 @@ export async function getStudioCustomerById(id: string) {
   };
 }
 
-export async function createStudioCustomer(input: CreateStudioCustomerInput, transaction?: Transaction, reuseExisting = false) {
+export async function createStudioCustomer(input: CreateStudioCustomerInput, transaction?: Transaction, reuseExisting = false, requireNew = false) {
   if (!input.name || !input.name.trim()) {
     throw new ApiError(400, "نام مشتری الزامی است.");
   }
@@ -242,6 +250,7 @@ export async function createStudioCustomer(input: CreateStudioCustomerInput, tra
         .limit(1);
 
       if (existingByMobile) {
+        if (requireNew) throw new ApiError(409, "این شماره همراه قبلاً برای مشتری ثبت شده است.");
         baseCustomerId = existingByMobile.id;
       } else {
         // Create new base customer
