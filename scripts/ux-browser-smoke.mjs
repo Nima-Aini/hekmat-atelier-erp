@@ -466,6 +466,25 @@ try {
  const option = await (await optionResponse).json();
  assert.ok(option.confirmation);
  await confirmGrounded(option.confirmation);
+ const availableReads = await (await page.request.post(`${base}/api/ai`, { data: { action: "operations" } })).json();
+ const readReferences = {
+  customer_read: { targetRef: groundedNames[0] },
+  contract_read: { targetRef: expectedContract.contractNumber },
+  reservation_read: { targetRef: intervalSaved.reservation.title },
+  personnel_read: { targetRef: staff.personnel.fullName },
+  equipment_read: { targetRef: equipment.equipment.title },
+ };
+ const readOperations = availableReads.operations.filter(row => !row.mutation);
+ assert.equal(readOperations.length, 18);
+ for (const { operation } of readOperations) {
+  const response = await page.request.post(`${base}/api/ai`, { data: {
+   action: "business_view", kind: "view", operation, parameters: readReferences[operation] || {}, question: "",
+  } });
+  const result = await response.json();
+  assert.ok(response.ok(), `${operation}: ${JSON.stringify(result)}`);
+  assert.ok(result.business?.asOf && result.business?.source && (result.business.table || result.business.metrics?.length), operation);
+  assert.doesNotMatch(JSON.stringify({rows: result.business.table?.rows, metrics: result.business.metrics}), /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i, operation);
+ }
  console.log("AI_GROUNDED_BROWSER=passed");
  }
  const response = await page.request.post(`${base}/api/atelier/contracts`, { data: { idempotencyKey: crypto.randomUUID(), projectTypeId: settings.projectTypes[0].id, customerName: "تست مرورگر", mobile: "09120000666", programDate: "2035-06-20T20:30:00Z", items: [{ title: "تست", unitPrice: 10000 }] } });
