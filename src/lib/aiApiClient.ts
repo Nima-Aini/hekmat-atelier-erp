@@ -92,7 +92,7 @@ export async function requestAI<A extends AIAction>(payload: { action: A } & Rec
   const data = type === "application/json" ? object(await response.json().catch(() => null)) : null;
   if (!data || typeof data !== "object" || typeof data.success !== "boolean") {
     if (response.status === 502 || response.status === 503 || response.status === 504) {
-      throw new AIRequestError("ارتباط با سرور از مسیر پراکسی کامل نشد. کمی بعد دوباره تلاش کنید.", true,"AI_PROXY_ERROR",requestId);
+      throw new AIRequestError("سامانه موقتاً در دسترس نیست. ارتباط از مسیر پراکسی کامل نشد.", true,"AI_PROXY_ERROR",requestId);
     }
     throw new AIRequestError("پاسخ قابل خواندن از سامانه دریافت نشد. دوباره تلاش کنید.", true);
   }

@@ -36,6 +36,12 @@ if (!liveGemini) {
    assert.equal(data.generationConfig?.responseMimeType, "application/json");
    assert.equal(schema?.additionalProperties, false);
    const prompt = JSON.parse(data.contents[0].parts[0].text);
+   if (schema.properties.intent && schema.properties.fields) {
+    geminiCalls.push("draft_interpretation");
+    response.writeHead(200, {"content-type":"application/json"});
+    response.end(JSON.stringify({candidates:[{content:{role:"model",parts:[{text:JSON.stringify({intent:"related_read",fields:[]})}]},finishReason:"STOP"}]}));
+    return;
+   }
    const userText = prompt.history.findLast(message => message.role === "user").content;
    const stage = schema.properties.operation ? "intent" : "details";
    geminiCalls.push(stage);
@@ -548,6 +554,11 @@ try {
  await askGrounded("عمادی");
  await askGrounded(syntheticType);
  const startedContract = (await askGrounded("۱۴۱۵/۰۳/۲۳ ساعت ۱۷:۳۰")).draft;
+ const questionAboutDraft=await askGrounded("آیا می‌توانی بگویی کدام اطلاعات همین پیش‌نویس هنوز وارد نشده است؟");
+ assert.ok(!questionAboutDraft.confirmation);
+ const unchangedDraft=(await (await page.request.post(`${base}/api/ai`,{data:{action:"draft_status"}})).json()).draft;
+ assert.equal(unchangedDraft.id,startedContract.id);
+ assert.equal(unchangedDraft.revision,startedContract.revision);
  const catalogWithDraft = await askGrounded("پکیج چیا داریم؟");
  assert.equal(catalogWithDraft.draft.id,startedContract.id);
  assert.ok(catalogWithDraft.business.table.rows.some(row=>row[0]===syntheticPackage));
@@ -603,6 +614,15 @@ try {
  const timedSaved=await confirmGrounded(timed);
  const actualInterval=(await auditPool.query("SELECT extract(epoch from reserved_until-reserved_at)/60 AS minutes FROM studio_reservations WHERE id=$1",[timedSaved.reservation.id])).rows[0];
  assert.equal(Number(actualInterval.minutes),60);
+ const lossExpense=await page.request.post(`${base}/api/atelier/finance/expenses`,{data:{
+  title:"هزینهٔ آزمایشی رتبه‌بندی زیان",category:"general",amount:31000000,paid:false,
+  studioProjectId:explicitContract.studioProjectId,idempotencyKey:crypto.randomUUID(),
+ }});
+ assert.ok(lossExpense.ok(),await lossExpense.text());
+ const extremes=await askGrounded("کدوم پروژه‌ها بیشترین سود و زیان رو داشتن؟");
+ assert.ok(extremes.business.table.rows.some(row=>row[0]===noReceipt.contract.contractNumber));
+ assert.ok(extremes.business.table.rows.some(row=>row[0]===explicitContract.contractNumber && /[−-]/u.test(row[4])));
+
 
  console.log("AI_CONVERSATION_REGRESSION=passed");
  console.log("AI_GROUNDED_BROWSER=passed");
@@ -878,7 +898,7 @@ try {
   assert.equal((await replay.json()).code, "AI_CONFIRMATION_ALREADY_EXECUTED");
   await confirm.waitFor({ state: "hidden" });
  }
- if (!liveGemini) assert.deepEqual(geminiCalls, ["intent", "intent", "details", "details", "intent", "details"]);
+ if (!liveGemini) assert.deepEqual(geminiCalls, ["draft_interpretation", "intent", "intent", "details", "details", "intent", "details"]);
  console.log(liveGemini ? "AI_BROWSER_PROVIDER=live_gemini" : "AI_BROWSER_PROVIDER=local_sdk_transport_fixture");
 
  await page.goto(`${base}/contracts`);
