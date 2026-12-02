@@ -444,6 +444,13 @@ try {
  assert.ok(profits.business.table.columns.includes("سود برآوردی"));
  const aging = await askGrounded("کدوم مشتری‌ها بدهی سررسید گذشته دارن؟");
  assert.ok(aging.business.metrics.some(row => row.label === "بیش از ۹۰ روز"));
+ const repeatCustomers = await askGrounded("مشتری تکراری این ماه");
+ assert.ok(repeatCustomers.business.table.rows.some(row => row[0] === groundedNames[0] && row[1] === "۲"));
+ const pricing = await askGrounded("برای افزایش درآمد این ماه چه پیشنهادی داری؟");
+ assert.ok(pricing.business.table.rows.some(row => row[0] === "بسته عکاسی دستی" && row[1] === "۲"));
+ const trend = await askGrounded("روند دریافتی از 2012/09/01 تا 2012/10/31");
+ assert.equal(trend.business.table.rows.length, 2);
+
  await askGrounded("رزرو جدید ثبت کن");
  await askGrounded(groundedNames[0]);
  await askGrounded("۱۴۱۵/۰۴/۲۳ ساعت ۱۴:۰۰");

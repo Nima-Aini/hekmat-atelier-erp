@@ -1,6 +1,6 @@
 import type { AIProposalParameters } from "./aiActionContract";
 
-export const managementReports = ["retention", "equipment", "staffing", "calendar"] as const;
+export const managementReports = ["retention", "equipment", "staffing", "calendar", "pricing"] as const;
 
 export type BusinessRead =
   | { kind: "view"; operation: string; parameters: AIProposalParameters; question: string }

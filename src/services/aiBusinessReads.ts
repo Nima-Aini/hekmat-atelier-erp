@@ -17,6 +17,7 @@ const customerWord = /مشتری/;
 export function recognizeBusinessRead(message: string): BusinessRead | undefined {
   const text = normalizeBusinessText(message);
   if (!text || /ثبت کن|ایجاد کن|ویرایش کن|تغییر بده|اضافه کن|حذف کن|اصلاح کن|پرداخت کن/.test(text)) return;
+  if (/قیمت گذاری|فرصت افزایش درآمد|برای افزایش درآمد/.test(text)) return { kind: "management", report: "pricing", period: text };
   if (/مشتری/.test(text) && /تکراری|بازگشتی|وفادار|رتبه.*ارزش/.test(text)) return { kind: "management", report: "retention", period: text };
   if (/تجهیز/.test(text) && /بهره.برداری|استفاده|نیاز.*سرویس|نگهداری|پرتقاضا/.test(text)) return { kind: "management", report: "equipment", period: text };
   if (/پرسنل|کارکنان/.test(text) && /هزینه|بهره.وری|بار کاری|تخصیص ها/.test(text)) return { kind: "management", report: "staffing", period: text };
@@ -152,6 +153,28 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
     source, period, asOf, reply: note ?? (rows.length ? "نتیجه بر اساس داده‌های مالی ثبت‌شده است." : "در این محدوده داده‌ای پیدا نشد."),
     metrics, table: { columns, total: rows.length, rows: rows.slice((page - 1) * pageSize, page * pageSize), read, nextPage: rows.length > page * pageSize ? page + 1 : undefined },
   });
+  if (/روند.*(?:درآمد|دریافت)|تاریخچه.*(?:درآمد|دریافت)/.test(query)) {
+    const range = /از .*تا|سه ماه|امسال/.test(query) ? resolveBusinessPeriod(read.period) : getJalaliPresetRange("last_3_months")!;
+    const finance = await scope(range);
+    const totals = new Map<string, {received: number; paid: number}>();
+    const add = (rows: typeof finance.receipts | typeof finance.payments, column: "received" | "paid") => {
+      for (const row of rows) {
+        if (row.paymentDate < range.start || row.paymentDate > range.end) continue;
+        const { year, month } = gregorianToJalali(row.paymentDate);
+        const key = `${year}/${String(month).padStart(2, "0")}`;
+        const entry = totals.get(key) ?? {received: 0, paid: 0};
+        entry[column] += row.amount;
+        totals.set(key, entry);
+      }
+    };
+    add(finance.receipts, "received");
+    add(finance.payments, "paid");
+    return buildTable("روند ماهانهٔ تراکنش‌های مالی", formatDateRangeJalali(range.start, range.end),
+      ["ماه شمسی", "دریافت", "پرداخت", "خالص نقدینگی"],
+      [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, row]) =>
+        [date, formatMoney(row.received), formatMoney(row.paid), formatMoney(row.received - row.paid)]), undefined,
+      "ارقام از تراکنش‌های ثبت‌شده در بازه هستند. ماه‌هایی که تراکنش ندارند در جدول نمی‌آیند.");
+  }
   if (/این ماه/.test(query) && /ماه (قبل|گذشته)/.test(query)) {
     const current = getJalaliPresetRange("this_month")!;
     const previous = getJalaliPresetRange("last_month")!;

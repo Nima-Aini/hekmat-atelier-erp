@@ -10,7 +10,7 @@ type ManagementRead = Extract<BusinessRead, {kind: "management"}>;
 type Range = { start: Date; end: Date };
 
 export async function readManagementReport(actor: EmployeeContext, read: ManagementRead, projectIds: string[] | null, range: Range, page: number): Promise<BusinessResult> {
-  const permissions = { retention: "studio.customers.view", equipment: "studio.equipment.view", staffing: "studio.personnel.view", calendar: "studio.calendar.view" };
+  const permissions = { retention: "studio.customers.view", equipment: "studio.equipment.view", staffing: "studio.personnel.view", calendar: "studio.calendar.view", pricing: "studio.finance.reports" };
   if (projectIds || !actor.permissions.has("*") || !await canAccessPermission(actor, permissions[read.report])) {
     throw new ApiError(403, "این گزارش به دسترسی سراسری بخش نیاز دارد.");
   }
@@ -22,6 +22,19 @@ export async function readManagementReport(actor: EmployeeContext, read: Managem
     asOf: new Date().toISOString(), period: formatDateRangeJalali(start, end), reply, source, metrics,
     table: { read, columns, rows: rows.slice((page - 1) * size, page * size), total: rows.length, nextPage: rows.length > page * size ? page + 1 : undefined },
   });
+  if (read.report === "pricing") {
+    const { rows } = await db.execute(sql`
+      SELECT i.title, count(DISTINCT r.id)::int AS contracts, sum(i.quantity)::text AS units,
+        round(sum(i.quantity*i.unit_price)/nullif(sum(i.quantity),0),2)::text AS average_price
+      FROM studio_contract_items i JOIN studio_contracts r ON r.id=i.contract_id
+      WHERE r.approved_at BETWEEN (${from}::timestamptz AT TIME ZONE 'UTC') AND (${to}::timestamptz AT TIME ZONE 'UTC')
+        AND r.status IN ('signed','in_progress','completed')
+      GROUP BY i.title ORDER BY count(DISTINCT r.id) DESC, i.title`);
+    return result("فراوانی و قیمت آیتم‌های قرارداد", ["عنوان آیتم", "تعداد قرارداد", "جمع تعداد", "میانگین وزنی قیمت واحد"],
+      rows.map(row => [String(row.title), formatNumber(Number(row.contracts)), formatNumber(Number(row.units)),
+        row.average_price === null ? "—" : formatMoney(String(row.average_price))]),
+      "میانگین بر اساس قیمت واحد پیش از تخفیف کل قرارداد است. پیشنهاد بررسی: آیتم‌های پرتکرار را برای بازبینی قیمت و هزینه بررسی کنید.");
+  }
   if (read.report === "retention") {
     const { rows } = await db.execute(sql`
       SELECT c.name, count(*)::int AS contracts, sum(r.total_amount)::text AS contract_value

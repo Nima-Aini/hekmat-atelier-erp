@@ -127,7 +127,7 @@ export async function POST(req: Request) {
         if (business) return json({ success: true, reply: business.reply, business });
       }
       const requestedRead = typeof latest === "string" && !/ثبت کن|ویرایش کن|حذف کن|تغییر بده/.test(latest)
-        ? /رویدادهای تقویم/.test(latest) ? "calendar_events_list" : /^تقویم/.test(latest) ? "calendar_read" : /فهرست برنامه.ریزی|لیست برنامه.ریزی/.test(latest) ? "planning_list"
+        ? /رویدادهای تقویم/.test(latest) ? "calendar_events_list" : /^تقویم/.test(latest) && !/ظرفیت|بار کاری|شلوغ|تراکم/.test(latest) ? "calendar_read" : /فهرست برنامه.ریزی|لیست برنامه.ریزی/.test(latest) ? "planning_list"
           : /فهرست مراجعات|لیست مراجعات/.test(latest) ? "daily_visits_list" : /تنظیمات کسب.وکار/.test(latest) ? "settings_read" : undefined
         : undefined;
       if (requestedRead) {
