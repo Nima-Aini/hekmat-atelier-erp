@@ -305,7 +305,8 @@ export async function payAtelierInstallment(actor: EmployeeContext, installmentI
   await assertFinanceScope(actor, record.coreProjectId);
   return createStudioPayment(record.contract.studioProjectId, {
     amount: input.amount as number | string, accountId: String(input.accountId || ""), invoiceId: record.contract.invoiceId,
-    targetInstallmentId: installmentId, paidAt: input.paidAt ? new Date(String(input.paidAt)) : new Date(),
+    targetInstallmentId: installmentId, expectedInstallmentBalance: input.expectedInstallmentBalance === undefined
+      ? undefined : decimal(input.expectedInstallmentBalance, "مانده تأییدشده قسط"), paidAt: input.paidAt ? new Date(String(input.paidAt)) : new Date(),
     paymentMethod: String(input.paymentMethod || "card_transfer") as any, notes: String(input.notes || "") || undefined,
     referenceCode: String(input.referenceNumber || "") || undefined, paymentType: "installment_1",
     idempotencyKey: String(input.idempotencyKey || crypto.randomUUID()), actorId: actor.employeeId, authorName: actor.employeeName,

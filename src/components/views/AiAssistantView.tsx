@@ -167,7 +167,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     </section>}
     {confirmation && <section className="atelier-panel space-y-3 p-5 text-sm">
       <h3 className="font-bold">{confirmation.label}</h3>
-      <p>رکورد {confirmation.targetLabel || confirmation.targetId || "جدید"}</p>
+      <p>رکورد {confirmation.targetLabel || "جدید"}</p>
       {confirmation.amount != null && <p>مبلغ {Number(confirmation.amount).toLocaleString("fa-IR")} تومان</p>}
       {confirmation.comparison?.length ? <div className="overview-table-scroll">
         <table className="overview-table">
@@ -176,7 +176,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
             <td>{row.field}</td><td>{row.before ?? "—"}</td><td>{row.after ?? "—"}</td>
           </tr>)}</tbody>
         </table>
-      </div> : <details open><summary>جزئیات درخواست</summary><pre dir="ltr" className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(confirmation.preview || confirmation.parameters.input, null, 2)}</pre></details>}
+      </div> : null}
       <p>{confirmation.consequences}</p>
       <p className="font-bold">می‌خواهم تغییرات بالا را اعمال کنم. آیا تأیید می‌کنید؟</p>
       {confirmation.requiredPhrase && <label className="block">

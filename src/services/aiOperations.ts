@@ -440,7 +440,7 @@ export async function prepareAIOperation(actor: EmployeeContext, operation: stri
     const amount = moneyUnits(proposed.amount, "مبلغ دریافت");
     const balance = moneyUnits(rows[0].balance, "ماندهٔ قسط");
     if (amount <= BigInt(0) || amount > balance) throw new ApiError(422, "مبلغ دریافت از ماندهٔ قسط بیشتر است.");
-    extra = { targetId: String(rows[0].id), input: { amount: fixedMoney(amount), accountId: proposed.accountId, paymentMethod: proposed.paymentMethod }, comparison: [
+    extra = { targetId: String(rows[0].id), input: { amount: fixedMoney(amount), expectedInstallmentBalance: fixedMoney(balance), accountId: proposed.accountId, paymentMethod: proposed.paymentMethod }, comparison: [
       { field: String(rows[0].title), before: formatMoney(fixedMoney(balance)), after: formatMoney(fixedMoney(balance-amount)) },
       { field: "وجه دریافتی", before: null, after: `${formatMoney(fixedMoney(amount))} · ${accountLabel}` },
     ] };

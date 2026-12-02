@@ -422,10 +422,21 @@ try {
  const withDeposit = await confirmGrounded(explicitReceipt);
  await checkSchedule(explicitContract.id, withDeposit.contract.invoiceId, 10000000, 17000000);
  assert.equal(Number((await auditPool.query("SELECT balance FROM accounts WHERE id=$1", [reportAccountId])).rows[0].balance) - beforeExplicit, 10000000);
+ const staleInstallment = await page.request.post(`${base}/api/ai`, { data: {
+  action: "prepare_operation", operation: "installment_pay", parameters: { targetRef: explicitContract.contractNumber,
+   input: { installmentRef: "قسط 1", amount: 1000000, accountRef: "AI-PERIOD", paymentMethod: "cash" } },
+ } });
+ assert.ok(staleInstallment.ok(), await staleInstallment.text());
+ const staleInstallmentId = (await staleInstallment.json()).confirmation.confirmationId;
  const installmentReceipt = (await askGrounded(`دریافت قسط ۱؛ قرارداد: ${explicitContract.contractNumber}؛ مبلغ: ۱ میلیون؛ حساب: AI-PERIOD؛ روش: cash`)).confirmation;
  assert.ok(installmentReceipt);
  await page.getByLabel(/برای تأیید عبارت/).fill(installmentReceipt.requiredPhrase);
  await confirmGrounded(installmentReceipt);
+ const rejectedInstallment = await page.request.post(`${base}/api/ai`, { data: {
+  action: "execute_action", confirmationId: staleInstallmentId, confirmed: true, phrase: "تأیید عملیات",
+ } });
+ assert.equal(rejectedInstallment.status(), 409);
+ assert.equal((await rejectedInstallment.json()).code, "AI_RECORD_REVISION_CHANGED");
  assert.equal(Number((await auditPool.query("SELECT balance_due FROM invoices WHERE id=$1", [withDeposit.contract.invoiceId])).rows[0].balance_due), 16000000);
  const monthly = await askGrounded("این ماه نسبت به ماه قبل چقدر بهتر بودیم؟");
  assert.ok(monthly.business.table.rows.some(row => row[0] === "وجه دریافت‌شده"));
