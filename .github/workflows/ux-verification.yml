@@ -45,7 +45,7 @@ jobs:
           const key = process.env.GEMINI_API_KEY;
           if (!key) {
             console.log("Gemini access probe skipped: test secret unavailable.");
-            process.exit(0);
+            process.exit(1);
           }
           try {
             const router = new GeminiRouter(key);
@@ -62,8 +62,10 @@ jobs:
       - run: npm run build
       - name: Install isolated browser test tools
         run: |
-          npm install --prefix "$RUNNER_TEMP/atelier-browser" playwright@1.62.1 --no-audit --no-fund
-          node "$RUNNER_TEMP/atelier-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          npm install --prefix "$RUNNER_TEMP/atelier-browser" playwright@1.62.1 @sparticuz/chromium@158.0.0 --no-audit --no-fund
+          cd "$RUNNER_TEMP/atelier-browser"
+          chromium_path=$(node --input-type=module -e 'import chromium from "@sparticuz/chromium"; console.log(await chromium.executablePath())')
+          printf 'UX_CHROMIUM_PATH=%s\n' "$chromium_path" >> "$GITHUB_ENV"
       - name: Verify desktop and mobile workflows on disposable data
         shell: bash
         env:
@@ -77,7 +79,9 @@ jobs:
             if curl -fsS http://127.0.0.1:3310/api/health >/dev/null; then break; fi
             sleep 1
           done
-          PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/atelier-browser/node_modules/playwright" node scripts/ux-browser-smoke.mjs || { tail -100 /tmp/atelier-ui.log; exit 1; }
+          set -o pipefail
+          PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/atelier-browser/node_modules/playwright" node scripts/ux-browser-smoke.mjs | tee /tmp/atelier-browser-result.log || { tail -100 /tmp/atelier-ui.log; exit 1; }
+          if [ -n "$GEMINI_API_KEY" ]; then grep -Fx 'AI_BROWSER_PROVIDER=live_gemini' /tmp/atelier-browser-result.log; fi
       - name: Require live verification when Gemini is configured
         if: ${{ !cancelled() && steps.gemini_probe.outcome == 'failure' }}
         run: |
