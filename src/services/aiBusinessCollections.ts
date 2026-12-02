@@ -2,7 +2,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import type { BusinessCollection, BusinessResult } from "@/lib/aiBusinessContract";
 import { ApiError } from "@/lib/apiError";
-import { formatNumber, getBusinessDateTimeParts, getEndOfDayJalali, getStartOfDayJalali, tehranDateTimeToUtc } from "@/lib/dateUtils";
+import { formatDateRangeJalali, nextTehranBusinessWeek, formatNumber, getBusinessDateTimeParts, getEndOfDayJalali, getStartOfDayJalali, tehranDateTimeToUtc } from "@/lib/dateUtils";
 import { canAccessPermission, getScopedProjectIds, type EmployeeContext } from "./access";
 import { reservationScope } from "./studio/reservationAccess";
 
@@ -31,7 +31,9 @@ export async function readAICollection(actor: EmployeeContext, read: { kind: Bus
   const day = getBusinessDateTimeParts(now);
   const tomorrow = new Date(Date.UTC(day.year, day.month - 1, day.day + 1));
   const nextDay = tehranDateTimeToUtc({ year: tomorrow.getUTCFullYear(), month: tomorrow.getUTCMonth() + 1, day: tomorrow.getUTCDate() });
+  const week = read.filter === "next_week" ? nextTehranBusinessWeek(now) : null;
   const dateFilter = (column: SQL) => {
+    if (week) return sql` AND ${column} BETWEEN ${week.start.toISOString()}::timestamp AND ${week.end.toISOString()}::timestamp`;
     if (read.filter === "upcoming") return sql` AND ${column} >= ${now.toISOString()}::timestamp`;
     if (read.filter !== "today" && read.filter !== "tomorrow") return sql``;
     const date = read.filter === "today" ? now : nextDay;
@@ -71,9 +73,9 @@ export async function readAICollection(actor: EmployeeContext, read: { kind: Bus
   async function result(from: SQL, rows: string[][]): Promise<BusinessResult> {
     const countResult = await db.execute(sql`SELECT count(*)::int AS total ${from}`);
     const total = Number(countResult.rows[0].total);
-    const filter = ({ today: "امروز", tomorrow: "فردا", upcoming: "پیش رو", active: "فعال", signed: "فعال", draft: "پیش‌نویس", cancelled: "لغوشده", maintenance: "نیازمند رسیدگی" } as Record<string, string>)[read.filter ?? ""];
+    const filter = ({ today: "امروز", tomorrow: "فردا", upcoming: "پیش رو", next_week: "هفتهٔ آینده", active: "فعال", signed: "فعال", draft: "پیش‌نویس", cancelled: "لغوشده", maintenance: "نیازمند رسیدگی" } as Record<string, string>)[read.filter ?? ""];
     return { reply: `${formatNumber(total)} رکورد در بخش ${config.source}${filter ? ` (${filter})` : ""} یافت شد.`,
-      asOf: now.toISOString(), source: config.source,
+      asOf: now.toISOString(), source: config.source, period: week ? formatDateRangeJalali(week.start,week.end) : undefined,
       table: read.count ? undefined : { read, total, columns: config.columns, rows, nextPage: total > page * pageSize ? page + 1 : undefined },
     };
   }

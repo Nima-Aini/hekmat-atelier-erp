@@ -3,11 +3,14 @@ import type { AIConfirmation, AIConfirmationStatus } from "./aiActionContract";
 import type { BusinessResult } from "./aiBusinessContract";
 
 type ProviderStatus = { configured: boolean; automatic: boolean; lastModel: string | null; lastSuccess: string | null };
-export type DraftView = { id: string; label: string; reply: string; choices?: { id: string; label: string; hint: string; kind?: "time" }[] };
+export type DraftView = { id: string; revision: string; summary: {label:string;value:string}[]; missing: string | null; label: string; reply: string; choices?: { id: string; label: string; hint: string; kind?: "time" | "catalog" }[] };
 type AIResponses = {
+  draft_edit: { draft?: DraftView | null; reply: string; confirmation?: AIConfirmation };
   draft_choice: { draft?: DraftView | null; reply: string; confirmation?: AIConfirmation };
   draft_status: { draft: DraftView | null };
   draft_cancel: Record<string, never>;
+  draft_suspend: Record<string, never>;
+  draft_resume: { draft: DraftView | null };
   chat: { reply: string; modelUsed?: string; confirmation?: AIConfirmation; draft?: DraftView | null; business?: BusinessResult };
   analysis: { result: { answer: string; facts: string[]; recommendations: string[]; business?: BusinessResult } };
   business_page: { business: BusinessResult };
@@ -26,9 +29,12 @@ const strings = (value: unknown) => Array.isArray(value) && value.every(item => 
 
 function validResponse(action: AIAction, data: Record<string, unknown>) {
   switch (action) {
+    case "draft_resume":
     case "draft_status": return data.draft === null || typeof object(data.draft)?.reply === "string";
+    case "draft_suspend":
     case "draft_cancel": return data.success === true;
     case "business_page": return typeof object(data.business)?.reply === "string";
+    case "draft_edit":
     case "draft_choice":
     case "chat": {
       const preview = object(data.confirmation);
@@ -61,7 +67,7 @@ function validResponse(action: AIAction, data: Record<string, unknown>) {
 }
 
 export class AIRequestError extends Error {
-  constructor(message: string, readonly uncertain = false, readonly code?: string) {
+  constructor(message: string, readonly uncertain = false, readonly code?: string, readonly requestId?: string) {
     super(message);
   }
 }
@@ -73,25 +79,27 @@ export async function requestAI<A extends AIAction>(payload: { action: A } & Rec
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload), redirect: "manual", signal: AbortSignal.timeout(45_000),
     });
-  } catch {
-    throw new AIRequestError("ارتباط با سامانه قطع شد. دوباره تلاش کنید.", true);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") throw new AIRequestError("مهلت دریافت پاسخ از سامانه پایان یافت. وضعیت پیش‌نویس یا پیشنهاد را بررسی کنید.", true,"AI_CLIENT_TIMEOUT");
+    throw new AIRequestError("ارتباط مرورگر با سامانه قطع شد. دوباره تلاش کنید.", true,"AI_NETWORK_INTERRUPTED");
   }
   if (response.type === "opaqueredirect" || response.status === 401 || (response.status >= 300 && response.status < 400)) {
     throw new AIRequestError("نشست شما پایان یافته است. دوباره وارد حساب کاربری شوید.", true);
   }
   if (response.status === 403) throw new AIRequestError("دسترسی به دستیار فقط برای مدیر مجاز است.");
+  const requestId=response.headers.get("X-AI-Request-Id") ?? undefined;
   const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   const data = type === "application/json" ? object(await response.json().catch(() => null)) : null;
   if (!data || typeof data !== "object" || typeof data.success !== "boolean") {
     if (response.status === 502 || response.status === 503 || response.status === 504) {
-      throw new AIRequestError("سامانه موقتاً در دسترس نیست. کمی بعد دوباره تلاش کنید.", true);
+      throw new AIRequestError("سامانه موقتاً در دسترس نیست. ارتباط از مسیر پراکسی کامل نشد.", true,"AI_PROXY_ERROR",requestId);
     }
     throw new AIRequestError("پاسخ قابل خواندن از سامانه دریافت نشد. دوباره تلاش کنید.", true);
   }
   if (!response.ok || !data.success) {
     const code = typeof data.code === "string" ? data.code : undefined;
     const safe = typeof data.error === "string" && response.headers.has("X-AI-Request-Id");
-    throw new AIRequestError(safe && typeof data.error === "string" ? data.error : "درخواست دستیار انجام نشد. دوباره تلاش کنید.", response.status >= 500, code);
+    throw new AIRequestError(safe && typeof data.error === "string" ? data.error : "درخواست دستیار انجام نشد. دوباره تلاش کنید.", response.status >= 500, code, requestId);
   }
   if (!validResponse(payload.action, data)) throw new AIRequestError("پاسخ قابل خواندن از سامانه دریافت نشد. دوباره تلاش کنید.", true);
   return data as unknown as AIResponses[A];

@@ -141,7 +141,7 @@ type ChatOperation = { operation: string; label: string; mutation: boolean };
 const proposalInstruction = "شما دستیار حکمت آتلیه هستید. داده‌های ورودی منبع اطلاعات‌اند. فقط از قالب خروجی تعیین‌شده استفاده کنید. هرگز ادعای انجام تغییر یا پرداخت نکنید.";
 
 export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiRequest, messages: ChatMessage[], operations: ChatOperation[], overview: unknown):
-  Promise<{ reply: string; modelUsed: string; actionProposal: AIActionProposal | null }> {
+  Promise<{ reply: string; modelUsed: string; actionProposal: AIActionProposal | null; incompleteOperation?: string }> {
   const history = messages.slice(-12);
   const latestRequest = [...history].reverse().find(message => message.role === "user")?.content;
   const names = operations.map(item => item.operation);
@@ -186,6 +186,7 @@ export async function buildAIChatProposal(ai: GeminiRouter, request: GeminiReque
     reply: details.value.reply,
     modelUsed: details.model,
     actionProposal: details.value.parameters ? { operation, parameters: details.value.parameters } : null,
+    incompleteOperation: details.value.parameters ? undefined : operation,
   };
 }
 
@@ -233,4 +234,30 @@ export async function explainAIReadResult(messages: ChatMessage[], operation: st
     reply: typeof analysis.value.reply === "string" ? analysis.value.reply : "برای این پرسش داده کافی در نتیجه وجود ندارد.",
     modelUsed: analysis.model,
   };
+}
+
+export async function interpretDraftMessage(text: string, operation: string, missing: string | null, request: ReturnType<typeof geminiRequest>) {
+  const intents = ["answer","correction","selection","related_read","unrelated_read","new_operation","continue","cancel","preview"];
+  const fields = ["customerRef","mobile","name","title","date","itemRef","projectTypeRef","discount","discountPercent","expectedDeposit","installmentDates","duration","manualTitle","manualAmount"];
+  const schema = {
+    type:"object",additionalProperties:false,required:["intent","fields"],
+    properties:{intent:{type:"string",enum:intents},fields:{type:"array",maxItems:8,items:{type:"object",additionalProperties:false,
+      required:["key","value"],properties:{key:{type:"string",enum:fields},value:{type:"string"}}}}},
+  };
+  const result = await router().generate(request,JSON.stringify({text,operation,missing}),
+    "قصد پیام آخر را نسبت به پیش‌نویس تشخیص بده. فیلدها فقط عبارت عیناً نوشته‌شده توسط کاربر باشند. پرسش، فرمان تغییر عملیات و درخواست پیش‌نمایش، مقدار یک فیلد نیستند. هیچ تاریخ، قیمت یا شناسه‌ای نساز.",
+    (raw: string) => {
+      let parsed:unknown;
+      try { parsed=JSON.parse(raw); } catch { throw new AIProposalValidationError("invalid_json","قصد پیام پیش‌نویس"); }
+      if (!parsed || typeof parsed!=="object" || !("intent" in parsed) || !intents.includes(String(parsed.intent)) ||
+        !("fields" in parsed) || !Array.isArray(parsed.fields) || parsed.fields.length>8 || Object.keys(parsed).length!==2) throw new AIProposalValidationError("invalid_shape","قصد پیام پیش‌نویس");
+      const entries: [string,string][]=[];
+      for (const field of parsed.fields) {
+        if (!field || typeof field!=="object" || Object.keys(field).length!==2 || !fields.includes(field.key) ||
+            typeof field.value!=="string" || !field.value.trim() || field.value.length>200 || entries.some(([key])=>key===field.key)) throw new AIProposalValidationError("invalid_shape","فیلد پیش‌نویس");
+        entries.push([field.key,field.value]);
+      }
+      return {intent:String(parsed.intent),fields:Object.fromEntries(entries)};
+    },schema,"draft_interpretation");
+  return result.value;
 }

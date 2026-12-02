@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { customers, studioCustomers, studioProjects } from "@/db/schema";
 import { ApiError } from "@/lib/apiError";
 import type { BusinessCollection, BusinessRead, BusinessResult } from "@/lib/aiBusinessContract";
-import { formatDateRangeJalali, formatMoney, formatNumber, getBusinessDateTimeParts, getBusinessWeekday, getEndOfDayJalali, getJalaliMonthLength, getJalaliPresetRange, getStartOfDayJalali, gregorianToJalali, jalaliToGregorian, parseReportDateParam, tehranDateTimeToUtc, toLatinDigits } from "@/lib/dateUtils";
+import { formatDateRangeJalali, nextTehranBusinessWeek, formatMoney, formatNumber, getBusinessDateTimeParts, getBusinessWeekday, getEndOfDayJalali, getJalaliMonthLength, getJalaliPresetRange, getStartOfDayJalali, gregorianToJalali, jalaliToGregorian, parseReportDateParam, tehranDateTimeToUtc, toLatinDigits } from "@/lib/dateUtils";
 import { assertAIAdministrator, canAccessPermission, getScopedProjectIds, type EmployeeContext } from "./access";
 import { getAtelierFinanceCenter } from "./studio/financeCenter";
 import { readManagementReport } from "./aiManagementReads";
@@ -17,6 +17,7 @@ const customerWord = /مشتری/;
 export function recognizeBusinessRead(message: string): BusinessRead | undefined {
   const text = normalizeBusinessText(message);
   if (!text || /ثبت کن|ایجاد کن|ویرایش کن|تغییر بده|اضافه کن|حذف کن|اصلاح کن|پرداخت کن/.test(text)) return;
+  if (/سود|سودآوری/u.test(text) && /پیشنهاد|چطور|چگونه|راهکار/u.test(text)) return {kind:"finance",period:text};
   if (/قیمت گذاری|فرصت افزایش درآمد|برای افزایش درآمد/.test(text)) return { kind: "management", report: "pricing", period: text };
   if (/مشتری/.test(text) && /تکراری|بازگشتی|وفادار|رتبه.*ارزش/.test(text)) return { kind: "management", report: "retention", period: text };
   if (/تجهیز/.test(text) && /بهره.برداری|استفاده|نیاز.*سرویس|نگهداری|پرتقاضا/.test(text)) return { kind: "management", report: "equipment", period: text };
@@ -34,7 +35,7 @@ export function recognizeBusinessRead(message: string): BusinessRead | undefined
       !/بدهی|مانده|سود|حقوق|دستمزد|تعارض|تداخل|نیاز|تحلیل|گزارش مالی|خالی|آزاد/.test(text)) {
     const filter = found === "contracts" ? /لغو|ابطال/.test(text) ? "cancelled" : /پیش قرارداد|پیش‌نویس|پیش نویس/.test(text) ? "draft" :
       /فعال|تأیید|تایید/.test(text) ? "signed" : /امروز/.test(text) ? "today" : /فردا/.test(text) ? "tomorrow" : /آینده|نزدیک/.test(text) ? "upcoming" : undefined
-      : found === "reservations" ? /امروز/.test(text) ? "today" : /فردا/.test(text) ? "tomorrow" : /آینده|نزدیک/.test(text) ? "upcoming" : undefined
+      : found === "reservations" ? /هفته آینده/.test(text) ? "next_week" : /امروز/.test(text) ? "today" : /فردا/.test(text) ? "tomorrow" : /آینده|نزدیک/.test(text) ? "upcoming" : undefined
       : found === "personnel" && /فعال/.test(text) ? "active" : found === "equipment" && /سرویس|تعمیر/.test(text) ? "maintenance" : undefined;
     return { kind: found, count: /چند|تعداد|شمار/.test(text), filter };
   }
@@ -65,12 +66,9 @@ export function resolveBusinessPeriod(question: string) {
     const fromSaturday = (getBusinessWeekday(now) + 1) % 7;
     return { start: shift(-7 - fromSaturday), end: getEndOfDayJalali(shift(-1 - fromSaturday)) };
   }
-  if (/هفته آینده/.test(text)) {
-    const untilSaturday = 7 - (getBusinessWeekday(now) + 1) % 7;
-    return { start: shift(untilSaturday), end: getEndOfDayJalali(shift(untilSaturday + 6)) };
-  }
+  if (/هفته آینده/.test(text)) return nextTehranBusinessWeek(now);
   for (const [phrase, preset] of presets) if (text.includes(phrase)) return getJalaliPresetRange(preset)!;
-  const relativeDay = /دیروز/.test(text) ? -1 : /فردا/.test(text) ? 1 : /امروز/.test(text) ? 0 : null;
+  const relativeDay = /دیروز/.test(text) ? -1 : /پس\s*فردا/.test(text) ? 2 : /فردا/.test(text) ? 1 : /امروز/.test(text) ? 0 : null;
   if (relativeDay !== null) return { start: getStartOfDayJalali(shift(relativeDay)), end: getEndOfDayJalali(shift(relativeDay)) };
   const named = text.match(new RegExp(`(?:ماه\\s+)?(?<![\\p{L}])(${months.join("|")})(?![\\p{L}])(?:\\s*ماه)?(?:\\s+(1[34]\\d{2}))?`, "u"));
   if (named) {
@@ -153,6 +151,26 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
     source, period, asOf, reply: note ?? (rows.length ? "نتیجه بر اساس داده‌های مالی ثبت‌شده است." : "در این محدوده داده‌ای پیدا نشد."),
     metrics, table: { columns, total: rows.length, rows: rows.slice((page - 1) * pageSize, page * pageSize), read, nextPage: rows.length > page * pageSize ? page + 1 : undefined },
   });
+  if (/سود|سودآوری/u.test(query) && /پیشنهاد|چطور|چگونه|راهکار/u.test(query)) {
+    const history= /از .*تا|این ماه|امسال|ماه قبل|ماه گذشته/.test(query) ? resolveBusinessPeriod(query) : getJalaliPresetRange("last_6_months")!;
+    const finance=await scope(history);
+    const today=getStartOfDayJalali();
+    const overdue=finance.receivables.filter(row=>row.dueDate && row.dueDate<today).sort((a,b)=>b.amount-a.amount);
+    const historicalProfit=canProfit ? finance.profitability.filter(row=>row.createdAt>=history.start && row.createdAt<=history.end) : [];
+    const losses=historicalProfit.filter(row=>row.profit<0).sort((a,b)=>a.profit-b.profit);
+    const costs=finance.reports.expensesByCategory.slice().sort((a,b)=>b.amount-a.amount);
+    const recommendations: string[]=[];
+    if (overdue[0]) recommendations.push(`پیگیری وصول را از قرارداد ${overdue[0].contractNumber} با ماندهٔ ${formatMoney(overdue[0].amount)} شروع کنید. وصول بدهی نقدینگی را بهبود می‌دهد.`);
+    if (losses[0]) recommendations.push(`ریز هزینه‌های پروژهٔ «${losses[0].projectTitle}» را قبل از قیمت‌گذاری پروژهٔ مشابه بررسی کنید. زیان برآوردی این مورد ${formatMoney(-losses[0].profit)} است.`);
+    if (costs[0]?.amount>0) recommendations.push(`برای دستهٔ «${costs[0].label}» که در این دوره ${formatMoney(costs[0].amount)} هزینه ثبت کرده، نرخ و میزان مصرف را جداگانه بررسی کنید.`);
+    return { ...buildTable("مرکز مالی · بررسی مدیریتی",formatDateRangeJalali(history.start,history.end),["قرارداد سررسیدگذشته","مشتری","مانده"],
+      overdue.map(row=>[row.contractNumber,row.customerName??"—",formatMoney(row.amount)]),
+      [{label:"وصول ثبت‌شده در دوره",value:formatMoney(finance.reports.totals.collected)},
+        {label:"هزینهٔ ثبت‌شده در دوره",value:formatMoney(finance.reports.totals.postedExpenses)},
+        {label:"ماندهٔ سررسیدگذشته در زمان گزارش",value:formatMoney(overdue.reduce((sum,row)=>sum+row.amount,0))}],
+      recommendations.length ? "ارقام ثبت‌شده و پیشنهادهای مدیریتی در زیر آمده‌اند." : "در این بازه دادهٔ کافی برای اولویت‌بندی پیشنهادها وجود ندارد."),
+      recommendations };
+  }
   if (/روند.*(?:درآمد|دریافت)|تاریخچه.*(?:درآمد|دریافت)/.test(query)) {
     const range = /از .*تا|سه ماه|امسال/.test(query) ? resolveBusinessPeriod(read.period) : getJalaliPresetRange("last_3_months")!;
     const finance = await scope(range);
@@ -234,17 +252,24 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
         ({label: group.label, value: formatMoney(overdue.filter(row => row.age! >= group.from && row.age! <= group.to).reduce((sum,row) => sum + row.amount, 0)) }))],
       "سررسید فاکتور مبنای سن مطالبات است. ماندهٔ اقساط جداگانه به این ارقام اضافه نشده است.");
   }
-  const range = resolveBusinessPeriod(read.period);
+  const profitRanking = /سود|زیان/.test(query) && /قرارداد|پروژه|خدمت/.test(query);
+  const allHistory = profitRanking && !/از .*تا|ماه|امسال|امروز|دیروز|هفته|فردا|فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان|آذر|دی ماه|بهمن|اسفند/u.test(query);
+  const range = allHistory ? {start:new Date("1900-01-01T00:00:00Z"),end:new Date()} : resolveBusinessPeriod(read.period);
   if (/سود|زیان/.test(query) && /قرارداد|پروژه|خدمت/.test(query)) {
     if (!canProfit) throw new ApiError(403, "دسترسی مشاهدهٔ سود وجود ندارد.");
     const finance = await scope(range);
-    const ranked = finance.profitability.filter(row => +row.createdAt >= +range.start && +row.createdAt <= +range.end && (!/زیان/.test(query) || row.profit < 0));
-    if (/خدمت/.test(query)) return buildTable("سود برآوردی بر اساس نوع پروژه", formatDateRangeJalali(range.start, range.end),
+    const both = /سود/.test(query) && /زیان/.test(query);
+    const onlyLoss = !both && /زیان/.test(query);
+    const eligible = finance.profitability.filter(row => +row.createdAt >= +range.start && +row.createdAt <= +range.end);
+    const ranked = both ? [...eligible.filter(row=>row.profit>0).sort((a,b)=>b.profit-a.profit).slice(0,10),
+      ...eligible.filter(row=>row.profit<0).sort((a,b)=>a.profit-b.profit).slice(0,10)]
+      : eligible.filter(row=>!onlyLoss || row.profit<0).sort((a,b)=>onlyLoss ? a.profit-b.profit : b.profit-a.profit);
+    const period = allHistory ? "همهٔ سوابق واجد شرایط تا امروز" : formatDateRangeJalali(range.start,range.end);
+    if (/خدمت/.test(query)) return buildTable("سود برآوردی بر اساس نوع پروژه", period,
       ["نوع پروژه", "سود برآوردی"], finance.reports.profitByProjectType.sort((a,b) => b.amount - a.amount).map(row => [row.label, formatMoney(row.amount)]),
       undefined, "هزینه‌ها در سطح پروژه ثبت می‌شوند. سود جداگانهٔ هر خدمت از این داده‌ها قابل محاسبه نیست.");
-    return buildTable("سود برآوردی قرارداد", formatDateRangeJalali(range.start, range.end), ["قرارداد", "پروژه", "درآمد قراردادی", "هزینه منتسب", "سود برآوردی"],
-      ranked.sort((a,b) => /زیان/.test(query) ? a.profit - b.profit : b.profit - a.profit)
-        .map(row => [row.contractNumber, row.projectTitle, formatMoney(row.revenue), formatMoney(row.costs), formatMoney(row.profit)]));
+    return buildTable("سود برآوردی قرارداد", period, ["قرارداد", "پروژه", "درآمد قراردادی", "هزینه منتسب", "سود برآوردی"],
+      ranked.map(row => [row.contractNumber, row.projectTitle, formatMoney(row.revenue), formatMoney(row.costs), formatMoney(row.profit)]));
   }
   if (/تراکنش|حساب بانکی|حساب مالی/.test(query)) {
     const finance = await scope(range);

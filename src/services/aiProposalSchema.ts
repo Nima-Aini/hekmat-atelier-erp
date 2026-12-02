@@ -38,13 +38,13 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   settings_read: {},
   settings_update: { input: { name: str("نام آتلیه"), phone: str("تلفن آتلیه", 50, true), address: str("آدرس آتلیه", 2000, true), printInfo: str("اطلاعات سربرگ", 2000, true) } },
   calendar_event_create: { input: { title: req("عنوان رویداد", 180), start: req("تاریخ و ساعت شروع", 100), end: req("تاریخ و ساعت پایان", 100), eventType: req("نوع رویداد", 80) } },
-  daily_visit_create: { input: { customerRef: req("نام یا شماره مشتری"), title: req("عنوان یا آیتم فعال مراجعه", 180), date: req("تاریخ و ساعت مراجعه", 100), notes: note } },
+  daily_visit_create: { input: { customerRef: str("نام یا شماره مشتری"), customerId: identifier("شناسه مشتری"), title: req("عنوان یا آیتم فعال مراجعه", 180), date: req("تاریخ و ساعت مراجعه", 100), notes: note } },
   customer_create: { input: { name: req("نام مشتری", 180), mobile: req("شماره همراه", 32) } },
   reservation_create: { input: {
-    title: req("عنوان رزرو", 180), customerRef: req("نام یا شماره مشتری"), date: req("تاریخ و ساعت رزرو", 100), duration: str("مدت رزرو به دقیقه", 32), personnelRef: str("پرسنل رزرو"), equipmentRefs: str("نام تجهیزات رزرو جدا با ویرگول", 500), managerRefs: str("مدیران رزرو جدا با ویرگول", 500), notes: note,
+    title: req("عنوان رزرو", 180), customerRef: str("نام یا شماره مشتری"), customerId: identifier("شناسه مشتری"), date: req("تاریخ و ساعت رزرو", 100), duration: str("مدت رزرو به دقیقه", 32), personnelRef: str("پرسنل رزرو"), equipmentRefs: str("نام تجهیزات رزرو جدا با ویرگول", 500), managerRefs: str("مدیران رزرو جدا با ویرگول", 500), notes: note,
   } },
   contract_create: { input: {
-    customerRef: req("نام یا شماره مشتری"), projectTypeRef: req("نوع قرارداد"), itemRef: str("نام خدمت یا پکیج", 600), manualTitle: str("عنوان قلم دستی", 160), manualAmount: str("قیمت قلم دستی به تومان", 60), discount: str("تخفیف ثابت به تومان", 60), discountPercent: str("درصد تخفیف", 12), expectedDeposit: str("بیعانه موردانتظار به تومان", 60), installmentDates: str("تاریخ صریح هر قسط به ترتیب، جداشده با ویرگول", 900), metadataJson: { ...str("فیلدهای اختصاصی قرارداد", 6000), internal: true },
+    customerRef: str("نام یا شماره مشتری"), customerId: identifier("شناسه مشتری"), projectTypeRef: req("نوع قرارداد"), itemRef: str("نام خدمت یا پکیج", 600), catalogIds: {...str("شناسه‌های کاتالوگ",400),internal:true}, manualTitle: str("عنوان قلم دستی", 160), manualAmount: str("قیمت قلم دستی به تومان", 60), discount: str("تخفیف ثابت به تومان", 60), discountPercent: str("درصد تخفیف", 12), expectedDeposit: str("بیعانه موردانتظار به تومان", 60), installmentDates: str("تاریخ صریح هر قسط به ترتیب، جداشده با ویرگول", 900), metadataJson: { ...str("فیلدهای اختصاصی قرارداد", 6000), internal: true },
     date: req("تاریخ و ساعت برنامه", 100), executionLocation: str("محل اجرا", 2000, true), notes: note,
   } },
   customer_update: { target: "مشتری", input: {

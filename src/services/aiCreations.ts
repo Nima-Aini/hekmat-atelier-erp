@@ -21,7 +21,7 @@ export function normalizeIranianPhone(value: string) {
 
 export function readCreationDate(value: string) {
   const date = normalizeBusinessText(value);
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})$/.test(date)) {
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(date)) {
     const instant = new Date(date);
     if (!Number.isNaN(instant.getTime()) && parseReportDateParam(date.slice(0, 10))) return instant;
   }
@@ -51,6 +51,27 @@ export async function contractTypeSelection(value: string) {
   const types = (await listProjectTypes()).filter(type => normalizeBusinessText(type.title) === reference || type.code === reference);
   if (types.length !== 1) throw new ApiError(422, "نوع قرارداد را با عنوان دقیق یکی از انواع فعال تنظیمات مشخص کنید.");
   return { type: types[0], fields: normalizeProjectFields(types[0].fieldSchema) };
+}
+const catalogText = (value: string) => normalizeBusinessText(value).toLowerCase().replace(/^پکیج\s+/u, "").replace(/\s+/g,"");
+export async function activeDraftCatalog() {
+  const { rows } = await db.execute(sql`SELECT id, name, kind, description, base_price FROM studio_catalog
+    WHERE active AND kind IN ('service','package') ORDER BY kind,name,id`);
+  return rows.map(row => ({ id:String(row.id), name:String(row.name), kind:String(row.kind), description:typeof row.description === "string" ? row.description : null, base_price:String(row.base_price) }));
+}
+export async function resolveDraftCatalog(reference: string) {
+  const catalog = await activeDraftCatalog();
+  const match = (text: string) => {
+    const value = catalogText(text);
+    const candidates = /^پکیج\s+/u.test(normalizeBusinessText(text)) ? catalog.filter(row=>row.kind==="package") : catalog;
+    const exact = candidates.filter(row => catalogText(row.name) === value);
+    return exact.length || value.length < 2 ? exact : candidates.filter(row => catalogText(row.name).includes(value));
+  };
+  const full = reference ? match(reference) : [];
+  const selected = full.length ? [full] : reference.split(/[,،]/).map(value => value.trim()).filter(Boolean).map(match);
+  if (selected.length > 10 || selected.some(rows => rows.length !== 1)) throw new ApiError(422, "خدمت یا پکیج یکتا پیدا نشد. یکی از گزینه‌های فعال را انتخاب کنید.", "AI_CATALOG_SELECTION");
+  const rows = selected.map(matches => matches[0]);
+  if (new Set(rows.map(row => row.id)).size !== rows.length) throw new ApiError(422, "خدمت یا پکیج تکراری وارد شده است.", "AI_CATALOG_SELECTION");
+  return rows;
 }
 export async function getCreationPreview(operation: CreationOperation, provided: Record<string, unknown>) {
   let input: Record<string, unknown>;
@@ -123,7 +144,7 @@ export async function getCreationPreview(operation: CreationOperation, provided:
     input = { title: provided.title, eventType, startTime: start.toISOString(), endTime: end.toISOString() };
     comparison = [item("عنوان رویداد", String(provided.title)), item("نوع", label), item("شروع", dateLabel(start)), item("پایان", dateLabel(end))];
   } else {
-    const target = await resolveAIReference("customer", "مشتری", undefined, provided.customerRef);
+    const target = await resolveAIReference("customer", "مشتری", provided.customerId, provided.customerRef);
     const { rows } = await db.execute(sql`SELECT c.name, c.mobile FROM studio_customers s JOIN customers c ON c.id=s.customer_id WHERE s.id=${target.id}::uuid`);
     if (!rows[0]) throw new ApiError(404, "پروندهٔ مشتری پیدا نشد.");
     const customer = { customerName: String(rows[0].name), mobile: String(rows[0].mobile) };
@@ -173,30 +194,26 @@ export async function getCreationPreview(operation: CreationOperation, provided:
         return [[field.key, dateValue ? dateValue.toISOString() : field.type === "number" || field.type === "time" ? normalizeBusinessText(value) : value.trim()]];
       }));
       previewContractTypeMetadata(type.fieldSchema, typeMetadata);
-      const catalogRows = (name: string) => db.execute(sql`SELECT id, name, description, base_price FROM studio_catalog
-        WHERE active AND kind IN ('service', 'package') AND lower(trim(name)) = lower(${name}) LIMIT 2`);
-      const reference = typeof provided.itemRef === "string" ? provided.itemRef : "";
-      const exact = reference ? (await catalogRows(reference)).rows : [];
-      const selections = exact.length ? [exact] : await Promise.all(reference.split(/[,،]/).map(name => name.trim()).filter(Boolean).slice(0, 11)
-        .map(async name => (await catalogRows(name)).rows));
-      if (selections.length > 10 || selections.some(rows => rows.length !== 1)) {
-        throw new ApiError(422, "نام دقیق و یکتای خدمت یا پکیج فعال را مشخص کنید.");
-      }
-      const catalog = selections.map(rows => rows[0]);
-      if (new Set(catalog.map(row => row.id)).size !== catalog.length) throw new ApiError(422, "خدمت یا پکیج تکراری وارد شده است.");
+      const selectedIds = typeof provided.catalogIds==="string" ? provided.catalogIds.split(",") : [];
+      selectedIds.forEach(id=>assertUuidWithMessage(id));
+      const catalog = selectedIds.length ? (await activeDraftCatalog()).filter(row=>selectedIds.includes(row.id))
+        : await resolveDraftCatalog(typeof provided.itemRef === "string" ? provided.itemRef : "");
+      if (selectedIds.length && catalog.length!==selectedIds.length) throw new ApiError(409,"یکی از اقلام کاتالوگ دیگر فعال نیست. دوباره انتخاب کنید.","AI_CATALOG_SELECTION");
       const rawItems: Record<string, unknown>[] = catalog.map(row => ({ title: row.name, description: row.description, quantity: 1, unitPrice: row.base_price }));
       if (provided.manualTitle || provided.manualAmount) {
         if (!provided.manualTitle || !provided.manualAmount) throw new ApiError(422, "عنوان و مبلغ قلم دستی را وارد کنید.");
         rawItems.push({ title: provided.manualTitle, quantity: 1, unitPrice: fixedMoney(moneyUnits(provided.manualAmount, "قیمت قلم دستی")) });
       }
       const subtotal = moneyUnits(calculateContractPricing(rawItems).total.toFixed(2), "جمع اقلام");
-      if (provided.discount && provided.discountPercent) throw new ApiError(422, "تخفیف را فقط به‌صورت مبلغ ثابت یا درصد مشخص کنید.");
+      if (provided.discount && provided.discountPercent) throw new ApiError(422, "تخفیف را فقط به‌صورت مبلغ ثابت یا درصد مشخص کنید.", "AI_DRAFT_DISCOUNT");
       const percent = provided.discountPercent ? moneyUnits(provided.discountPercent, "درصد") : BigInt(0);
       if (percent > BigInt(10000)) throw new ApiError(422, "درصد تخفیف حداکثر ۱۰۰ است.");
       const discount = provided.discount ? moneyUnits(provided.discount, "تخفیف") : (subtotal * percent + BigInt(5000)) / BigInt(10000);
-      if (discount > subtotal) throw new ApiError(422, "تخفیف نباید بیشتر از جمع اقلام باشد.");
+      if (discount > subtotal) throw new ApiError(422, "تخفیف نباید بیشتر از جمع اقلام باشد.", "AI_DRAFT_DISCOUNT");
       const { items, total } = calculateContractPricing(rawItems, fixedMoney(discount));
       const totalText = total.toFixed(2);
+      if (provided.expectedDeposit && moneyUnits(provided.expectedDeposit,"بیعانه")>moneyUnits(totalText,"مبلغ قرارداد"))
+        throw new ApiError(422,"بیعانه از مبلغ نهایی قرارداد بیشتر است.","AI_DRAFT_DEPOSIT");
       const plan = parseContractPlan({
         expectedDeposit: provided.expectedDeposit ?? "0",
         dueDates: typeof provided.installmentDates === "string" ? parseInstallmentDates(provided.installmentDates) : [],

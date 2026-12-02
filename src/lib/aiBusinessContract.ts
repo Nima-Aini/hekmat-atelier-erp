@@ -19,6 +19,7 @@ export type BusinessResult = {
   asOf: string;
   period?: string;
   link?: { href: string; label: string };
+  recommendations?: string[];
   metrics?: { label: string; value: string }[];
   table?: {
     columns: string[];
