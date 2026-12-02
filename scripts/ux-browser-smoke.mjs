@@ -450,6 +450,9 @@ try {
  assert.ok(pricing.business.table.rows.some(row => row[0] === "بسته عکاسی دستی" && row[1] === "۲"));
  const trend = await askGrounded("روند دریافتی از 2012/09/01 تا 2012/10/31");
  assert.equal(trend.business.table.rows.length, 2);
+ const upcoming = await askGrounded("برای هفته آینده چه مشکلات مالی یا کاری داریم؟");
+ assert.ok(upcoming.business.period && upcoming.business.metrics.some(row => row.label === "روزهای دارای بار سنگین قرارداد"));
+
 
  await askGrounded("رزرو جدید ثبت کن");
  await askGrounded(groundedNames[0]);

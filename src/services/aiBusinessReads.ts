@@ -38,7 +38,7 @@ export function recognizeBusinessRead(message: string): BusinessRead | undefined
       : found === "personnel" && /فعال/.test(text) ? "active" : found === "equipment" && /سرویس|تعمیر/.test(text) ? "maintenance" : undefined;
     return { kind: found, count: /چند|تعداد|شمار/.test(text), filter };
   }
-  if (/وضعیت مالی|عملکرد مالی|گزارش مالی|جریان نقد|دریافتی|پرداختی|سود|زیان|درآمد|هزینه ها|حساب مالی|حساب بانکی|تراکنش|مطالبات|دریافتنی|پرداختنی|تعهد|پیش بینی|ماه قبل|ماه گذشته/.test(text)) return { kind: "finance", period: text };
+  if (/وضعیت مالی|عملکرد مالی|گزارش مالی|مشکلات مالی|جریان نقد|دریافتی|پرداختی|سود|زیان|درآمد|هزینه ها|حساب مالی|حساب بانکی|تراکنش|مطالبات|دریافتنی|پرداختنی|تعهد|پیش بینی|ماه قبل|ماه گذشته/.test(text)) return { kind: "finance", period: text };
 }
 
 const months = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
@@ -186,6 +186,24 @@ export async function readBusinessInformation(actor: EmployeeContext, read: Busi
         metric("وجه پرداخت‌شده", x.paid, y.paid), metric("خالص نقدینگی", x.collected - x.paid, y.collected - y.paid),
         ...(canProfit ? [metric("سود برآوردی قراردادها", x.estimatedContractProfit ?? 0, y.estimatedContractProfit ?? 0)] : [])],
       undefined, "ماه جاری تا امروز با تمام ماه قبل مقایسه شده است.");
+  }
+  if (/هفته آینده/.test(query) && /مالی|پیش بینی|جریان نقد/.test(query)) {
+    const range = resolveBusinessPeriod(query);
+    const finance = await scope(range);
+    const within = (date: Date | null | undefined) => date && date >= range.start && date <= range.end;
+    const incoming = finance.receivableSources.filter(row => within(row.dueDate));
+    const outgoing = finance.expenses.filter(row => row.remainingAmount > 0 && within(row.dueDate));
+    const expectedIn = incoming.reduce((sum, row) => sum + row.remainingAmount, 0);
+    const expectedOut = outgoing.reduce((sum, row) => sum + row.remainingAmount, 0);
+    const scheduling = !projectIds && /کاری|تقویم|رزرو/.test(query) && await canAccessPermission(actor, "studio.calendar.view")
+      ? await readManagementReport(actor, {kind: "management", report: "calendar", period: query}, null, range, 1) : null;
+    return buildTable("سررسیدهای مالی هفتهٔ آینده", formatDateRangeJalali(range.start, range.end), ["نوع", "عنوان", "مانده", "سررسید"],
+      [...incoming.map(row => ["وصول", row.title, formatMoney(row.remainingAmount), formatDateRangeJalali(row.dueDate!, row.dueDate!)]),
+        ...outgoing.map(row => ["پرداخت", row.title, formatMoney(row.remainingAmount), formatDateRangeJalali(row.dueDate!, row.dueDate!)])],
+      [{label:"وصول موردانتظار",value:formatMoney(expectedIn)}, {label:"پرداخت موردانتظار",value:formatMoney(expectedOut)},
+        {label:"خالص برآورد",value:formatMoney(expectedIn-expectedOut)},
+        ...(scheduling ? [{label:"روزهای دارای بار سنگین قرارداد",value:formatNumber(scheduling.table?.rows.filter(row => row[3] === "سنگین").length ?? 0)}] : [])],
+      "برآورد از مانده و سررسید فاکتورها و تعهدات ثبت‌شده است. ارقام به معنای دریافت و پرداخت قطعی نیستند.");
   }
   if (/آینده|پیش بینی|تعهد|پرداختنی/.test(query) && !/از .*تا/.test(query)) {
     const finance = await getAtelierFinanceCenter(projectIds, !projectIds);
