@@ -66,7 +66,7 @@ export function prepareOfficialContract(input: {
     customerMobile: input.customerMobile, contractDate: toJalaliDate(input.contractDate),
     eventVenue: [input.venue, value("venueAddress"), value("venuePhone")].filter(Boolean).join("، "),
   };
-  if (["name", "address", "phone", "officialManager", "officialLicense"].some(key => !setting(key))) {
+  if (["name", "address", "phone", "officialManager"].some(key => !setting(key))) {
     warnings.push("بخشی از مشخصات آتلیه در تنظیمات تکمیل نشده است.");
   }
   for (const key of ["eventType", "weddingType", "relativeAddress", "relativeLandline", "relativeMobile",
