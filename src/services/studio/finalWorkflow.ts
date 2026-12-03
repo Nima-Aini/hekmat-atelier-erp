@@ -1,3 +1,6 @@
+import { readOfficialTemplate } from "./officialTemplate";
+import { checkedOfficialInput, checkedOfficialRange, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
+import { normalizeSerial } from "@/lib/officialContract";
 import crypto from "node:crypto";
 import { parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import { saveContractInstallments } from "./financeCenter";
@@ -97,6 +100,7 @@ type ContractItemInput = {
   notes?: unknown;
 };
 type ContractInput = {
+  officialDetails?: unknown;
   idempotencyKey?: unknown;
   projectTypeId?: unknown;
   customerName?: unknown;
@@ -564,6 +568,7 @@ export async function createPendingContract(
       .insert(studioContracts)
       .values({
         contractNumber,
+        officialDetails: value.officialDetails === undefined ? null : checkedOfficialInput(value.officialDetails),
         studioProjectId: project.id,
         idempotencyKey,
         projectTypeId,
@@ -670,6 +675,9 @@ export async function approveContract(
         title: studioProjects.title,
         coreProjectId: studioProjects.projectId,
         customerId: customers.id,
+        customerName: customers.name,
+        customerMobile: customers.mobile,
+        customerAddress: customers.address,
       })
       .from(studioProjects)
       .innerJoin(
@@ -702,7 +710,16 @@ export async function approveContract(
       if (!plan || plan.expectedDeposit !== receipt.amount) throw new ApiError(409, "مبلغ ثبت دریافت با بیعانهٔ موردانتظار یکسان نیست.");
     }
     const postedDeposit = receipt?.amount ?? contract.depositAmount;
-    const schedule = splitInstallments(contract.totalAmount, postedDeposit, plan?.dueDates ?? []);
+    const config = await lockedOfficialConfig(tx);
+    const range = checkedOfficialRange(config);
+    const official = range ? prepareOfficialContract({
+      details: contract.officialDetails, config, customerName: project.customerName, customerMobile: project.customerMobile,
+      customerAddress: project.customerAddress, contractDate: contract.contractDate, programDate: contract.programDate,
+      venue: contract.executionLocation, amount: contract.totalAmount, paid: postedDeposit, plan,
+    }) : null;
+    if (range) await readOfficialTemplate(tx);
+    const officialSerial = range ? await reserveOfficialSerial(tx, contractId, range) : null;
+    const schedule = official?.schedule ?? splitInstallments(contract.totalAmount, postedDeposit, plan?.dueDates ?? []);
     const invoice = await createInvoice(
       {
         requestKey: `final-contract:${contract.id}`,
@@ -757,6 +774,8 @@ export async function approveContract(
         invoiceId: invoice.id,
         depositAmount: postedDeposit,
         status: CONTRACT_APPROVED,
+        officialSerial,
+        officialSnapshot: official?.snapshot ?? null,
         financialStatus: "posted",
         approvedAt,
         approvedById: actor.employeeId,
@@ -824,6 +843,7 @@ export async function approveContract(
       contractId,
       {
         invoiceId: invoice.id,
+        officialSerial,
         studioProjectId: contract.studioProjectId,
         total: contract.totalAmount,
       },
@@ -838,6 +858,26 @@ export async function approveContract(
   });
 }
 
+export async function changeOfficialContractSerial(actor: EmployeeContext, contractId: string, value: unknown, reason: unknown) {
+  assertUuid(contractId);
+  const note = cleanText(reason, "دلیل تغییر شماره", true, 250);
+  if (!await canAccessPermission(actor, "admin.settings")) throw new ApiError(403, "تغییر شماره فقط برای مدیر سامانه مجاز است.");
+  return db.transaction(async tx => {
+    const [row] = await tx.select().from(studioContracts).where(eq(studioContracts.id, contractId)).for("update").limit(1);
+    if (!row?.officialSerial || !row.officialSnapshot || row.status !== CONTRACT_APPROVED)
+      throw new ApiError(409, "فقط قرارداد رسمیِ فعال و تأییدشده قابل شماره‌گذاری مجدد است.");
+    if (normalizeSerial(value) === row.officialSerial) return { serial: row.officialSerial };
+    const range = checkedOfficialRange(await lockedOfficialConfig(tx));
+    if (!range) throw new ApiError(422, "بازهٔ شمارهٔ رسمی در تنظیمات تعریف نشده است.");
+    if (!normalizeSerial(value)) throw new ApiError(422, "شماره باید دقیقاً چهار رقم باشد.");
+    const serial = await reserveOfficialSerial(tx, contractId, range, value);
+    await tx.update(studioContracts).set({ officialSerial: serial, updatedAt: new Date() }).where(eq(studioContracts.id, contractId));
+    await logAuditEvent("ATELIER_OFFICIAL_SERIAL_CHANGED", "studio_contract", contractId,
+      { previous: row.officialSerial, serial, reason: note },
+      { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
+    return { serial };
+  });
+}
 export async function getContractById(
   contractId: string,
   client: typeof db | Transaction = db,
@@ -1032,6 +1072,10 @@ export async function updateContract(
       }
       if (Object.keys(customerPatch).length > 1) await tx.update(customers).set(customerPatch).where(eq(customers.id, identity.customerId));
       if (value.customerDetails !== undefined) await applyCustomerDetails(tx, identity.customerId, identity.studioCustomerId, parsedDetails);
+    }
+    if (value.officialDetails !== undefined) {
+      if (current.status !== CONTRACT_PENDING) throw new ApiError(409, "اطلاعات نسخهٔ صادرشده از این مسیر تغییر نمی‌کند.");
+      patch.officialDetails = checkedOfficialInput(value.officialDetails);
     }
     if (value.programDate !== undefined)
       patch.programDate = validDate(value.programDate, "تاریخ برنامه");
@@ -2158,6 +2202,7 @@ export async function saveAtelierConfig(
     typeof value === "object" && value && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : {};
+  checkedOfficialRange(config);
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('atelier-config', 0))`);
     if (expectedRevision !== undefined) {

@@ -8,6 +8,7 @@ import { Banknote, CheckCircle2, Edit3, FilePlus2, PackagePlus, Printer, Search,
 import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import type { CustomerProfileData } from "@/lib/customerProfile";
+import { officialInputs, persianDigits } from "@/lib/officialContract";
 import { expandPackageToContractItems } from "@/lib/atelierCatalog";
 import {
   getBusinessDateTimeParts,
@@ -75,6 +76,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
     fetch(`/api/atelier/contracts/${id}`, { signal: controller.signal }).then(r => r.json()).then(body => { if (body.success) setEditing(body.contract); }).catch(() => undefined);
     return () => controller.abort();
   }, [pathname]);
+  const [serialContract, setSerialContract] = useState<{id:string; officialSerial:string} | null>(null);
   const [printing, setPrinting] = useState<any | null>(null);
   const [cancelling, setCancelling] = useState<any | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
@@ -271,6 +273,12 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                       <button onClick={() => onNavigateFinance?.(contract.id)} className="atelier-button-secondary flex-1">
                         <Banknote className="h-4 w-4" /> مشاهده در مالی
                       </button>
+                      {contract.officialSerial && contract.totalAmount != null && <>
+                        <a className="atelier-button flex-1" href={`/api/atelier/contracts/${encodeURIComponent(contract.id)}/official`} target="_blank" rel="noopener noreferrer">
+                          چاپ رسمی A3 ({persianDigits(contract.officialSerial)})
+                        </a>
+                        <button className="atelier-button" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>
+                      </>}
                       <button disabled={contract.totalAmount == null} title={contract.totalAmount == null ? "برای چاپ قرارداد، دسترسی مالی لازم است" : undefined} onClick={() => void openContract(contract.id, true)} className="atelier-button flex-1 disabled:cursor-not-allowed disabled:opacity-50">
                         <Printer className="h-4 w-4" /> چاپ قرارداد
                       </button>
@@ -321,6 +329,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
           />
         )}
       </div>
+      {serialContract && <SerialEditor contract={serialContract} onClose={()=>setSerialContract(null)} onSaved={load} />}
       {printing && (
         <PrintPreview
           contract={printing}
@@ -352,6 +361,9 @@ function ContractForm({
   onSave: (body: any) => Promise<void>;
 }) {
   const approved = initial?.status === "signed";
+  const officialActive = Boolean(config?.contract?.officialStart && config?.contract?.officialEnd);
+  const [officialDetails, setOfficialDetails] = useState<Record<string,string>>(initial?.officialDetails ?? {});
+
   const [projectTypeId, setProjectTypeId] = useState(
     initial?.projectTypeId || "",
   );
@@ -539,6 +551,7 @@ function ContractForm({
       executionLocation: location,
       typeMetadata: { ...metadata, __fieldLabels: Object.fromEntries(fields.map(field => [field.key, field.label])) },
       customerDetails: customerDetailsToSave,
+      officialDetails: officialActive && !approved && !financeRedacted ? officialDetails : undefined,
       items: approved || financeRedacted ? undefined : items,
       paidAmount: approved || financeRedacted ? undefined : paidAmount,
       discountAmount: approved || financeRedacted ? undefined : discountAmount,
@@ -652,6 +665,17 @@ function ContractForm({
                 {[["specialPreferences","ترجیحات ویژه"],["customerNotes","یادداشت مشتری"],["studioNotes","یادداشت آتلیه"]].map(([key,label]) => <label className="block" key={key}><span className="atelier-label">{label}</span><textarea className="atelier-input min-h-24 w-full py-2.5" value={String(customerFormValues[key] || "")} onChange={(event) => setCustomerDetail(key,event.target.value)} /></label>)}
               </div>
             </section>
+            {officialActive && !approved && !financeRedacted && <fieldset className="rounded border border-zinc-300 p-4">
+              <legend className="px-2 font-semibold">اطلاعات چاپ رسمی اتحادیه</legend>
+              <p className="mb-3 text-sm text-zinc-500">تکمیل هنگام تأیید بررسی می‌شود. در صورت نداشتن عروسی جدا، فیلدهای عروسی را خالی بگذارید.</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {officialInputs.filter(([key]) => !(key === "studioManager" && config?.identity?.officialManager) && !(key === "license" && config?.identity?.officialLicense)).map(([key,label]) =>
+                  key === "photoStaff" || key === "videoStaff" ?
+                    <label className="block" key={key}><span className="atelier-label">{label}</span><select className="atelier-input w-full" value={officialDetails[key] || ""} onChange={(e)=>setOfficialDetails(prev=>({...prev,[key]:e.target.value}))}><option value="">در قرارداد نیست</option><option>خانم</option><option>آقا</option></select></label> :
+                    <Field key={key} label={label} type={/^(eventEnd|weddingStart|weddingEnd)$/.test(key) ? "time" : "text"} value={officialDetails[key] || ""} onChange={(v)=>setOfficialDetails(prev=>({...prev,[key]:v}))} />
+                )}
+              </div>
+            </fieldset>}
             {fields.length > 0 && (
               <section className="atelier-panel-red p-4">
                 <h3 className="mb-4 text-sm font-black">
@@ -866,6 +890,20 @@ function Field({
       />}
     </div>
   );
+}
+
+function SerialEditor({contract,onClose,onSaved}:{contract:{id:string;officialSerial:string};onClose:()=>void;onSaved:()=>Promise<void>}) {
+  const [serial,setSerial]=useState(persianDigits(contract.officialSerial));
+  const [reason,setReason]=useState("");
+  const [busy,setBusy]=useState(false);
+  return <AtelierModal title="اصلاح شمارهٔ رسمی (مدیر سامانه)" onClose={onClose}><form className="space-y-3" onSubmit={async e=>{
+    e.preventDefault(); if(busy)return;setBusy(true);
+    try {
+      const response=await fetch(`/api/atelier/contracts/${encodeURIComponent(contract.id)}/official`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({serial,reason})});
+      const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||"شماره تغییر نکرد.");
+      atelierToast("شماره به‌روزرسانی شد.","success");onClose();await onSaved();
+    }catch(error){atelierToast(error instanceof Error ? error.message : "شماره تغییر نکرد.","error");}finally{setBusy(false);}
+  }}><Field label="شمارهٔ چهاررقمی" value={serial} onChange={setSerial} required /><Field label="دلیل اصلاح" value={reason} onChange={setReason} required /><button className="atelier-button" disabled={busy}>ثبت شماره</button></form></AtelierModal>;
 }
 
 function PrintPreview({

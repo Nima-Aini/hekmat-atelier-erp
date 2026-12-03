@@ -150,6 +150,8 @@ export function FinalSettingsView() {
               value={section("identity").address || ""}
               set={(value) => patch("identity", { address: value })}
             />
+            <Text label="نام مدیر برای قرارداد رسمی" value={section("identity").officialManager || ""} set={value => patch("identity", { officialManager: value })} />
+            <Text label="شماره پروانه کسب" value={section("identity").officialLicense || ""} set={value => patch("identity", { officialLicense: value })} />
             <Text
               label="آدرس لوگو"
               value={section("identity").logoUrl || ""}
@@ -168,6 +170,10 @@ export function FinalSettingsView() {
         {tab === "عناوین مراجعات روزانه" && <DailyVisitTitleEditor rows={dailyVisitTitles} reload={load} />}
         {tab === "تنظیمات قرارداد" && (
           <Grid>
+            <OfficialTemplateUpload />
+            <Text label="شروع بازهٔ چهاررقمی رسمی (مثلاً ۰۰۰۱)" value={section("contract").officialStart || ""} set={value => patch("contract", { officialStart: value })} />
+            <Text label="پایان بازهٔ چهاررقمی رسمی (مثلاً ۰۹۹۹)" value={section("contract").officialEnd || ""} set={value => patch("contract", { officialEnd: value })} />
+            <p className="text-sm text-zinc-500">برای فعال کردن چاپ رسمی، هر دو مقدار را وارد کنید. شمارهٔ داخلی تغییری نمی‌کند.</p>
             <Text
               label="پیشوند شماره قرارداد"
               value={section("contract").numberPrefix || "AT"}
@@ -808,4 +814,34 @@ function NumberField({
       />
     </label>
   );
+}
+
+
+function OfficialTemplateUpload() {
+  const [first,setFirst]=useState<File|null>(null);
+  const [second,setSecond]=useState<File|null>(null);
+  const [installed,setInstalled]=useState(false);
+  const [busy,setBusy]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    void fetch("/api/atelier/settings/official-template",{cache:"no-store"}).then(response=>response.json()).then(data=>{if(live)setInstalled(data.installed===true);}).catch(()=>{});
+    return ()=>{live=false;};
+  },[]);
+  const upload=async()=>{
+    if(!first||!second||busy)return;setBusy(true);
+    const body=new FormData();body.set("first",first);body.set("second",second);
+    try {
+      const response=await fetch("/api/atelier/settings/official-template",{method:"POST",body});
+      const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||"قالب نصب نشد.");
+      setInstalled(true);
+    }catch(error){atelierToast(error instanceof Error ? error.message : "قالب نصب نشد.","error");}finally{setBusy(false);}
+  };
+  return <section className="space-y-2 rounded border border-zinc-300 p-3">
+    <strong>قالب اتحادیه فردیس (خصوصی)</strong>
+    {installed?<p>هر دو صفحه نصب شده‌اند.</p>:<>
+      <label className="block">صفحهٔ اول (001.jpg)<input className="block" type="file" accept="image/jpeg" onChange={e=>setFirst(e.target.files?.[0]??null)} /></label>
+      <label className="block">صفحهٔ دوم (002.jpg)<input className="block" type="file" accept="image/jpeg" onChange={e=>setSecond(e.target.files?.[0]??null)} /></label>
+      <button type="button" className="atelier-button" disabled={!first||!second||busy} onClick={()=>void upload()}>نصب خصوصی قالب رسمی</button>
+    </>}
+  </section>;
 }

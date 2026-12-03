@@ -155,4 +155,4 @@ jobs:
           SMOKE_BASE_URL: ${{ vars.STAGING_BASE_URL }}
           EXPECTED_GIT_SHA: ${{ github.sha }}
           EXPECTED_APP_ENV: staging
-          EXPECTED_SCHEMA_VERSION: 016_reservation_intervals
+          EXPECTED_SCHEMA_VERSION: 017_official_contract
