@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { readFile, stat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { atelierOfficialTemplates } from "@/db/schema";
+import { atelierOfficialTemplates, systemSettings } from "@/db/schema";
 import { ApiError } from "@/lib/apiError";
 import { logAuditEvent } from "@/services/audit";
 import type { EmployeeContext } from "@/services/access";
 import type { Transaction } from "@/services/product";
+import { describeOfficialReadiness, type OfficialPage, type OfficialReadiness } from "@/lib/officialReadiness";
+import { officialRange } from "@/lib/officialContract";
 
 const templateVersion = "fardis-v1";
 const digests = [
@@ -18,8 +20,10 @@ const digests = [
 function templateUnavailable() {
   return new ApiError(503, "قالب خصوصی قرارداد رسمی هنوز روی سرور نصب نشده است.", "OFFICIAL_TEMPLATE_UNAVAILABLE");
 }
+const matchesPage = (page:Buffer, index:number) =>
+  createHash("sha256").update(page).digest("hex") === digests[index];
 function approvedPages(pages: [Buffer,Buffer]) {
-  const valid = pages.every((page,i)=>createHash("sha256").update(page).digest("hex") === digests[i]);
+  const valid = pages.every(matchesPage);
   if (!valid) throw new ApiError(422,"فقط همان دو صفحهٔ اصلی قرارداد، به ترتیب 001 و 002، پذیرفته می‌شوند.");
 }
 
@@ -34,6 +38,51 @@ export async function saveOfficialTemplate(actor: EmployeeContext, pages:[Buffer
     return {installed:true};
   });
 }
+export async function saveOfficialTemplatePage(actor: EmployeeContext, page: OfficialPage, bytes: Buffer) {
+  if (!matchesPage(bytes,page-1)) {
+    if (matchesPage(bytes,page===1 ? 1 : 0)) throw new ApiError(422,`فایل انتخاب‌شده برای صفحهٔ ${page === 1 ? "دوم" : "اول"} است. ترتیب عکس‌ها را عوض کنید.`);
+    throw new ApiError(422,`فایل صفحهٔ ${page === 1 ? "اول" : "دوم"} با قالب اصلی یکی نیست. همان فایل اصلی JPEG را بدون ذخیرهٔ مجدد انتخاب کنید.`);
+  }
+  const id=`${templateVersion}:page${page}`;
+  return db.transaction(async tx => {
+    const [saved]=await tx.insert(atelierOfficialTemplates).values({
+      id, firstPage:page===1 ? bytes.toString("base64") : "", secondPage:page===2 ? bytes.toString("base64") : "",
+    }).onConflictDoNothing().returning({id:atelierOfficialTemplates.id});
+    if(saved) await logAuditEvent("ATELIER_OFFICIAL_TEMPLATE_PAGE_INSTALLED","settings",id,{page},
+      {userId:actor.employeeId,employeeId:actor.employeeId,userName:actor.employeeName},tx);
+  });
+}
+
+async function databasePages(tx: typeof db | Transaction) {
+  const [whole,one,two] = await Promise.all([templateVersion,`${templateVersion}:page1`,`${templateVersion}:page2`].map(id=>
+    tx.select().from(atelierOfficialTemplates).where(eq(atelierOfficialTemplates.id,id)).limit(1).then(rows=>rows[0])));
+  const a=Buffer.from(whole?.firstPage || one?.firstPage || "","base64");
+  const b=Buffer.from(whole?.secondPage || two?.secondPage || "","base64");
+  return { first:matchesPage(a,0) ? a : null, second:matchesPage(b,1) ? b : null };
+}
+
+export async function readOfficialReadiness(): Promise<OfficialReadiness> {
+  const [settings] = await db.select({ config:systemSettings.atelierConfig }).from(systemSettings)
+    .where(eq(systemSettings.id,"main_config")).limit(1);
+  const config=settings?.config;
+  let pages: OfficialReadiness["pages"];
+  if (process.env.ATELIER_OFFICIAL_TEMPLATE_DIR?.trim()) {
+    const ready=await readOfficialTemplate().then(()=>true).catch(()=>false);
+    pages={one:ready,two:ready};
+  } else {
+    const p=await databasePages(db); pages={one:!!p.first,two:!!p.second};
+  }
+  let range: ReturnType<typeof officialRange> = null;
+  try { range=officialRange(config); } catch { /* Explain invalid persisted values in the readiness card. */ }
+  let available:null|number=null;
+  if(range){
+    const rows = await db.select({ count:sql<number>`count(*)::int` })
+      .from(sql`atelier_official_serial_history`).where(sql`serial between ${range.start} and ${range.end}`);
+    available=Math.max(0,Number(range.end)-Number(range.start)+1-(rows[0]?.count??0));
+  }
+  return describeOfficialReadiness(config,pages,available);
+}
+
 export async function readOfficialTemplate(tx: typeof db | Transaction = db): Promise<[Buffer, Buffer]> {
   const root = process.env.ATELIER_OFFICIAL_TEMPLATE_DIR?.trim();
   if (root) {
@@ -51,9 +100,7 @@ export async function readOfficialTemplate(tx: typeof db | Transaction = db): Pr
       return result;
     } catch { throw templateUnavailable(); }
   }
-  const [stored]=await tx.select().from(atelierOfficialTemplates).where(eq(atelierOfficialTemplates.id,templateVersion)).limit(1);
-  if (!stored) throw templateUnavailable();
-  const result:[Buffer,Buffer]=[Buffer.from(stored.firstPage,"base64"),Buffer.from(stored.secondPage,"base64")];
-  approvedPages(result);
-  return result;
+  const {first, second} = await databasePages(tx);
+  if (!first || !second) throw templateUnavailable();
+  return [first, second];
 }

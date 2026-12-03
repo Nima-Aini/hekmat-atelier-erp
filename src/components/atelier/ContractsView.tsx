@@ -135,8 +135,13 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
     ).then((r) => r.json());
     if (!response.success)
       return atelierToast(response.error || "تأیید قرارداد انجام نشد.", "error");
-    atelierToast("قرارداد تأیید شد.", "success");
-    await load();
+    if (response.contract?.officialSerial) {
+      atelierToast(`قرارداد رسمی با شمارهٔ ${persianDigits(response.contract.officialSerial)} تأیید شد. دکمهٔ چاپ A3 در فهرست تأییدشده فعال است.`, "success");
+      setStatus("approved");
+    } else {
+      atelierToast("قرارداد تأیید شد.", "success");
+      await load();
+    }
   };
 
   const openContract = async (id: string, print = false) => {
@@ -273,15 +278,21 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                       <button onClick={() => onNavigateFinance?.(contract.id)} className="atelier-button-secondary flex-1">
                         <Banknote className="h-4 w-4" /> مشاهده در مالی
                       </button>
-                      {contract.officialSerial && contract.totalAmount != null && <>
+                      {contract.status === "signed" && contract.officialSerial && contract.totalAmount != null ? <>
                         <a className="atelier-button flex-1" href={`/api/atelier/contracts/${encodeURIComponent(contract.id)}/official`} target="_blank" rel="noopener noreferrer">
-                          چاپ رسمی A3 ({persianDigits(contract.officialSerial)})
+                          <Printer className="h-4 w-4" /> چاپ قرارداد رسمی A3
                         </a>
-                        <button className="atelier-button" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>
+                        <span className="self-center text-sm text-emerald-600">شمارهٔ رسمی: {persianDigits(contract.officialSerial)}</span>
+                        {canEdit && hasPermission("admin.settings") && <button className="atelier-button-secondary" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>}
+                      </> : <>
+                        {contract.status === "signed" && <div className="flex flex-col gap-1">
+                          <button type="button" disabled className="atelier-button-secondary opacity-60">چاپ قرارداد رسمی A3</button>
+                          <p className="text-xs text-zinc-500">{contract.totalAmount==null?"چاپ رسمی نیاز به دسترسی مالی دارد.":"این قرارداد بدون سریال رسمی تأیید شده است. چاپ عمومی آن همچنان در دسترس است."}</p>
+                        </div>}
+                        <button disabled={contract.totalAmount == null} title={contract.totalAmount == null ? "برای چاپ قرارداد، دسترسی مالی لازم است" : undefined} onClick={() => void openContract(contract.id, true)} className="atelier-button-secondary flex-1 disabled:cursor-not-allowed disabled:opacity-50">
+                          <Printer className="h-4 w-4" /> چاپ عمومی قرارداد
+                        </button>
                       </>}
-                      <button disabled={contract.totalAmount == null} title={contract.totalAmount == null ? "برای چاپ قرارداد، دسترسی مالی لازم است" : undefined} onClick={() => void openContract(contract.id, true)} className="atelier-button flex-1 disabled:cursor-not-allowed disabled:opacity-50">
-                        <Printer className="h-4 w-4" /> چاپ قرارداد
-                      </button>
                     </>
                   )}
                 </div>
