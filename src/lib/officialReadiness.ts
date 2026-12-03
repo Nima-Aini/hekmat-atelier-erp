@@ -1,5 +1,7 @@
 import { officialRange, recordOf, persianDigits } from "./officialContract";
 
+export const officialPageUploadLimit = 1_000_000;
+
 export type OfficialPage = 1 | 2;
 export type OfficialReadiness = {
   installed: boolean;

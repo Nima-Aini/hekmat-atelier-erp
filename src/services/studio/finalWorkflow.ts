@@ -983,8 +983,9 @@ export async function getContractById(
     .from(studioCustomers).innerJoin(customers, eq(customers.id, studioCustomers.customerId))
     .where(eq(studioCustomers.id, row.customer.studioCustomerId)).limit(1);
   const c = profile?.base, s = profile?.studio;
-  return { ...row, customerDetails: c && s ? {
-    ...s.contractFieldValues,
+  return { ...row, customerDetails: {
+    ...s?.contractFieldValues,
+    ...(c && s ? {
     phone: c.phone, email: c.email, storeName: c.storeName, city: c.city,
     region: c.region, postalCode: c.postalCode, address: c.address,
     latitude: c.latitude, longitude: c.longitude,
@@ -994,7 +995,8 @@ export async function getContractById(
     specialPreferences: s.specialPreferences,
     customerNotes: c.notes, studioNotes: s.notes,
     paymentTermsDays: c.paymentTermsDays, creditLimit: c.creditLimit,
-  } : {} };
+    } : {}),
+  } };
 }
 
 async function getContractRecords(ids: string[], client: typeof db | Transaction = db) {

@@ -20,7 +20,7 @@ import { MoneyInput } from "@/components/ui/MoneyInput";
 import { atelierPrompt, atelierToast } from "@/lib/atelierFeedback";
 import { contractCustomerFields, customerFieldTypes, isCustomCustomerField, type ContractCustomerField, type CustomerFieldType } from "@/lib/contractCustomerFields";
 import { normalizeSerial, persianDigits } from "@/lib/officialContract";
-import { readOfficialResponse, type OfficialPage, type OfficialReadiness } from "@/lib/officialReadiness";
+import { officialPageUploadLimit, readOfficialResponse, type OfficialPage, type OfficialReadiness } from "@/lib/officialReadiness";
 
 import { AppearanceSettings } from "./AppearanceSettings";
 
@@ -903,7 +903,7 @@ function OfficialTemplateUpload({revision,inputStart,inputEnd}:{revision:number;
     const file=picked[page];
     if(!file||busy)return;
     const message=(text:string,ok:boolean)=>setMessages(prev=>({...prev,[page]:{text,ok}}));
-    if(file.size>900_000){message("فایل اصلی این صفحه را انتخاب کنید؛ حداکثر حجم ۹۰۰ کیلوبایت است.",false);return;}
+    if(file.size>officialPageUploadLimit){message("فایل اصلی این صفحه را انتخاب کنید. حداکثر حجم هر صفحه یک مگابایت است.",false);return;}
     latestRequest.current+=1;
     setBusy(page);
     message("در حال ارسال فایل و بررسی سرور…",true);

@@ -107,6 +107,28 @@ describe("official Fardis contracts",()=>{
     await expect(approveContract(actor,(await draft("06", {})).id)).rejects.toThrow("نشانی پرونده");
   });
 
+  it("uses the real three-installment plan for a same-day overnight contract", async () => {
+    const config = await getAtelierConfig();
+    await saveAtelierConfig(actor, {...config, contract: {...(config.contract as object), officialStart:"0040",officialEnd:"0042",
+      customerFields: contractCustomerFields({})}});
+    const contractDate = new Date("2035-09-10T16:30:00Z");
+    const dates = ["2035-09-10T17:00:00.000Z", "2035-09-14T05:30:00.000Z", "2035-09-20T05:30:00.000Z"];
+    const draft = await createPendingContract(actor,{
+      idempotencyKey:randomUUID(), projectTypeId, customerName:"مشتری شبانه", mobile:"09050000007",
+      contractDate, programDate:contractDate, executionLocation:"تالار",
+      items:[{title:"عکاسی",unitPrice:10_000_000}], officialDetails:{eventEnd:"۰۲:۰۰",weddingType:"عقد",overtime:"۰"},
+      proposedPaymentPlan:{expectedDeposit:"0",dueDates:dates},
+    });
+    const approved = await approveContract(actor,draft.id);
+    expect(approved.officialSnapshot).toMatchObject({eventEnd:"02:00", weddingType:"عقد",overtimeNumber:"۰"});
+    expect(approved.officialSnapshot?.printWarnings).toContain("پایان مراسم در روز بعد است.");
+    expect(approved.officialSnapshot?.secondNumber).toBeUndefined();
+    const rows = await db.select().from(studioInstallments).where(eq(studioInstallments.contractId,draft.id));
+    expect(rows.sort((a,b) => a.position - b.position).map(row => [row.amount,row.dueDate.toISOString()])).toEqual([
+      ["3333333.33",dates[0]], ["3333333.33",dates[1]], ["3333333.34",dates[2]],
+    ]);
+  });
+
   it("renders two interactive A3 sheets, encodes hostile input as inert text and keeps serial read-only",()=>{
     const html=renderOfficialContract({customerName:"<script>alert(1)</script>",contractDate:"۱۴۰۵/۰۹/۱۲"},"0017",["AA==","BB=="]);
     expect(html.match(/class="paper"/g)).toHaveLength(2);

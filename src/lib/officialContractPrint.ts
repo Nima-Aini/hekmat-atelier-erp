@@ -59,7 +59,8 @@ export function renderOfficialContract(snapshot: OfficialValues, serial: string,
     balanceReference: [snapshot.balanceMethod,snapshot.balanceReference].filter(Boolean).join(" "),
   };
   const enabled = {
-    photo: !!snapshot.photoStaff, video: !!snapshot.videoStaff,
+    photo: Boolean(snapshot.photoStaff || snapshot.photoOrder || snapshot.photoDetails || snapshot.photoNumber),
+    video: Boolean(snapshot.videoStaff || snapshot.videoEvent || snapshot.cameraFormat || snapshot.videoNumber),
     videoWoman: snapshot.videoStaff === "خانم", videoMan: snapshot.videoStaff === "آقا",
     photoWoman: snapshot.photoStaff === "خانم", photoMan: snapshot.photoStaff === "آقا",
   };

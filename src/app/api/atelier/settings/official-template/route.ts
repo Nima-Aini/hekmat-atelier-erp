@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
+import { officialPageUploadLimit } from "@/lib/officialReadiness";
 import { ApiError, apiError } from "@/lib/apiError";
 import { requirePermission } from "@/services/access";
 import { readOfficialReadiness, saveOfficialTemplate, saveOfficialTemplatePage } from "@/services/studio/officialTemplate";
 
 const headers = { "Cache-Control":"private, no-store" };
-const sizeLimit = 900_000; // each original page is under 0.6 MB; keep one request below the ingress limit.
 
 async function boundedBody(req: Request,max: number) {
   const declared=Number(req.headers.get("content-length"));
@@ -36,7 +36,13 @@ export async function POST(req: Request) {
     const actor=await requirePermission("admin.settings");
     const page = new URL(req.url).searchParams.get("page");
     if (page === "1" || page === "2") {
-      const bytes=await boundedBody(req,sizeLimit);
+      if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "image/jpeg") {
+        throw new ApiError(415, "فایل اصلی صفحه را با فرمت JPEG انتخاب کنید.");
+      }
+      const bytes=await boundedBody(req,officialPageUploadLimit);
+      if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+        throw new ApiError(422, "فایل JPEG این صفحه ناقص یا خراب است.");
+      }
       await saveOfficialTemplatePage(actor,page === "1" ? 1 : 2,bytes);
     } else {
       // Retain compatibility for existing internal admin clients, but the settings UI sends one page at a time.
