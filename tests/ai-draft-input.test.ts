@@ -1,3 +1,4 @@
+import { contractFinanceCommand, customerFieldRequest } from "@/services/aiDraftInput";
 import { describe, expect, it } from "vitest";
 import { customerReference, mobileRequest, relativeInstallments, scheduleParts } from "@/services/aiDraftInput";
 import { jalaliToGregorian, nextTehranBusinessWeek, formatDateRangeJalali } from "@/lib/dateUtils";
@@ -26,5 +27,21 @@ describe("Persian conversational draft values", () => {
     expect(nextTehranBusinessWeek(new Date("2026-12-02T09:00:00Z"))).toEqual({start:new Date("2026-12-04T20:30:00Z"),end:new Date("2026-12-11T20:29:59.999Z")});
     const day = new Date("2026-12-02T09:00:00Z");
     expect(formatDateRangeJalali(day,day)).not.toContain("تا");
+  });
+});
+
+describe("contract finance dialogue", () => {
+  it.each(["۱۰ درصد","10%","ده درصد","تخفیف ۱۰ درصد","۱۰ درصد تخفیف بده"])("parses %s as a percentage", text => {
+    expect(contractFinanceCommand(text,"discount").values).toEqual({discountPercent:"10"});
+  });
+  it("switches to fixed money and removes only explicitly named finance fields", () => {
+    expect(contractFinanceCommand("یک میلیون تومان","discountPercent").values).toEqual({discount:"یک میلیون تومان"});
+    expect(contractFinanceCommand("تخفیف و وردار").clear).toEqual(["discount","discountPercent","_discount"]);
+    expect(contractFinanceCommand("بیعانه نمیخواد").clear).toEqual(["expectedDeposit","_deposit"]);
+    expect(contractFinanceCommand("نقدی باشه").clear).toEqual(["installmentCount","installmentDates"]);
+    expect(contractFinanceCommand("سه قسط رو دو قسط کن").values).toEqual({installmentCount:"2"});
+  });
+  it("retains the named customer and selected city field", () => {
+    expect(customerFieldRequest("شهر محل سکونت عمادی رو تغییر بده")).toEqual({field:"city",target:"عمادی"});
   });
 });

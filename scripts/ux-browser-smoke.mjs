@@ -697,6 +697,29 @@ try {
  await page.getByLabel(/برای تأیید عبارت/).fill(silverApproval.requiredPhrase);
  const approvedSilver=await confirmGrounded(silverApproval);
  await checkSchedule(silver.contract.id,approvedSilver.contract.invoiceId,0,18000000);
+ const deposit=await page.request.post(`${base}/api/atelier/finance/receipts`,{data:{
+   sourceType:"contract",sourceId:silver.contract.id,accountId:reportAccountId,
+   amount:2000000,paymentMethod:"cash",idempotencyKey:crypto.randomUUID(),
+ }});
+ assert.ok(deposit.ok(),await deposit.text());
+ const afterDeposit=(await auditPool.query("SELECT paid_amount,balance_due FROM invoices WHERE id=$1",[approvedSilver.contract.invoiceId])).rows[0];
+ assert.equal(Number(afterDeposit.paid_amount),2000000);
+ assert.equal(Number(afterDeposit.balance_due),16000000);
+ const exactDraft=(await askGrounded("یه قرارداد جدید برای مشتری آزمایشی نقره ثبت کن")).draft;
+ await askGrounded(syntheticType);
+ await page.getByRole("button",{name:"گفتگوی جدید"}).click();
+ await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).waitFor({state:"hidden"});
+ const choices=await askGrounded("برگرد به قرارداد قبلی");
+ assert.ok(choices.resumeChoices.some(row=>row.id===exactDraft.id));
+ const choice=choices.resumeChoices.find(row=>row.id===exactDraft.id);
+ await page.getByRole("button",{name:choice.label,exact:true}).click();
+ await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).waitFor();
+ const selectedOld=(await (await page.request.post(`${base}/api/ai`,{data:{action:"draft_status"}})).json()).draft;
+ assert.equal(selectedOld.id,exactDraft.id);
+ assert.ok(selectedOld.summary.some(row=>row.value===syntheticType));
+ await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).click();
+ await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).waitFor({state:"hidden"});
+
  console.log("AI_CONTRACT_CATALOG_REGRESSION=passed");
  console.log("AI_CONVERSATION_REGRESSION=passed");
  console.log("AI_GROUNDED_BROWSER=passed");

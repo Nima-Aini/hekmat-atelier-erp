@@ -204,6 +204,7 @@ export async function activeCreationDraft(actor: EmployeeContext) {
   const draft = await loadDraft(actor);
   if (!draft) return null;
   await allowDraft(actor, draft.operation);
+  if (draft.operation==="contract_create") await refreshContractFinance(draft.values);
   return customerDraftView(draft,await fieldsForDraft(draft));
 }
 export async function cancelCreationDraft(actor: EmployeeContext, id?: string, revision?: string, suspend = false) {
@@ -370,7 +371,8 @@ async function refreshContractFinance(values: Record<string,string>) {
   const summary: {label:string;value:string}[] = [];
   const add = (label:string, amount:bigint) => summary.push({label, value:formatMoney(fixedMoney(amount))});
   try {
-    const {rawItems, subtotal} = await readContractDraftPricing({...values,catalogIds:values._catalog});
+    const {rawItems, selected, subtotal} = await readContractDraftPricing({...values,catalogIds:values._catalog});
+    for (const row of selected.filter(row=>row.kind==="package")) summary.push({label:row.name,value:"۱ × " + formatMoney(row.base_price)});
     for (const item of rawItems) summary.push({label:String(item.title),value:String(item.quantity) + ' × ' + formatMoney(String(item.unitPrice))});
     add("جمع اقلام",subtotal);
     invalid = "discount";

@@ -63,7 +63,7 @@ export async function activeDraftCatalog() {
   const catalog = (await listAtelierCatalog()).filter(row => row.kind === "service" || row.kind === "package");
   return catalog.map(row => {
     const items = row.kind === "package" ? expandPackageToContractItems(row, catalog)
-      : [{ title: row.name, description: row.description, quantity: 1, unitPrice: row.basePrice }];
+      : [{ title: row.name, description: row.description ?? "", quantity: 1, unitPrice: Number(row.basePrice), notes: "" }];
     return { ...row, items, base_price: items.length ? calculateContractPricing(items).total.toFixed(2) : null };
   });
 }
@@ -94,6 +94,7 @@ export async function readContractDraftPricing(provided: Record<string, unknown>
   }
   return {
     rawItems,
+    selected,
     subtotal: moneyUnits(calculateContractPricing(rawItems).total.toFixed(2), "جمع اقلام"),
     expectedCatalog: [...references.values()].map(row => ({
       id: row.id, name: row.name, description: row.description, price: row.basePrice, kind: row.kind,
