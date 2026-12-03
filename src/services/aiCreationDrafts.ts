@@ -279,7 +279,7 @@ async function customerDraftView(draft: Draft, fields: Record<string,string>) {
     if (matches.length>1) return draftView(draft,"کدام مشتری را انتخاب می‌کنید؟",matches.map(row=>({id:row.id,label:row.label,hint:row.reference ? `پایان شماره ${row.reference.slice(-4)}` : ""})),fields);
     if (!matches.length) return draftView(draft,"مشتری پیدا نشد. نام یا شمارهٔ دیگری وارد کنید.",undefined,fields);
   }
-  return draftView(draft,draft.values._invalid ? `مقدار «${labels[draft.values._invalid] ?? "فیلد خواسته‌شده"}» نیاز به اصلاح دارد.` : undefined,undefined,fields);
+  return draftView(draft,!draft.values._financialError && draft.values._invalid ? `مقدار «${labels[draft.values._invalid] ?? "فیلد خواسته‌شده"}» نیاز به اصلاح دارد.` : undefined,undefined,fields);
 }
 export async function draftCatalog(actor: EmployeeContext, id: string | undefined, revision: string | undefined, packages: boolean) {
   assertAIAdministrator(actor);
