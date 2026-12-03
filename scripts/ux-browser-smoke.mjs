@@ -130,7 +130,11 @@ try {
  await page.screenshot({path:"/tmp/atelier-contract-customer-settings.png"});
  await page.goto(`${base}/contracts`);
  await page.getByRole("button", {name:"قرارداد جدید",exact:true}).click();
- await page.getByRole("heading", {name:"اطلاعات پرونده مشتری",exact:true}).waitFor();
+ const newContractDialog = page.locator(".app-modal");
+ const projectType = newContractDialog.locator("select").first();
+ await projectType.locator('option[value]:not([value=""])').first().waitFor({state:"attached"});
+ await projectType.selectOption({index:1});
+ await newContractDialog.getByRole("heading", {name:"اطلاعات پرونده مشتری",exact:true}).waitFor();
  const officialFields = page.locator("summary").filter({hasText:"اطلاعات تکمیلی چاپ رسمی"});
  await officialFields.click();
  await page.screenshot({path:"/tmp/atelier-new-contract-form.png"});
