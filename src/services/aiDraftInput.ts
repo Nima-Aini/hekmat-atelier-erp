@@ -69,7 +69,7 @@ export function contractFinanceCommand(text: string, field?: string) {
   if (fixed && !values.discountPercent && !clear.includes("discount") && (field==="discount" || field==="discountPercent" || /^تخفیف/u.test(normalized))) {
     values.discount=fixed[1];
   }
-  const count = [...normalized.matchAll(/(\d{1,2}|یک|دو|سه|چهار|پنج|شش)\s*قسط/u)].at(-1);
+  const count = [...normalized.matchAll(/(\d{1,2}|یک|دو|سه|چهار|پنج|شش)\s*قسط/gu)].at(-1);
   if (count && !clear.includes("installmentCount")) values.installmentCount = String(num(count[1]));
   return { values, clear };
 }
