@@ -709,10 +709,10 @@ try {
  await askGrounded(syntheticType);
  await page.getByRole("button",{name:"گفتگوی جدید"}).click();
  await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).waitFor({state:"hidden"});
- const choices=await askGrounded("برگرد به قرارداد قبلی");
- assert.ok(choices.resumeChoices.some(row=>row.id===exactDraft.id));
- const choice=choices.resumeChoices.find(row=>row.id===exactDraft.id);
- await page.getByRole("button",{name:choice.label,exact:true}).click();
+ const contractOptions=await askGrounded("برگرد به قرارداد قبلی");
+ assert.ok(contractOptions.resumeChoices.some(row=>row.id===exactDraft.id));
+ const exactOption=contractOptions.resumeChoices.find(row=>row.id===exactDraft.id);
+ await page.getByRole("button",{name:exactOption.label,exact:true}).click();
  await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).waitFor();
  const selectedOld=(await (await page.request.post(`${base}/api/ai`,{data:{action:"draft_status"}})).json()).draft;
  assert.equal(selectedOld.id,exactDraft.id);
