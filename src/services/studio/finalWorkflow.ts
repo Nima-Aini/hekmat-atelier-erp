@@ -1,8 +1,8 @@
 import { readOfficialTemplate } from "./officialTemplate";
 import { checkedOfficialInput, checkedOfficialRange, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
-import { normalizeSerial } from "@/lib/officialContract";
+import { normalizeSerial, recordOf } from "@/lib/officialContract";
 import crypto from "node:crypto";
-import { parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
+import { moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import { saveContractInstallments } from "./financeCenter";
 import { normalizeDailyVisitOptions, resolveDailyVisitItem } from "@/lib/dailyVisitItems";
 import {
@@ -37,6 +37,7 @@ import {
   studioCalendarEvents,
   studioContractItems,
   studioContracts,
+  studioInstallments,
   studioCustomers,
   studioDailyVisits,
   studioDailyVisitPersonnel,
@@ -710,16 +711,27 @@ export async function approveContract(
       if (!plan || plan.expectedDeposit !== receipt.amount) throw new ApiError(409, "مبلغ ثبت دریافت با بیعانهٔ موردانتظار یکسان نیست.");
     }
     const postedDeposit = receipt?.amount ?? contract.depositAmount;
+    const schedule = splitInstallments(contract.totalAmount, postedDeposit, plan?.dueDates ?? []);
     const config = await lockedOfficialConfig(tx);
-    const range = checkedOfficialRange(config);
-    const official = range ? prepareOfficialContract({
-      details: contract.officialDetails, config, customerName: project.customerName, customerMobile: project.customerMobile,
-      customerAddress: project.customerAddress, contractDate: contract.contractDate, programDate: contract.programDate,
-      venue: contract.executionLocation, amount: contract.totalAmount, paid: postedDeposit, plan,
-    }) : null;
-    if (range) await readOfficialTemplate(tx);
-    const officialSerial = range ? await reserveOfficialSerial(tx, contractId, range) : null;
-    const schedule = official?.schedule ?? splitInstallments(contract.totalAmount, postedDeposit, plan?.dueDates ?? []);
+    let officialSerial: string | null = null;
+    let officialSnapshot: ReturnType<typeof prepareOfficialContract> | null = null;
+    try {
+      const range = checkedOfficialRange(config);
+      if (range) {
+        await readOfficialTemplate(tx);
+        const snapshot = prepareOfficialContract({
+          details: contract.officialDetails, config, customerName: project.customerName, customerMobile: project.customerMobile,
+          customerAddress: project.customerAddress, contractDate: contract.contractDate, programDate: contract.programDate,
+          venue: contract.executionLocation, amount: contract.totalAmount,
+          paid: postedDeposit, plan, installments: schedule,
+        });
+        officialSerial = await reserveOfficialSerial(tx, contractId, range);
+        officialSnapshot = snapshot;
+      }
+    } catch (error) {
+      if (!(error instanceof ApiError) || !["OFFICIAL_RANGE_INVALID", "OFFICIAL_RANGE_EXHAUSTED",
+        "OFFICIAL_TEMPLATE_UNAVAILABLE", "OFFICIAL_TEMPLATE_INVALID"].includes(error.code ?? "")) throw error;
+    }
     const invoice = await createInvoice(
       {
         requestKey: `final-contract:${contract.id}`,
@@ -775,7 +787,8 @@ export async function approveContract(
         depositAmount: postedDeposit,
         status: CONTRACT_APPROVED,
         officialSerial,
-        officialSnapshot: official?.snapshot ?? null,
+        officialSnapshot,
+        typeMetadata: { ...metadata, __officialIssuancePending: !officialSerial },
         financialStatus: "posted",
         approvedAt,
         approvedById: actor.employeeId,
@@ -783,8 +796,8 @@ export async function approveContract(
       })
       .where(eq(studioContracts.id, contractId));
     if (schedule.length) {
-      if (Number(invoice.balanceDue) !== Number(contract.totalAmount) - Number(postedDeposit) &&
-          Math.round(Number(invoice.balanceDue) * 100) !== Math.round(Number(contract.totalAmount) * 100) - Math.round(Number(postedDeposit) * 100)) throw new ApiError(409, "ماندهٔ فاکتور با برنامهٔ اقساط یکسان نیست.");
+      if (moneyUnits(invoice.balanceDue, "ماندهٔ فاکتور") !==
+          moneyUnits(contract.totalAmount, "جمع قرارداد") - moneyUnits(postedDeposit, "وجه دریافتی")) throw new ApiError(409, "ماندهٔ فاکتور با برنامهٔ اقساط یکسان نیست.");
       await saveContractInstallments(actor, contractId, schedule, tx);
     }
     await tx
@@ -855,6 +868,51 @@ export async function approveContract(
       tx,
     );
     return getContractById(contractId, tx);
+  });
+}
+
+export async function issueApprovedOfficialContract(actor: EmployeeContext, contractId: string) {
+  assertUuid(contractId);
+  if (!await canAccessPermission(actor, "admin.settings")) throw new ApiError(403, "صدور شمارهٔ رسمی به دسترسی مدیر نیاز دارد.");
+  return db.transaction(async tx => {
+    const [contract] = await tx.select().from(studioContracts).where(eq(studioContracts.id, contractId)).for("update").limit(1);
+    if (!contract) throw new ApiError(404, "قرارداد یافت نشد.");
+    if (contract.status !== CONTRACT_APPROVED || !contract.invoiceId) {
+      throw new ApiError(409, "صدور شمارهٔ رسمی به قرارداد تأییدشده نیاز دارد.");
+    }
+    if (contract.officialSerial && contract.officialSnapshot) return { serial: contract.officialSerial };
+    const metadata = recordOf(contract.typeMetadata);
+    if (contract.officialSerial || contract.officialSnapshot || metadata.__officialIssuancePending !== true) {
+      throw new ApiError(409, "صدور شماره برای این قرارداد قدیمی یا دارای سابقهٔ رسمی نیاز به بررسی مدیر سامانه دارد.");
+    }
+    const config = await lockedOfficialConfig(tx);
+    const range = checkedOfficialRange(config);
+    if (!range) throw new ApiError(422, "بازهٔ شمارهٔ رسمی را در تنظیمات قرارداد ذخیره کنید.");
+    await readOfficialTemplate(tx);
+    const [customer] = await tx.select({ name: customers.name, mobile: customers.mobile, address: customers.address })
+      .from(studioProjects)
+      .innerJoin(studioCustomers, eq(studioCustomers.id, studioProjects.studioCustomerId))
+      .innerJoin(customers, eq(customers.id, studioCustomers.customerId))
+      .where(eq(studioProjects.id, contract.studioProjectId)).limit(1);
+    if (!customer) throw new ApiError(409, "پروندهٔ مشتری قرارداد یافت نشد.");
+    const installments = await tx.select({ amount: studioInstallments.amount, dueDate: studioInstallments.dueDate })
+      .from(studioInstallments).where(eq(studioInstallments.contractId, contractId)).orderBy(asc(studioInstallments.position));
+    const snapshot = prepareOfficialContract({
+      details: contract.officialDetails, config, customerName: customer.name, customerMobile: customer.mobile,
+      customerAddress: customer.address, contractDate: contract.contractDate, programDate: contract.programDate,
+      venue: contract.executionLocation,
+      amount: contract.totalAmount, paid: contract.depositAmount,
+      plan: metadata.__paymentPlan ? parseContractPlan(metadata.__paymentPlan, contract.totalAmount) : null,
+      installments,
+    });
+    const serial = await reserveOfficialSerial(tx, contractId, range);
+    await tx.update(studioContracts).set({
+      officialSerial: serial, officialSnapshot: snapshot, updatedAt: new Date(),
+      typeMetadata: { ...metadata, __officialIssuancePending: false },
+    }).where(eq(studioContracts.id, contractId));
+    await logAuditEvent("ATELIER_OFFICIAL_CONTRACT_ISSUED", "studio_contract", contractId, { serial },
+      { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
+    return { serial };
   });
 }
 

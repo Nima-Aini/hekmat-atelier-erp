@@ -1,4 +1,4 @@
-import { persianDigits, type OfficialValues } from "./officialContract";
+import { officialInputs, persianDigits, type OfficialValues } from "./officialContract";
 
 // Measured against the original 1451×2048 two-page template, not redrawn terms.
 type Slot = readonly [key: string, left: number, top: number, width: number, lines?: number];
@@ -28,14 +28,25 @@ const ticks = [
 ] as const;
 const safe = (s: string) => s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
 const box = (x:number,y:number,w:number,h:number) => `--x:${x};--y:${y};--w:${w};--h:${h}`;
+const slotLabels: Record<string, string> = {
+  ...Object.fromEntries(officialInputs),
+  license: "شماره پروانه کسب", contractDate: "تاریخ قرارداد", contractDate2: "تاریخ قرارداد",
+  studioName: "نام آتلیه", studioContact: "نشانی و شماره تماس آتلیه",
+  customerName: "نام مشتری", customerAddress: "آدرس مشتری", customerMobile: "شماره تماس مشتری",
+  eventDay: "روز مراسم", eventDate: "تاریخ مراسم", eventStart: "شروع مراسم", eventVenue: "محل مراسم",
+  weddingDay: "روز عروسی", deliveryDate: "تاریخ تعهد تحویل", serial: "شمارهٔ رسمی",
+  total: "مبلغ قرارداد", first: "پیش‌پرداخت اول", second: "پیش‌پرداخت دوم", balance: "مانده قرارداد",
+  photo: "مبلغ عکاسی", video: "مبلغ تصویربرداری", overtime: "هزینه اضافه‌کاری",
+  firstDate: "تاریخ پیش‌پرداخت اول", secondDate: "تاریخ پیش‌پرداخت دوم", balanceDate: "تاریخ مانده",
+};
 const fitScript = `
 const paper=[...document.querySelectorAll('.paper')], slots=[...document.querySelectorAll('.slot')];
 function fit(el){let size=27;el.style.setProperty('--f',String(size));while(size>17&&(el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)){el.style.setProperty('--f',String(--size));}
 const bad=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;el.classList.toggle('over',bad);return bad;}
-function check(){const problems=slots.filter(fit); const text=problems.length?'متن بعضی فیلدها بلند است. فیلدهای خط‌دار را کوتاه کنید.':'';document.querySelector('#warning').textContent=text;return !problems.length;}
+function check(){const problems=slots.filter(fit); const labels=[...new Set(problems.map(el=>el.getAttribute('aria-label')))];const text=labels.length?'متن این فیلدها در قالب جا نمی‌شود: '+labels.join('، ')+'. متن آن‌ها را در همین پیش‌نمایش کوتاه کنید.':'';document.querySelector('#warning').textContent=text;return !problems.length;}
 function scale(){let width=window.innerWidth-24;let ratio=Math.min(1,width/1451);for(const p of paper){p.parentElement.style.width=1451*ratio+'px';p.parentElement.style.height=2048*ratio+'px';p.style.transform='scale('+ratio+')';}}
 function download(){if(!check())return;const root=document.documentElement.cloneNode(true);const blob=new Blob(['<!doctype html>',root.outerHTML],{type:'text/html;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=document.body.dataset.filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
-document.querySelector('#print').onclick=()=>{if(check())window.print();};
+for(const id of ['print','pdf'])document.querySelector('#'+id).onclick=()=>{if(check())window.print();};
 document.querySelector('#download').onclick=download;
 document.addEventListener('input',e=>{if(e.target.matches('.slot'))check();});
 for(const el of slots)if(el.isContentEditable)el.addEventListener('paste',e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain'));});
@@ -54,10 +65,10 @@ export function renderOfficialContract(snapshot: OfficialValues, serial: string,
   };
   const page = (i: 0|1, slots: Slot[]) => `<div class="frame"><section class="paper" aria-label="صفحه ${i+1}"><img src="data:image/jpeg;base64,${images[i]}" alt="" />
 ${i===0 ? [["eventDate",778,782],["weddingDate",782,823]].filter(([key])=>values[String(key)]).map(([,x,y])=>'<span class="date-mask" style="'+box(Number(x),Number(y),163,24)+'"></span>').join("")+ticks.filter(([key])=>enabled[key]).map(([,x,y])=>`<span class="tick" style="${box(x,y,24,24)}">✓</span>`).join("") : '<span class="date-mask" style="'+box(600,1534,143,25)+'"></span>'}
-${slots.map(([key,x,y,w,lines=1])=>`<span data-field="${key}" aria-label="${key}" class="slot${lines>1?" multi":""}" ${key==="serial"?'':'contenteditable="plaintext-only" tabindex="0"'} style="${box(x,y,w,lines===1?36:lines*39)}">${safe(persianDigits(values[key] ?? ""))}</span>`).join("")}</section></div>`;
+${slots.map(([key,x,y,w,lines=1])=>`<span data-field="${key}" aria-label="${safe(slotLabels[key] ?? slotLabels[key.replace(/Number$|Words$/, "")] ?? key)}" class="slot${lines>1?" multi":""}" ${key==="serial"?'':'contenteditable="plaintext-only" tabindex="0"'} style="${box(x,y,w,lines===1?36:lines*39)}">${safe(persianDigits(values[key] ?? ""))}</span>`).join("")}</section></div>`;
   return `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>چاپ قرارداد رسمی ${safe(persianDigits(serial))}</title>
 <style>@page{size:A3 portrait;margin:0}*{box-sizing:border-box}body{margin:0;color:#141729;background:#e8ebee;font-family:Tahoma,'Noto Sans Arabic',Arial,sans-serif}.toolbar{background:#fff;margin:12px auto;padding:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;width:min(96vw,1000px)}button{cursor:pointer;padding:7px}.frame{position:relative;margin:12px auto}.paper{position:absolute;width:1451px;height:2048px;top:0;left:0;transform-origin:top left;overflow:hidden}.paper img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.slot{position:absolute;color:#112348;font-weight:600;white-space:nowrap;line-height:calc(36 * var(--u));overflow:hidden;text-align:right;padding-inline:3px;font-size:calc(var(--f,27) * var(--u))}.slot.multi{white-space:pre-wrap;overflow-wrap:anywhere;line-height:calc(39 * var(--u))}.slot[contenteditable]:focus{background:#eff7ff;outline:2px solid #536988}.slot.over{outline:2px solid #b71325}.paper{--u:1px;--v:1px}.slot,.date-mask,.tick{position:absolute;left:calc(var(--x)*var(--u));top:calc(var(--y)*var(--v));width:calc(var(--w)*var(--u));height:calc(var(--h)*var(--v))}.date-mask{background:#fff}.tick{font-size:calc(24 * var(--u));line-height:calc(24 * var(--v));text-align:center;color:#14264c}
 @media print{body{background:white;-webkit-print-color-adjust:exact;print-color-adjust:exact}.toolbar{display:none!important}.frame{width:297mm!important;height:420mm!important;overflow:hidden;margin:0;break-inside:avoid;break-after:page}.frame:last-child{break-after:auto}.paper{transform:none!important;width:297mm;height:420mm;--u:calc(297mm / 1451);--v:calc(420mm / 2048)}.slot{outline:none!important}}
-</style><body data-filename="hekmat-contract-${safe(serial)}-editable.html"><div class="toolbar"><button id="print" type="button">چاپ / ذخیرهٔ PDF</button><button id="download" type="button">ذخیرهٔ نسخهٔ قابل ویرایش</button><span>تغییر این نسخه در سامانه ثبت نمی‌شود. شماره و متن ثابت فرم ویرایش نمی‌شوند.</span><strong id="warning" role="alert"></strong></div>
+</style><body data-filename="hekmat-contract-${safe(serial)}-editable.html"><div class="toolbar"><button id="print" type="button">چاپ قرارداد رسمی A3</button><button id="pdf" type="button">ذخیره PDF</button><span>برای PDF، گزینهٔ ذخیره به‌صورت PDF را در پنجرهٔ چاپ انتخاب کنید.</span><button id="download" type="button">ذخیرهٔ نسخهٔ قابل ویرایش</button><span>تغییر این نسخه در سامانه ثبت نمی‌شود. شماره و متن ثابت فرم ویرایش نمی‌شوند.</span>${snapshot.printWarnings ? `<p role="status">${safe(snapshot.printWarnings).replace(/\n/g, "<br>")}</p>` : ""}<strong id="warning" role="alert"></strong></div>
 ${page(0,page1)}${page(1,page2)}<script>${fitScript}</script></body></html>`;
 }

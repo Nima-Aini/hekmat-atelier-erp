@@ -24,7 +24,7 @@ const matchesPage = (page:Buffer, index:number) =>
   createHash("sha256").update(page).digest("hex") === digests[index];
 function approvedPages(pages: [Buffer,Buffer]) {
   const valid = pages.every(matchesPage);
-  if (!valid) throw new ApiError(422,"فقط همان دو صفحهٔ اصلی قرارداد، به ترتیب 001 و 002، پذیرفته می‌شوند.");
+  if (!valid) throw new ApiError(422,"فقط همان دو صفحهٔ اصلی قرارداد، به ترتیب 001 و 002، پذیرفته می‌شوند.", "OFFICIAL_TEMPLATE_INVALID");
 }
 
 export async function saveOfficialTemplate(actor: EmployeeContext, pages:[Buffer,Buffer]) {
@@ -83,7 +83,8 @@ export async function readOfficialReadiness(): Promise<OfficialReadiness> {
   return describeOfficialReadiness(config,pages,available);
 }
 
-export async function readOfficialTemplate(tx: typeof db | Transaction = db): Promise<[Buffer, Buffer]> {
+export async function readOfficialTemplate(tx: typeof db | Transaction = db, version = templateVersion): Promise<[Buffer, Buffer]> {
+  if (version !== templateVersion) throw templateUnavailable();
   const root = process.env.ATELIER_OFFICIAL_TEMPLATE_DIR?.trim();
   if (root) {
     if (!isAbsolute(root)) throw templateUnavailable();

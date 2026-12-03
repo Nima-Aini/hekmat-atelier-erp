@@ -22,17 +22,16 @@ export const officialInputs = [
   ["photoStaff", "عکاس (خانم / آقا)"], ["photoOrder", "نوع سفارش عکاسی"], ["photoDetails", "توضیحات تکمیلی عکاسی"], ["photoPrice", "سهم عکاسی از مبلغ نهایی (تومان)"],
   ["videoStaff", "تصویربردار (خانم / آقا)"], ["videoEvent", "موضوع تصویربرداری"], ["cameraFormat", "فرمت ضبط"], ["cameraCount", "تعداد دوربین"], ["outputFormat", "فرمت خروجی"], ["extras", "تجهیزات اضافی"], ["videoPrice", "سهم تصویربرداری از مبلغ نهایی (تومان)"],
   ["overtime", "اضافه‌کاری ساعتی (تومان)"], ["firstMethod", "روش پیش‌پرداخت اول"], ["secondMethod", "روش پیش‌پرداخت دوم"], ["balanceMethod", "روش پرداخت مانده"], ["balanceReference", "شماره چک یا سفته (در صورت استفاده)"],
-  ["balanceDate", "تاریخ پرداخت مانده (شمسی)"], 
+  ["deliveryDate", "تاریخ تعهد تحویل"], ["deliveryDetails", "توضیحات تحویل"], 
 ] as const;
 export type OfficialValues = Record<string, string>;
-const inputLimits: Record<string, number> = { venueAddress: 210, relativeAddress: 120, extras: 300, photoDetails: 240, photoOrder: 120 };
 export function cleanOfficialInput(value: unknown): OfficialValues {
   const source = recordOf(value), clean: OfficialValues = {};
   for (const [k, label] of officialInputs) {
     if (source[k] === undefined || source[k] === null) continue;
     if (typeof source[k] !== "string") throw new Error(`${label}: مقدار متنی معتبر نیست.`);
     const value = source[k].trim();
-    if (value.length > (inputLimits[k] || 80)) throw new Error(`${label}: متن برای فضای فرم طولانی است.`);
+    if (value.length > 4000) throw new Error(`${label}: حداکثر ۴۰۰۰ نویسه وارد کنید.`);
     if (value) clean[k] = value;
   }
   return clean;

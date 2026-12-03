@@ -12,6 +12,7 @@ import { officialInputs, persianDigits } from "@/lib/officialContract";
 import { expandPackageToContractItems } from "@/lib/atelierCatalog";
 import {
   getBusinessDateTimeParts,
+  parseReportDateParam,
   tehranDateTimeToUtc,
   toJalaliDate,
   toLatinDigits,
@@ -139,8 +140,22 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
       atelierToast(`قرارداد رسمی با شمارهٔ ${persianDigits(response.contract.officialSerial)} تأیید شد. دکمهٔ چاپ A3 در فهرست تأییدشده فعال است.`, "success");
       setStatus("approved");
     } else {
-      atelierToast("قرارداد تأیید شد.", "success");
+      atelierToast("قرارداد تأیید شد. برای چاپ رسمی، آمادگی قالب و شماره‌گذاری را بررسی کنید.", "success");
+      setStatus("approved");
       await load();
+    }
+  };
+
+  const issueOfficial = async (contractId: string) => {
+    if (!(await atelierConfirm("برای این قرارداد تأییدشده شمارهٔ رسمی صادر شود؟"))) return;
+    try {
+      const result = await fetch(`/api/atelier/contracts/${encodeURIComponent(contractId)}/official`, { method: "POST" });
+      const data = await result.json();
+      if (!result.ok || !data.success) throw new Error(data.error || "صدور شمارهٔ رسمی ممکن نشد.");
+      atelierToast(`شمارهٔ رسمی ${persianDigits(data.serial)} صادر شد.`, "success");
+      await load();
+    } catch (error) {
+      atelierToast(error instanceof Error ? error.message : "صدور شمارهٔ رسمی ممکن نشد.", "error");
     }
   };
 
@@ -287,12 +302,14 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                       </> : <>
                         {contract.status === "signed" && <div className="flex flex-col gap-1">
                           <button type="button" disabled className="atelier-button-secondary opacity-60">چاپ قرارداد رسمی A3</button>
+                          {contract.totalAmount != null && contract.typeMetadata?.__officialIssuancePending &&
+                            canEdit && hasPermission("admin.settings") && <button type="button" className="atelier-button-secondary" onClick={() => void issueOfficial(contract.id)}>صدور شمارهٔ رسمی</button>}
                           <p className="text-xs text-zinc-500">{contract.totalAmount==null?"چاپ رسمی نیاز به دسترسی مالی دارد.":"این قرارداد بدون سریال رسمی تأیید شده است. چاپ عمومی آن همچنان در دسترس است."}</p>
                         </div>}
+                      </>}
                         <button disabled={contract.totalAmount == null} title={contract.totalAmount == null ? "برای چاپ قرارداد، دسترسی مالی لازم است" : undefined} onClick={() => void openContract(contract.id, true)} className="atelier-button-secondary flex-1 disabled:cursor-not-allowed disabled:opacity-50">
                           <Printer className="h-4 w-4" /> چاپ عمومی قرارداد
                         </button>
-                      </>}
                     </>
                   )}
                 </div>
@@ -372,7 +389,6 @@ function ContractForm({
   onSave: (body: any) => Promise<void>;
 }) {
   const approved = initial?.status === "signed";
-  const officialActive = Boolean(config?.contract?.officialStart && config?.contract?.officialEnd);
   const [officialDetails, setOfficialDetails] = useState<Record<string,string>>(initial?.officialDetails ?? {});
 
   const [projectTypeId, setProjectTypeId] = useState(
@@ -562,7 +578,7 @@ function ContractForm({
       executionLocation: location,
       typeMetadata: { ...metadata, __fieldLabels: Object.fromEntries(fields.map(field => [field.key, field.label])) },
       customerDetails: customerDetailsToSave,
-      officialDetails: officialActive && !approved && !financeRedacted ? officialDetails : undefined,
+      officialDetails: !approved && !financeRedacted ? officialDetails : undefined,
       items: approved || financeRedacted ? undefined : items,
       paidAmount: approved || financeRedacted ? undefined : paidAmount,
       discountAmount: approved || financeRedacted ? undefined : discountAmount,
@@ -676,17 +692,19 @@ function ContractForm({
                 {[["specialPreferences","ترجیحات ویژه"],["customerNotes","یادداشت مشتری"],["studioNotes","یادداشت آتلیه"]].map(([key,label]) => <label className="block" key={key}><span className="atelier-label">{label}</span><textarea className="atelier-input min-h-24 w-full py-2.5" value={String(customerFormValues[key] || "")} onChange={(event) => setCustomerDetail(key,event.target.value)} /></label>)}
               </div>
             </section>
-            {officialActive && !approved && !financeRedacted && <fieldset className="rounded border border-zinc-300 p-4">
-              <legend className="px-2 font-semibold">اطلاعات چاپ رسمی اتحادیه</legend>
-              <p className="mb-3 text-sm text-zinc-500">تکمیل هنگام تأیید بررسی می‌شود. در صورت نداشتن عروسی جدا، فیلدهای عروسی را خالی بگذارید.</p>
+            {!approved && !financeRedacted && <details className="rounded border border-zinc-300 p-4">
+              <summary className="cursor-pointer font-semibold">اطلاعات تکمیلی چاپ رسمی</summary>
+              <p className="my-3 text-sm text-zinc-500">تکمیل این اطلاعات اختیاری است. موارد واردنشده در نسخه چاپی خالی می‌مانند.</p>
               <div className="grid gap-3 sm:grid-cols-2">
                 {officialInputs.filter(([key]) => !(key === "studioManager" && config?.identity?.officialManager) && !(key === "license" && config?.identity?.officialLicense)).map(([key,label]) =>
                   key === "photoStaff" || key === "videoStaff" ?
                     <label className="block" key={key}><span className="atelier-label">{label}</span><select className="atelier-input w-full" value={officialDetails[key] || ""} onChange={(e)=>setOfficialDetails(prev=>({...prev,[key]:e.target.value}))}><option value="">در قرارداد نیست</option><option>خانم</option><option>آقا</option></select></label> :
+                    key === "weddingDate" || key === "deliveryDate" ?
+                    <JalaliDatePicker key={key} label={label} value={parseReportDateParam(officialDetails[key] || null)} onChange={(date) => setOfficialDetails(prev => ({...prev, [key]: date ? toJalaliDate(date) : ""}))} /> :
                     <Field key={key} label={label} type={/^(eventEnd|weddingStart|weddingEnd)$/.test(key) ? "time" : "text"} value={officialDetails[key] || ""} onChange={(v)=>setOfficialDetails(prev=>({...prev,[key]:v}))} />
                 )}
               </div>
-            </fieldset>}
+            </details>}
             {fields.length > 0 && (
               <section className="atelier-panel-red p-4">
                 <h3 className="mb-4 text-sm font-black">

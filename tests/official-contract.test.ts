@@ -7,7 +7,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
 import { employees, studioProjectTypes, studioInstallments, auditLogs } from "@/db/schema";
-import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial } from "@/services/studio/finalWorkflow";
+import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract } from "@/services/studio/finalWorkflow";
 import { officialRange, persianDigits } from "@/lib/officialContract";
 import { renderOfficialContract } from "@/lib/officialContractPrint";
 import { toJalaliDate } from "@/lib/dateUtils";
@@ -42,7 +42,7 @@ describe("official Fardis contracts",()=>{
   });
   const draft=(n:string, input:unknown)=>createPendingContract(actor,{
     idempotencyKey:randomUUID(),projectTypeId,customerName:"مشتری آزمایشی",mobile:`090500000${n}`,
-    customerDetails:{address:"کرج، خیابان نمونه"},contractDate:new Date("2035-06-01T10:00:00Z"),programDate:new Date("2035-06-20T08:30:00Z"),
+    contractDate:new Date("2035-06-01T10:00:00Z"),programDate:new Date("2035-06-20T08:30:00Z"),
     executionLocation:"تالار نمونه",items:[{title:"عکاسی و تصویربرداری",unitPrice:10_000_000}],officialDetails:input,
   });
   it("normalizes the exact four digit range and leaves legacy settings alone",()=>{
@@ -51,23 +51,32 @@ describe("official Fardis contracts",()=>{
     expect(officialRange({contract:{officialStart:"٠٠١٧",officialEnd:"۰۰۲۰"}})).toEqual({start:"0017",end:"0020"});
     expect(()=>officialRange({contract:{officialStart:"17",officialEnd:"0020"}})).toThrow();
   });
-  it("blocks incomplete drafts before invoice or serial, allocates uniquely, persists snapshots and preserves retired serials",async()=>{
+  it("approves without a template, preserves real installments and allows idempotent serial recovery",async()=>{
     const [bad,a,b,c] = await Promise.all([draft("01",{}),draft("02",details),draft("03",details),draft("04",details)]);
     expect(a.officialSerial).toBeNull();
-    await expect(approveContract(actor,bad.id)).rejects.toThrow("نوع مراسم");
     delete process.env.ATELIER_OFFICIAL_TEMPLATE_DIR;
-    await expect(approveContract(actor,a.id)).rejects.toThrow("قالب خصوصی");
+    const ordinary = await approveContract(actor,bad.id);
+    expect(ordinary).toMatchObject({ status: "signed", officialSerial: null });
+    expect(ordinary.invoiceId).toBeTruthy();
     process.env.ATELIER_OFFICIAL_TEMPLATE_DIR=fixtureDir;
     const [aa,bb]=await Promise.all([approveContract(actor,a.id),approveContract(actor,b.id)]);
     expect([aa.officialSerial,bb.officialSerial].sort()).toEqual(["0017","0018"]);
-    expect(aa.officialSnapshot).toMatchObject({studioName:"آتلیه آزمایشی",totalNumber:"۱۰۰٬۰۰۰٬۰۰۰",photoNumber:"۶۰٬۰۰۰٬۰۰۰",firstNumber:"۳۰٬۰۰۰٬۰۰۰",secondNumber:"۵۰٬۰۰۰٬۰۰۰"});
+    expect(aa.officialSnapshot).toMatchObject({studioName:"آتلیه آزمایشی",totalNumber:"۱۰۰٬۰۰۰٬۰۰۰",photoNumber:"۶۰٬۰۰۰٬۰۰۰",customerAddress:""});
     expect((await approveContract(actor,aa.id)).officialSerial).toBe(aa.officialSerial);
     const plan=await db.select().from(studioInstallments).where(eq(studioInstallments.contractId,aa.id));
-    expect(plan.map(p=>Number(p.amount)).sort((x,y)=>x-y)).toEqual([2000000,3000000,5000000]);
+    expect(plan).toHaveLength(0);
+    expect(aa.officialSnapshot?.firstNumber).toBeUndefined();
+    expect(aa.officialSnapshot?.printWarnings).toContain("شرایط پیش‌چاپ‌شده");
     await expect(changeOfficialContractSerial(actor,aa.id,bb.officialSerial,"آزمون شماره تکراری")).rejects.toThrow("قبلاً");
     await expect(changeOfficialContractSerial(actor,aa.id,"۰۰۱۹","اصلاح آزمایشی")).resolves.toEqual({serial:"0019"});
     await expect(changeOfficialContractSerial(actor,aa.id,aa.officialSerial,"شمارهٔ بازنشسته")).rejects.toThrow("قبلاً");
-    await expect(approveContract(actor,c.id)).rejects.toThrow("تمام شده");
+    expect(await approveContract(actor,c.id)).toMatchObject({status:"signed",officialSerial:null});
+    const settings = await getAtelierConfig();
+    await saveAtelierConfig(actor, {...settings,contract:{officialStart:"0020",officialEnd:"0020"}});
+    const issued = await issueApprovedOfficialContract(actor,bad.id);
+    expect(issued).toEqual({serial:"0020"});
+    expect(await issueApprovedOfficialContract(actor,bad.id)).toEqual(issued);
+    expect((await approveContract(actor,bad.id)).invoiceId).toBe(ordinary.invoiceId);
     const log=await db.select().from(auditLogs).where(and(eq(auditLogs.action,"ATELIER_OFFICIAL_SERIAL_CHANGED"),eq(auditLogs.entityId,aa.id)));
     expect(log).toHaveLength(1);
     const duplicate=await db.execute(sql`SELECT count(*)::int AS n FROM atelier_official_serial_history WHERE contract_id = ${aa.id}::uuid`);
