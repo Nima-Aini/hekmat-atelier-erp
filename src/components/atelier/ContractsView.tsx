@@ -8,10 +8,12 @@ import { Banknote, CheckCircle2, Edit3, FilePlus2, PackagePlus, Printer, Search,
 import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import type { CustomerProfileData } from "@/lib/customerProfile";
-import { officialInputs, persianDigits } from "@/lib/officialContract";
+import { contractCustomerFields, customerOptionLabels, financialCustomerField, isCustomCustomerField } from "@/lib/contractCustomerFields";
+import { officialInputs, officialPresentationFields, persianDigits, type OfficialValues } from "@/lib/officialContract";
 import { expandPackageToContractItems } from "@/lib/atelierCatalog";
 import {
   getBusinessDateTimeParts,
+  parseReportDateParam,
   tehranDateTimeToUtc,
   toJalaliDate,
   toLatinDigits,
@@ -76,6 +78,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
     fetch(`/api/atelier/contracts/${id}`, { signal: controller.signal }).then(r => r.json()).then(body => { if (body.success) setEditing(body.contract); }).catch(() => undefined);
     return () => controller.abort();
   }, [pathname]);
+  const [presentationContract, setPresentationContract] = useState<{id:string; updatedAt:string; officialSnapshot:OfficialValues} | null>(null);
   const [serialContract, setSerialContract] = useState<{id:string; officialSerial:string} | null>(null);
   const [printing, setPrinting] = useState<any | null>(null);
   const [cancelling, setCancelling] = useState<any | null>(null);
@@ -139,8 +142,22 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
       atelierToast(`قرارداد رسمی با شمارهٔ ${persianDigits(response.contract.officialSerial)} تأیید شد. دکمهٔ چاپ A3 در فهرست تأییدشده فعال است.`, "success");
       setStatus("approved");
     } else {
-      atelierToast("قرارداد تأیید شد.", "success");
+      atelierToast("قرارداد تأیید شد. برای چاپ رسمی، آمادگی قالب و شماره‌گذاری را بررسی کنید.", "success");
+      setStatus("approved");
       await load();
+    }
+  };
+
+  const issueOfficial = async (contractId: string) => {
+    if (!(await atelierConfirm("برای این قرارداد تأییدشده شمارهٔ رسمی صادر شود؟"))) return;
+    try {
+      const result = await fetch(`/api/atelier/contracts/${encodeURIComponent(contractId)}/official`, { method: "POST" });
+      const data = await result.json();
+      if (!result.ok || !data.success) throw new Error(data.error || "صدور شمارهٔ رسمی ممکن نشد.");
+      atelierToast(`شمارهٔ رسمی ${persianDigits(data.serial)} صادر شد.`, "success");
+      await load();
+    } catch (error) {
+      atelierToast(error instanceof Error ? error.message : "صدور شمارهٔ رسمی ممکن نشد.", "error");
     }
   };
 
@@ -284,15 +301,19 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                         </a>
                         <span className="self-center text-sm text-emerald-600">شمارهٔ رسمی: {persianDigits(contract.officialSerial)}</span>
                         {canEdit && hasPermission("admin.settings") && <button className="atelier-button-secondary" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>}
+                        {canEdit && hasPermission("admin.settings") && contract.officialSnapshot &&
+                          <button className="atelier-button-secondary" type="button" onClick={()=>setPresentationContract(contract)}>اصلاح اطلاعات نسخهٔ رسمی</button>}
                       </> : <>
                         {contract.status === "signed" && <div className="flex flex-col gap-1">
                           <button type="button" disabled className="atelier-button-secondary opacity-60">چاپ قرارداد رسمی A3</button>
+                          {contract.totalAmount != null && contract.typeMetadata?.__officialIssuancePending &&
+                            canEdit && hasPermission("admin.settings") && <button type="button" className="atelier-button-secondary" onClick={() => void issueOfficial(contract.id)}>صدور شمارهٔ رسمی</button>}
                           <p className="text-xs text-zinc-500">{contract.totalAmount==null?"چاپ رسمی نیاز به دسترسی مالی دارد.":"این قرارداد بدون سریال رسمی تأیید شده است. چاپ عمومی آن همچنان در دسترس است."}</p>
                         </div>}
+                      </>}
                         <button disabled={contract.totalAmount == null} title={contract.totalAmount == null ? "برای چاپ قرارداد، دسترسی مالی لازم است" : undefined} onClick={() => void openContract(contract.id, true)} className="atelier-button-secondary flex-1 disabled:cursor-not-allowed disabled:opacity-50">
                           <Printer className="h-4 w-4" /> چاپ عمومی قرارداد
                         </button>
-                      </>}
                     </>
                   )}
                 </div>
@@ -340,7 +361,8 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
           />
         )}
       </div>
-      {serialContract && <SerialEditor contract={serialContract} onClose={()=>setSerialContract(null)} onSaved={load} />}
+      {presentationContract && <OfficialPresentationEditor contract={presentationContract} onClose={() => setPresentationContract(null)} onSaved={load} />}
+        {serialContract && <SerialEditor contract={serialContract} onClose={()=>setSerialContract(null)} onSaved={load} />}
       {printing && (
         <PrintPreview
           contract={printing}
@@ -372,7 +394,6 @@ function ContractForm({
   onSave: (body: any) => Promise<void>;
 }) {
   const approved = initial?.status === "signed";
-  const officialActive = Boolean(config?.contract?.officialStart && config?.contract?.officialEnd);
   const [officialDetails, setOfficialDetails] = useState<Record<string,string>>(initial?.officialDetails ?? {});
 
   const [projectTypeId, setProjectTypeId] = useState(
@@ -413,12 +434,11 @@ function ContractForm({
     initial?.typeMetadata || {},
   );
   const touchedProjectFields = useRef(new Set<string>());
-  const [customerDetails, setCustomerDetails] = useState<CustomerFormDetails>(() => {
-    const values: Record<string, unknown> = initial?.customerDetails || {};
-    const enteredKeys: string[] = Array.isArray(initial?.typeMetadata?.__customerEnteredKeys) ? initial.typeMetadata.__customerEnteredKeys : [];
-    return Object.fromEntries(enteredKeys.filter(key => Object.hasOwn(values, key)).map(key => [key, typeof values[key] === "boolean" ? values[key] : String(values[key] ?? "")]));
-  });
-  const [customerDefaults, setCustomerDefaults] = useState<CustomerFormDetails>({});
+  const [customerDetails, setCustomerDetails] = useState<CustomerFormDetails>({});
+  const [customerDefaults, setCustomerDefaults] = useState<CustomerFormDetails>(() =>
+    Object.fromEntries(Object.entries(initial?.customerDetails ?? {}).filter(([, value]) => value != null)
+      .map(([key, value]) => [key, typeof value === "boolean" ? value : String(value)])),
+  );
   const [linkedMobile, setLinkedMobile] = useState<string | null>(null);
   const customerFormValues = { ...customerDefaults, ...customerDetails };
   const changeMobile = (value: string) => {
@@ -452,6 +472,7 @@ function ContractForm({
       const customer = body.profile.customer as CustomerProfileData["customer"];
       const studio = customer.studio;
       const values = {
+        ...studio.contractFieldValues,
         phone: customer.phone, email: customer.email, storeName: customer.storeName, city: customer.city,
         region: customer.region, postalCode: customer.postalCode, address: customer.address, latitude: customer.latitude, longitude: customer.longitude,
         customerNotes: customer.notes, paymentTermsDays: customer.paymentTermsDays, creditLimit: customer.creditLimit,
@@ -526,6 +547,9 @@ function ContractForm({
     const saved = savedFields.find(row => row.key === key);
     fields.push({ key, label: saved?.label || metadata.__fieldLabels?.[key] || key, type: saved?.type || "text" });
   }
+  const customerFields = contractCustomerFields(config).filter(field => field.visible &&
+    (!financialCustomerField(field.key) || !financeRedacted) &&
+    (!["groomName", "brideName"].includes(field.key) || !fields.some(projectField => projectField.key === field.key)));
   const updateItem = (index: number, patch: Partial<ItemForm>) =>
     setItems((current) =>
       current.map((item, i) => (i === index ? { ...item, ...patch } : item)),
@@ -546,11 +570,12 @@ function ContractForm({
     const programEnd = sameStart && initial?.programEndDate
       ? new Date(initial.programEndDate)
       : new Date(programStart.getTime() + 4 * 3600000);
-    const customerDetailsToSave = { ...customerDetails };
+    const visibleKeys = new Set(contractCustomerFields(config).filter(field => field.visible).map(field => field.key));
+    const customerDetailsToSave = Object.fromEntries(Object.entries(customerDetails).filter(([key]) => visibleKeys.has(key)));
     for (const key of ["groomName", "brideName"] as const) {
       if (!fields.some((field) => field.key === key)) continue;
       delete customerDetailsToSave[key];
-      if (touchedProjectFields.current.has(key)) customerDetailsToSave[key] = String(metadata[key] ?? "");
+      if (visibleKeys.has(key) && touchedProjectFields.current.has(key)) customerDetailsToSave[key] = String(metadata[key] ?? "");
     }
     await onSave({
       projectTypeId,
@@ -562,7 +587,7 @@ function ContractForm({
       executionLocation: location,
       typeMetadata: { ...metadata, __fieldLabels: Object.fromEntries(fields.map(field => [field.key, field.label])) },
       customerDetails: customerDetailsToSave,
-      officialDetails: officialActive && !approved && !financeRedacted ? officialDetails : undefined,
+      officialDetails: !approved && !financeRedacted ? officialDetails : undefined,
       items: approved || financeRedacted ? undefined : items,
       paidAmount: approved || financeRedacted ? undefined : paidAmount,
       discountAmount: approved || financeRedacted ? undefined : discountAmount,
@@ -656,37 +681,47 @@ function ContractForm({
               {fields.some((field) => field.key === "groomName" || field.key === "brideName") &&
                 <p className="mb-4 text-xs text-zinc-400">نام عروس و داماد در بخش اطلاعات مخصوص پروژه ثبت می‌شود؛ تغییر آن‌ها پروندهٔ مشتری را نیز به‌روزرسانی می‌کند.</p>}
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {([[
-                  "phone", "تلفن دوم", "tel"], ["email", "ایمیل", "email"], ["storeName", "نام مجموعه", "text"],
-                  ["city", "شهر", "text"], ["region", "منطقه", "text"], ["postalCode", "کد پستی", "text"],
-                  ["address", "آدرس", "text"], ["latitude", "عرض جغرافیایی", "text"], ["longitude", "طول جغرافیایی", "text"],
-                  ["groomName", "نام داماد", "text"], ["brideName", "نام عروس", "text"],
-                  ["socialMedia", "شبکه اجتماعی", "text"], ["referrer", "منبع آشنایی", "text"],
-                ] as const).filter(([key]) => !["groomName", "brideName"].includes(key) || !fields.some((field) => field.key === key)).map(([key, label, type]) => <Field key={key} label={label} type={type} value={String(customerFormValues[key] || "")} onChange={(value) => setCustomerDetail(key, value)} />)}
-                <label className="block"><span className="atelier-label">نقش مخاطب</span><select className="atelier-input w-full py-2.5" value={String(customerFormValues.contactPersonRole || "")} onChange={(event) => setCustomerDetail("contactPersonRole", event.target.value)}><option value="">انتخاب نشده</option>{[["groom","داماد"],["bride","عروس"],["father","پدر"],["mother","مادر"],["manager","مدیر"],["self","خود مشتری"],["other","سایر"]].map(([value,label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-                <JalaliDatePicker label="تاریخ مناسبت" value={customerFormValues.anniversaryDate ? new Date(String(customerFormValues.anniversaryDate)) : null} onChange={(value) => setCustomerDetail("anniversaryDate", value?.toISOString() || "")} />
-                <label className="block"><span className="atelier-label">سطح مشتری</span><select className="atelier-input w-full py-2.5" value={String(customerFormValues.vipLevel || "")} onChange={(event) => setCustomerDetail("vipLevel", event.target.value)}><option value="">انتخاب نشده</option>{[["standard","استاندارد"],["gold","طلایی"],["platinum","پلاتینیوم"],["vip","ویژه"]].map(([value,label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-                <label className="block"><span className="atelier-label">رضایت انتشار تصاویر</span><select className="atelier-input w-full py-2.5" value={customerFormValues.socialConsent === undefined || customerFormValues.socialConsent === "" ? "" : String(customerFormValues.socialConsent)} onChange={(event) => setCustomerDetail("socialConsent", event.target.value === "" ? "" : event.target.value === "true")}><option value="">ثبت نشده</option><option value="true">بله</option><option value="false">خیر</option></select></label>
-                {!financeRedacted && <>
-                  <Field label="مهلت پرداخت (روز)" type="number" value={String(customerFormValues.paymentTermsDays ?? "")} onChange={(value) => setCustomerDetail("paymentTermsDays", value)} />
-                  <Field label="سقف اعتبار (تومان)" type="number" value={String(customerFormValues.creditLimit ?? "")} onChange={(value) => setCustomerDetail("creditLimit", value)} />
-                </>}
-              </div>
-              <div className="mt-4 grid gap-4 sm:grid-cols-3">
-                {[["specialPreferences","ترجیحات ویژه"],["customerNotes","یادداشت مشتری"],["studioNotes","یادداشت آتلیه"]].map(([key,label]) => <label className="block" key={key}><span className="atelier-label">{label}</span><textarea className="atelier-input min-h-24 w-full py-2.5" value={String(customerFormValues[key] || "")} onChange={(event) => setCustomerDetail(key,event.target.value)} /></label>)}
+                {customerFields.map(field => {
+                  const value = customerFormValues[field.key];
+                  const label = field.required && !approved ? `${field.label} (الزامی برای تأیید)` : field.label;
+                  const change = (next: string | boolean) => setCustomerDetail(field.key, next);
+                  const text = value == null ? "" : String(value);
+                  if (field.type === "date") {
+                    const custom = isCustomCustomerField(field.key);
+                    return <JalaliDatePicker key={field.key} label={label}
+                      value={text ? custom ? parseReportDateParam(text) : new Date(text) : null}
+                      onChange={date => change(date ? custom ? toJalaliDate(date) : date.toISOString() : "")} />;
+                  }
+                  if (field.type === "textarea") return <label key={field.key} className="block">
+                    <span className="atelier-label">{label}</span>
+                    <textarea className="atelier-input min-h-24 w-full py-2.5" value={text} onChange={event => change(event.target.value)} />
+                  </label>;
+                  if (field.type === "select" || field.type === "boolean") return <label key={field.key} className="block">
+                    <span className="atelier-label">{label}</span>
+                    <select className="atelier-input w-full py-2.5" value={text} onChange={event =>
+                      change(field.type === "boolean" && event.target.value !== "" ? event.target.value === "true" : event.target.value)}>
+                      <option value="">انتخاب نشده</option>
+                      {field.type === "boolean" ? <><option value="true">بله</option><option value="false">خیر</option></> :
+                        field.options.map(option => <option key={option} value={option}>{isCustomCustomerField(field.key) ? option : customerOptionLabels[option] ?? option}</option>)}
+                    </select>
+                  </label>;
+                  return <Field key={field.key} label={label} type={field.type} value={text} onChange={change} />;
+                })}
               </div>
             </section>
-            {officialActive && !approved && !financeRedacted && <fieldset className="rounded border border-zinc-300 p-4">
-              <legend className="px-2 font-semibold">اطلاعات چاپ رسمی اتحادیه</legend>
-              <p className="mb-3 text-sm text-zinc-500">تکمیل هنگام تأیید بررسی می‌شود. در صورت نداشتن عروسی جدا، فیلدهای عروسی را خالی بگذارید.</p>
+            {!approved && !financeRedacted && <details className="rounded border border-zinc-300 p-4">
+              <summary className="cursor-pointer font-semibold">اطلاعات تکمیلی چاپ رسمی</summary>
+              <p className="my-3 text-sm text-zinc-500">تکمیل این اطلاعات اختیاری است. موارد واردنشده در نسخه چاپی خالی می‌مانند.</p>
               <div className="grid gap-3 sm:grid-cols-2">
                 {officialInputs.filter(([key]) => !(key === "studioManager" && config?.identity?.officialManager) && !(key === "license" && config?.identity?.officialLicense)).map(([key,label]) =>
                   key === "photoStaff" || key === "videoStaff" ?
                     <label className="block" key={key}><span className="atelier-label">{label}</span><select className="atelier-input w-full" value={officialDetails[key] || ""} onChange={(e)=>setOfficialDetails(prev=>({...prev,[key]:e.target.value}))}><option value="">در قرارداد نیست</option><option>خانم</option><option>آقا</option></select></label> :
+                    key === "weddingDate" || key === "deliveryDate" ?
+                    <JalaliDatePicker key={key} label={label} value={parseReportDateParam(officialDetails[key] || null)} onChange={(date) => setOfficialDetails(prev => ({...prev, [key]: date ? toJalaliDate(date) : ""}))} /> :
                     <Field key={key} label={label} type={/^(eventEnd|weddingStart|weddingEnd)$/.test(key) ? "time" : "text"} value={officialDetails[key] || ""} onChange={(v)=>setOfficialDetails(prev=>({...prev,[key]:v}))} />
                 )}
               </div>
-            </fieldset>}
+            </details>}
             {fields.length > 0 && (
               <section className="atelier-panel-red p-4">
                 <h3 className="mb-4 text-sm font-black">
@@ -901,6 +936,62 @@ function Field({
       />}
     </div>
   );
+}
+
+function OfficialPresentationEditor({contract, onClose, onSaved}: {
+  contract: {id:string; updatedAt:string; officialSnapshot:OfficialValues}; onClose: () => void; onSaved: () => Promise<void>;
+}) {
+  const [values,setValues] = useState<OfficialValues>({});
+  const [reason,setReason] = useState("");
+  const [review,setReview] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const changed = officialPresentationFields.filter(([key]) =>
+    Object.hasOwn(values,key) && values[key].trim() !== (contract.officialSnapshot[key] ?? ""));
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!changed.length || !reason.trim() || busy) return;
+    if (!review) { setReview(true); return; }
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/atelier/contracts/${encodeURIComponent(contract.id)}/official`, {
+        method:"PATCH", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({revision: contract.updatedAt, confirmed:true, reason,
+          fields: Object.fromEntries(changed.map(([key]) => [key, values[key].trim()]))}),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(result.error || "نسخهٔ رسمی به‌روزرسانی نشد.");
+      atelierToast("اطلاعات نسخهٔ رسمی اصلاح شد.", "success");
+      onClose();
+      await onSaved();
+    } catch (error) {
+      atelierToast(error instanceof Error ? error.message : "اصلاح نسخهٔ رسمی انجام نشد.", "error");
+    } finally { setBusy(false); }
+  };
+  return <AtelierModal title="اصلاح اطلاعات نسخهٔ رسمی" onClose={onClose}>
+    <form className="space-y-4" onSubmit={save}>
+      {review ? <dl className="space-y-3">
+        {changed.map(([key,label]) => <div key={key} className="rounded border border-zinc-500/30 p-3 break-words">
+          <dt className="font-semibold">{label}</dt>
+          <dd>مقدار فعلی {contract.officialSnapshot[key] || "خالی"}</dd>
+          <dd>مقدار پیشنهادی {values[key].trim() || "خالی"}</dd>
+        </div>)}
+      </dl> : <div className="grid gap-3 sm:grid-cols-2">
+        {officialPresentationFields.map(([key,label]) => <label key={key} className="block">
+          <span className="atelier-label">{label}</span>
+          <textarea maxLength={4000} className="atelier-input min-h-16 w-full py-2" value={values[key] ?? contract.officialSnapshot[key] ?? ""}
+            onChange={event => setValues({...values,[key]:event.target.value})} />
+        </label>)}
+      </div>}
+      <Field label="دلیل اصلاح نسخهٔ رسمی" required value={reason} onChange={setReason} disabled={review} />
+      {review && <p className="text-sm">دلیل اصلاح {reason}</p>}
+      <div className="flex flex-wrap gap-2">
+        {review && <button className="atelier-button-secondary" type="button" disabled={busy} onClick={() => setReview(false)}>بازگشت به ویرایش</button>}
+        <button className="atelier-button" type="submit" disabled={!changed.length || !reason.trim() || busy}>
+          {busy ? "در حال ثبت…" : review ? "تأیید و ثبت اصلاح" : "پیش‌نمایش اصلاح"}
+        </button>
+      </div>
+    </form>
+  </AtelierModal>;
 }
 
 function SerialEditor({contract,onClose,onSaved}:{contract:{id:string;officialSerial:string};onClose:()=>void;onSaved:()=>Promise<void>}) {

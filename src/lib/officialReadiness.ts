@@ -1,5 +1,7 @@
 import { officialRange, recordOf, persianDigits } from "./officialContract";
 
+export const officialPageUploadLimit = 1_000_000;
+
 export type OfficialPage = 1 | 2;
 export type OfficialReadiness = {
   installed: boolean;
@@ -23,7 +25,6 @@ export function describeOfficialReadiness(config: unknown, pages: OfficialReadin
   try { range = officialRange(config); } catch { problems.push("بازهٔ شماره‌گذاری معتبر نیست."); }
   if (!range && !problems.includes("بازهٔ شماره‌گذاری معتبر نیست.")) problems.push("بازهٔ چهاررقمی را در تنظیمات ذخیره کنید.");
   if (range && available === 0) problems.push("شماره‌های بازهٔ ذخیره‌شده تمام شده‌اند.");
-  if (missingIdentity.length) problems.push(`مشخصات آتلیه را کامل و ذخیره کنید: ${missingIdentity.join("، ")}.`);
   return { installed: pages.one && pages.two, pages, range, available, missingIdentity, problems, ready: problems.length === 0 };
 }
 

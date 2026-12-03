@@ -18,8 +18,9 @@ import { BackupView } from "@/components/views/BackupView";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { atelierPrompt, atelierToast } from "@/lib/atelierFeedback";
+import { contractCustomerFields, customerFieldTypes, isCustomCustomerField, type ContractCustomerField, type CustomerFieldType } from "@/lib/contractCustomerFields";
 import { normalizeSerial, persianDigits } from "@/lib/officialContract";
-import { readOfficialResponse, type OfficialPage, type OfficialReadiness } from "@/lib/officialReadiness";
+import { officialPageUploadLimit, readOfficialResponse, type OfficialPage, type OfficialReadiness } from "@/lib/officialReadiness";
 
 import { AppearanceSettings } from "./AppearanceSettings";
 
@@ -99,6 +100,7 @@ export function FinalSettingsView() {
       if (tab === "تنظیمات قرارداد") {
         setOfficialSaveState(prev=>({revision:prev.revision+1,ok:true,text:"تنظیمات ذخیره شد. وضعیت ثبت‌شدهٔ چاپ رسمی پایین به‌روز می‌شود."}));
       }
+      if (data.config) setConfig(data.config);
       atelierToast("تنظیمات ذخیره شد.", "success");
     } catch (reason) {
       const message=reason instanceof Error ? reason.message : "ذخیره انجام نشد.";
@@ -178,13 +180,14 @@ export function FinalSettingsView() {
         {tab === "عناوین مراجعات روزانه" && <DailyVisitTitleEditor rows={dailyVisitTitles} reload={load} />}
         {tab === "تنظیمات قرارداد" && (
           <Grid>
+            <ContractCustomerFieldsSettings value={section("contract").customerFields} set={customerFields => patch("contract", {customerFields})} save={save} saving={saving} />
             <OfficialTemplateUpload revision={officialSaveState.revision} inputStart={section("contract").officialStart || ""} inputEnd={section("contract").officialEnd || ""} />
             <Text label="شروع بازهٔ چهاررقمی رسمی (مثلاً ۰۰۰۱)" value={section("contract").officialStart || ""} set={value => patch("contract", { officialStart: value })} />
             <Text label="پایان بازهٔ چهاررقمی رسمی (مثلاً ۰۹۹۹)" value={section("contract").officialEnd || ""} set={value => patch("contract", { officialEnd: value })} />
             <div className="space-y-2 sm:col-span-2">
               <button type="button" className="atelier-button" disabled={saving} onClick={()=>void save()}>{saving?"در حال ذخیرهٔ بازه…":"ذخیرهٔ بازهٔ شماره‌گذاری"}</button>
               {officialSaveState.text && <p role={officialSaveState.ok?"status":"alert"} className={officialSaveState.ok?"text-sm text-emerald-500":"text-sm text-red-500"}>{officialSaveState.text}</p>}
-              <p className="text-sm text-zinc-500">شمارهٔ رسمی فقط هنگام تأیید قرارداد جدید ثبت می‌شود. شمارهٔ داخلی تغییر نمی‌کند.</p>
+              <p className="text-sm text-zinc-500">با آماده بودن قالب و بازه، شمارهٔ رسمی هنگام تأیید صادر می‌شود. مدیر می‌تواند برای قرارداد تأییدشدهٔ واجد شرایط شماره صادر کند.</p>
             </div>
             <Text
               label="پیشوند شماره قرارداد"
@@ -829,6 +832,55 @@ function NumberField({
 }
 
 
+function ContractCustomerFieldsSettings({value, set, save, saving}: {
+  value?: ContractCustomerField[]; set: (fields: ContractCustomerField[]) => void; save: () => Promise<void>; saving: boolean;
+}) {
+  const fields = value ?? contractCustomerFields({});
+  const [preview, setPreview] = useState(false);
+  const edit = (index: number, patch: Partial<ContractCustomerField>) =>
+    set(fields.map((field, position) => position === index ? {...field, ...patch} : field));
+  const move = (index: number, delta: number) => {
+    const next = [...fields];
+    [next[index], next[index + delta]] = [next[index + delta], next[index]];
+    set(next);
+  };
+  return <details className="atelier-panel space-y-3 p-4 sm:col-span-2">
+    <summary className="cursor-pointer font-semibold">فیلدهای اطلاعات مشتری</summary>
+    {fields.map((field, index) => {
+      const custom = isCustomCustomerField(field.key);
+      return <div key={field.key} className="grid gap-2 rounded border border-zinc-500/30 p-3 md:grid-cols-2">
+        <Text label="نام فیلد" value={field.label} set={label => edit(index, {label})} />
+        {custom ? <label className="block"><span className="atelier-label">نوع فیلد</span>
+          <select className="atelier-input w-full" value={field.type} onChange={event => edit(index, {type: event.target.value as CustomerFieldType})}>
+            {Object.entries(customerFieldTypes).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
+          </select>
+        </label> : <span className="self-center text-sm">نوع فیلد {field.type === "email" ? "ایمیل" : customerFieldTypes[field.type]}</span>}
+        {custom && field.type === "select" && <Text label="گزینه‌ها با ویرگول فارسی" value={field.options.join("،")} set={text => edit(index, {options: text.split("،")})} />}
+        <div className="flex flex-wrap gap-3 text-sm md:col-span-2">
+          <label><input type="checkbox" checked={field.visible} onChange={event => edit(index, {visible: event.target.checked, required: event.target.checked && field.required})} /> نمایش در فرم</label>
+          <label><input type="checkbox" checked={field.required && field.visible} disabled={!field.visible} onChange={event => edit(index, {required: event.target.checked})} /> الزامی برای تأیید</label>
+          {field.key === "address" && <label><input type="checkbox" checked={field.print} onChange={event => edit(index, {print: event.target.checked})} /> چاپ در قرارداد رسمی</label>}
+          <button type="button" className="atelier-button-secondary" disabled={index === 0} onClick={() => move(index, -1)} aria-label={`انتقال ${field.label} به بالا`}>بالا</button>
+          <button type="button" className="atelier-button-secondary" disabled={index === fields.length - 1} onClick={() => move(index, 1)} aria-label={`انتقال ${field.label} به پایین`}>پایین</button>
+        </div>
+      </div>;
+    })}
+    {preview && <ul className="grid gap-2 p-3 sm:grid-cols-2">
+      {fields.filter(field => field.visible).map(field => <li key={field.key}>{field.label}{field.required && " (الزامی برای تأیید)"}</li>)}
+    </ul>}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="atelier-button-secondary" disabled={fields.length >= 60} onClick={() =>
+        set([...fields, {key: `customer_${crypto.randomUUID().replace(/-/g, "")}`, label: "", type: "text", visible: true, required: false, print: false, options: []}])
+      }>افزودن فیلد</button>
+      <button type="button" className="atelier-button-secondary" onClick={() => setPreview(!preview)}>{preview ? "بستن پیش‌نمایش" : "پیش‌نمایش فرم"}</button>
+      <button type="button" className="atelier-button-secondary" onClick={() => set([
+        ...contractCustomerFields({}), ...fields.filter(field => isCustomCustomerField(field.key) && field.label.trim()).map(field => ({...field, visible: false, required: false})),
+      ])}>بازگردانی پیش‌فرض‌ها</button>
+      <button type="button" className="atelier-button" disabled={saving} onClick={() => void save()}>{saving ? "در حال ذخیره…" : "ذخیرهٔ فیلدهای مشتری"}</button>
+    </div>
+  </details>;
+}
+
 const officialTemplateUrl = "/api/atelier/settings/official-template";
 
 function OfficialTemplateUpload({revision,inputStart,inputEnd}:{revision:number;inputStart:string;inputEnd:string}) {
@@ -851,7 +903,7 @@ function OfficialTemplateUpload({revision,inputStart,inputEnd}:{revision:number;
     const file=picked[page];
     if(!file||busy)return;
     const message=(text:string,ok:boolean)=>setMessages(prev=>({...prev,[page]:{text,ok}}));
-    if(file.size>900_000){message("فایل اصلی این صفحه را انتخاب کنید؛ حداکثر حجم ۹۰۰ کیلوبایت است.",false);return;}
+    if(file.size>officialPageUploadLimit){message("فایل اصلی این صفحه را انتخاب کنید. حداکثر حجم هر صفحه یک مگابایت است.",false);return;}
     latestRequest.current+=1;
     setBusy(page);
     message("در حال ارسال فایل و بررسی سرور…",true);
@@ -898,6 +950,7 @@ function OfficialTemplateUpload({revision,inputStart,inputEnd}:{revision:number;
       </strong>
       {server?.range && <p className="text-sm">بازهٔ تأییدشدهٔ سرور: {persianDigits(server.range.start)} تا {persianDigits(server.range.end)}{server.available!==null&&` · ${server.available.toLocaleString("fa-IR")} شماره باقی مانده`}</p>}
       {dirty && <p className="text-sm text-amber-600">تغییر بازه هنوز ذخیره نشده است.</p>}
+      {!!server?.missingIdentity.length && <p className="text-sm text-zinc-500">مشخصات خالی آتلیه در چاپ خالی می‌ماند. {server.missingIdentity.join("، ")}</p>}
       {!!server?.problems.length && <ul className="list-disc space-y-1 pr-5 text-sm">{server.problems.map(problem=><li key={problem}>{problem}</li>)}</ul>}
       {server?.ready&&!dirty&&!readError && <p className="text-sm">یک پیش‌قرارداد کامل را تأیید کنید. در «قراردادهای تأییدشده» دکمهٔ «چاپ قرارداد رسمی A3» فعال می‌شود.</p>}
       <button type="button" className="atelier-button-secondary" disabled={busy!==null} onClick={()=>setRetry(x=>x+1)}>بازخوانی وضعیت از سرور</button>

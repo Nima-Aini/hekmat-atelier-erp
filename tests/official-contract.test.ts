@@ -6,8 +6,9 @@ import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
-import { employees, studioProjectTypes, studioInstallments, auditLogs } from "@/db/schema";
-import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial } from "@/services/studio/finalWorkflow";
+import { employees, studioProjectTypes, studioInstallments, auditLogs, accounts, invoices, payments } from "@/db/schema";
+import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract, correctOfficialPresentation, updateContract } from "@/services/studio/finalWorkflow";
+import { contractCustomerFields } from "@/lib/contractCustomerFields";
 import { officialRange, persianDigits } from "@/lib/officialContract";
 import { renderOfficialContract } from "@/lib/officialContractPrint";
 import { toJalaliDate } from "@/lib/dateUtils";
@@ -42,7 +43,7 @@ describe("official Fardis contracts",()=>{
   });
   const draft=(n:string, input:unknown)=>createPendingContract(actor,{
     idempotencyKey:randomUUID(),projectTypeId,customerName:"مشتری آزمایشی",mobile:`090500000${n}`,
-    customerDetails:{address:"کرج، خیابان نمونه"},contractDate:new Date("2035-06-01T10:00:00Z"),programDate:new Date("2035-06-20T08:30:00Z"),
+    contractDate:new Date("2035-06-01T10:00:00Z"),programDate:new Date("2035-06-20T08:30:00Z"),
     executionLocation:"تالار نمونه",items:[{title:"عکاسی و تصویربرداری",unitPrice:10_000_000}],officialDetails:input,
   });
   it("normalizes the exact four digit range and leaves legacy settings alone",()=>{
@@ -51,28 +52,103 @@ describe("official Fardis contracts",()=>{
     expect(officialRange({contract:{officialStart:"٠٠١٧",officialEnd:"۰۰۲۰"}})).toEqual({start:"0017",end:"0020"});
     expect(()=>officialRange({contract:{officialStart:"17",officialEnd:"0020"}})).toThrow();
   });
-  it("blocks incomplete drafts before invoice or serial, allocates uniquely, persists snapshots and preserves retired serials",async()=>{
+  it("approves without a template, preserves real installments and allows idempotent serial recovery",async()=>{
     const [bad,a,b,c] = await Promise.all([draft("01",{}),draft("02",details),draft("03",details),draft("04",details)]);
     expect(a.officialSerial).toBeNull();
-    await expect(approveContract(actor,bad.id)).rejects.toThrow("نوع مراسم");
     delete process.env.ATELIER_OFFICIAL_TEMPLATE_DIR;
-    await expect(approveContract(actor,a.id)).rejects.toThrow("قالب خصوصی");
+    const ordinary = await approveContract(actor,bad.id);
+    expect(ordinary).toMatchObject({ status: "signed", officialSerial: null });
+    expect(ordinary.invoiceId).toBeTruthy();
     process.env.ATELIER_OFFICIAL_TEMPLATE_DIR=fixtureDir;
     const [aa,bb]=await Promise.all([approveContract(actor,a.id),approveContract(actor,b.id)]);
     expect([aa.officialSerial,bb.officialSerial].sort()).toEqual(["0017","0018"]);
-    expect(aa.officialSnapshot).toMatchObject({studioName:"آتلیه آزمایشی",totalNumber:"۱۰۰٬۰۰۰٬۰۰۰",photoNumber:"۶۰٬۰۰۰٬۰۰۰",firstNumber:"۳۰٬۰۰۰٬۰۰۰",secondNumber:"۵۰٬۰۰۰٬۰۰۰"});
+    expect(aa.officialSnapshot).toMatchObject({studioName:"آتلیه آزمایشی",totalNumber:"۱۰۰٬۰۰۰٬۰۰۰",photoNumber:"۶۰٬۰۰۰٬۰۰۰",customerAddress:""});
     expect((await approveContract(actor,aa.id)).officialSerial).toBe(aa.officialSerial);
+    const correction = {revision:aa.updatedAt.toISOString(), confirmed:true, reason:"اصلاح نگارشی",fields:{eventVenue:"تالار جدید",totalNumber:"۱"}};
+    await expect(correctOfficialPresentation(actor,aa.id,{...correction,confirmed:false})).rejects.toThrow("تأیید");
+    await expect(correctOfficialPresentation(actor,aa.id,correction)).resolves.toEqual({serial:aa.officialSerial});
+    await expect(correctOfficialPresentation(actor,aa.id,{...correction,revision:"قديمي"})).rejects.toThrow("به‌روزرسانی");
+    expect(await approveContract(actor,aa.id)).toMatchObject({
+      invoiceId:aa.invoiceId, officialSerial:aa.officialSerial,
+      officialSnapshot:{eventVenue:"تالار جدید",totalNumber:"۱۰۰٬۰۰۰٬۰۰۰"},
+    });
     const plan=await db.select().from(studioInstallments).where(eq(studioInstallments.contractId,aa.id));
-    expect(plan.map(p=>Number(p.amount)).sort((x,y)=>x-y)).toEqual([2000000,3000000,5000000]);
+    expect(plan).toHaveLength(0);
+    expect(aa.officialSnapshot?.firstNumber).toBeUndefined();
+    expect(aa.officialSnapshot?.printWarnings).toContain("شرایط پیش‌چاپ‌شده");
     await expect(changeOfficialContractSerial(actor,aa.id,bb.officialSerial,"آزمون شماره تکراری")).rejects.toThrow("قبلاً");
     await expect(changeOfficialContractSerial(actor,aa.id,"۰۰۱۹","اصلاح آزمایشی")).resolves.toEqual({serial:"0019"});
     await expect(changeOfficialContractSerial(actor,aa.id,aa.officialSerial,"شمارهٔ بازنشسته")).rejects.toThrow("قبلاً");
-    await expect(approveContract(actor,c.id)).rejects.toThrow("تمام شده");
+    expect(await approveContract(actor,c.id)).toMatchObject({status:"signed",officialSerial:null});
+    const settings = await getAtelierConfig();
+    await saveAtelierConfig(actor, {...settings,contract:{officialStart:"0020",officialEnd:"0020"}});
+    const issued = await issueApprovedOfficialContract(actor,bad.id);
+    expect(issued).toEqual({serial:"0020"});
+    expect(await issueApprovedOfficialContract(actor,bad.id)).toEqual(issued);
+    expect((await approveContract(actor,bad.id)).invoiceId).toBe(ordinary.invoiceId);
     const log=await db.select().from(auditLogs).where(and(eq(auditLogs.action,"ATELIER_OFFICIAL_SERIAL_CHANGED"),eq(auditLogs.entityId,aa.id)));
     expect(log).toHaveLength(1);
     const duplicate=await db.execute(sql`SELECT count(*)::int AS n FROM atelier_official_serial_history WHERE contract_id = ${aa.id}::uuid`);
     expect(duplicate.rows[0].n).toBe(2);
   });
+  it("enforces visible required customer fields at approval and preserves hidden custom values", async () => {
+    const config = await getAtelierConfig();
+    const key = "customer_00000000000000000000000000000001";
+    const contract = { officialStart: "0030", officialEnd: "0035" };
+    const custom = { key, label: "شیوهٔ ارتباط", type: "select", options: ["پیامک", "تماس"], visible: true, required: true };
+    const fields = contractCustomerFields({}).map(field => field.key === "address"
+      ? { ...field, label: "نشانی پرونده", required: true, visible: false }
+      : field);
+    await saveAtelierConfig(actor, {...config, contract: {...contract, customerFields:[...fields, custom]}});
+    const pending = await draft("05", {});
+    await expect(approveContract(actor,pending.id)).rejects.toThrow("شیوهٔ ارتباط");
+    const updated = await updateContract(actor,pending.id,{customerDetails:{[key]:"پیامک",address:"نباید ذخیره شود"}});
+    expect(updated.customerDetails).toMatchObject({ address:null, [key]:"پیامک" });
+    await saveAtelierConfig(actor, {...config, contract: {...contract, customerFields:[...fields, {...custom,label:"راه تماس",visible:false}]}});
+    const hidden = await updateContract(actor,pending.id,{customerDetails:{[key]:"",address:"نباید ذخیره شود"}});
+    expect(hidden.customerDetails).toMatchObject({ address:null, [key]:"پیامک" });
+    await saveAtelierConfig(actor, {...config, contract: {...contract, customerFields:[...fields, {...custom,label:"راه تماس"}]}});
+    expect(await approveContract(actor,pending.id)).toMatchObject({ status:"signed", customerDetails:{[key]:"پیامک"} });
+    await saveAtelierConfig(actor, {...config, contract: {...contract, customerFields: [...fields.map(field =>
+      field.key === "address" ? {...field, visible:true,required:true} : field), {...custom,visible:false}]}});
+    await expect(approveContract(actor,pending.id)).resolves.toMatchObject({status:"signed"});
+    await expect(approveContract(actor,(await draft("06", {})).id)).rejects.toThrow("نشانی پرونده");
+  });
+
+  it("posts a 25% receipt and three actual installments for a same-day overnight contract", async () => {
+    const config = await getAtelierConfig();
+    await saveAtelierConfig(actor, {...config, contract: {...(config.contract as object), officialStart:"0040",officialEnd:"0042",
+      customerFields: contractCustomerFields({})}});
+    const contractDate = new Date("2035-09-10T16:30:00Z");
+    const dates = ["2035-09-10T17:00:00.000Z", "2035-09-14T05:30:00.000Z", "2035-09-20T05:30:00.000Z"];
+    const draft = await createPendingContract(actor,{
+      idempotencyKey:randomUUID(), projectTypeId, customerName:"مشتری شبانه", mobile:"09050000007",
+      contractDate, programDate:contractDate, executionLocation:"تالار",
+      items:[{title:"عکاسی",unitPrice:10_000_000}], officialDetails:{eventEnd:"۰۲:۰۰",weddingType:"عقد",overtime:"۰"},
+      proposedPaymentPlan:{expectedDeposit:"2500000.00",dueDates:dates},
+    });
+    const [account] = await db.insert(accounts).values({code:`OFFICIAL-${randomUUID()}`,name:"صندوق آزمایش قرارداد رسمی",type:"cash"}).returning();
+    const approved = await approveContract(actor,draft.id,{
+      expectedRevision:draft.updatedAt.toISOString(), receipt:{amount:"2500000.00",accountId:account.id,method:"cash"},
+    });
+    if (!approved.invoiceId) throw new Error("Missing test invoice");
+    const [invoice] = await db.select().from(invoices).where(eq(invoices.id,approved.invoiceId));
+    expect(invoice.balanceDue).toBe("7500000.00");
+    expect((await approveContract(actor,draft.id)).invoiceId).toBe(approved.invoiceId);
+    const receipts = await db.select().from(payments).where(eq(payments.invoiceId,approved.invoiceId));
+    expect(receipts.map(receipt => receipt.amount)).toEqual(["2500000.00"]);
+    expect(approved.officialSnapshot).toMatchObject({eventEnd:"02:00", weddingType:"عقد",overtimeNumber:"۰"});
+    expect(approved.officialSnapshot?.printWarnings).toContain("پایان مراسم در روز بعد است.");
+    expect(approved.officialSnapshot?.printWarnings).toContain("برنامه پرداخت این قرارداد");
+    for (const slot of ["firstNumber", "secondNumber", "balanceNumber", "firstDate", "secondDate", "balanceDate"]) {
+      expect(approved.officialSnapshot?.[slot]).toBeUndefined();
+    }
+    const rows = await db.select().from(studioInstallments).where(eq(studioInstallments.contractId,draft.id));
+    expect(rows.sort((a,b) => a.position - b.position).map(row => [row.amount,row.dueDate.toISOString()])).toEqual([
+      ["2500000.00",dates[0]], ["2500000.00",dates[1]], ["2500000.00",dates[2]],
+    ]);
+  });
+
   it("renders two interactive A3 sheets, encodes hostile input as inert text and keeps serial read-only",()=>{
     const html=renderOfficialContract({customerName:"<script>alert(1)</script>",contractDate:"۱۴۰۵/۰۹/۱۲"},"0017",["AA==","BB=="]);
     expect(html.match(/class="paper"/g)).toHaveLength(2);

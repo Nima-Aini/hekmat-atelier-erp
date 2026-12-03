@@ -1,8 +1,9 @@
+import { contractCustomerFields, financialCustomerField, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
 import { readOfficialTemplate } from "./officialTemplate";
 import { checkedOfficialInput, checkedOfficialRange, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
-import { normalizeSerial } from "@/lib/officialContract";
+import { normalizeSerial, officialPresentationFields, recordOf } from "@/lib/officialContract";
 import crypto from "node:crypto";
-import { parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
+import { moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import { saveContractInstallments } from "./financeCenter";
 import { normalizeDailyVisitOptions, resolveDailyVisitItem } from "@/lib/dailyVisitItems";
 import {
@@ -37,6 +38,7 @@ import {
   studioCalendarEvents,
   studioContractItems,
   studioContracts,
+  studioInstallments,
   studioCustomers,
   studioDailyVisits,
   studioDailyVisitPersonnel,
@@ -165,11 +167,21 @@ type CustomerDetails = Partial<Record<CustomerDetailTextField, string | null>> &
   paymentTermsDays?: number | null;
   creditLimit?: string | null;
 };
-function parseCustomerDetails(value: unknown): CustomerDetails {
+function parseCustomerDetails(value: unknown, config: unknown): CustomerDetails & Record<string, unknown> {
   if (value === undefined || value === null) return {};
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError(400, "اطلاعات مشتری معتبر نیست.");
-  const raw = value as Record<string, unknown>;
-  const details: CustomerDetails = {};
+  const source = value as Record<string, unknown>;
+  const fields = contractCustomerFields(config).filter(field => field.visible);
+  const raw = Object.fromEntries(fields.filter(field => Object.hasOwn(source, field.key)).map(field => [field.key, source[field.key]]));
+  const details: CustomerDetails & Record<string, unknown> = {};
+  for (const field of fields) {
+    if (!isCustomCustomerField(field.key) || !Object.hasOwn(raw, field.key)) continue;
+    try {
+      details[field.key] = normalizeCustomCustomerValue(field, raw[field.key]);
+    } catch (error) {
+      throw new ApiError(422, (error as Error).message);
+    }
+  }
   for (const key of customerDetailTextFields) if (Object.hasOwn(raw, key)) details[key] = cleanText(raw[key], key, false, 2000);
   for (const key of ["latitude", "longitude"] as const) if (Object.hasOwn(raw, key)) {
     const text = cleanText(raw[key], key, false, 30);
@@ -202,7 +214,7 @@ function parseCustomerDetails(value: unknown): CustomerDetails {
   if (Object.hasOwn(raw, "creditLimit")) details.creditLimit = raw.creditLimit === null || raw.creditLimit === "" ? null : decimal(raw.creditLimit, "سقف اعتبار", 2);
   return details;
 }
-async function applyCustomerDetails(tx: Transaction, baseId: string, studioId: string, details: CustomerDetails) {
+async function applyCustomerDetails(tx: Transaction, baseId: string, studioId: string, details: CustomerDetails & Record<string, unknown>) {
   const base: Partial<typeof customers.$inferInsert> = { updatedAt: new Date() };
   const studio: Partial<typeof studioCustomers.$inferInsert> = { updatedAt: new Date() };
   for (const key of ["phone", "email", "storeName", "city", "region", "postalCode", "address", "customerNotes"] as const) {
@@ -214,6 +226,17 @@ async function applyCustomerDetails(tx: Transaction, baseId: string, studioId: s
   for (const key of ["groomName", "brideName", "contactPersonRole", "anniversaryDate", "socialMedia", "referrer", "socialConsent", "vipLevel"] as const) if (details[key] !== undefined) studio[key] = details[key] as never;
   if (details.specialPreferences !== undefined) studio.specialPreferences = details.specialPreferences;
   if (details.studioNotes !== undefined) studio.notes = details.studioNotes;
+  const custom = Object.entries(details).filter(([key]) => isCustomCustomerField(key));
+  if (custom.length) {
+    const [existing] = await tx.select({ values: studioCustomers.contractFieldValues }).from(studioCustomers)
+      .where(eq(studioCustomers.id, studioId)).for("update").limit(1);
+    const values = { ...existing?.values };
+    for (const [key, value] of custom) {
+      if (value === null) delete values[key];
+      else if (typeof value === "boolean" || typeof value === "string") values[key] = value;
+    }
+    studio.contractFieldValues = values;
+  }
   if (Object.keys(base).length > 1) await tx.update(customers).set(base).where(eq(customers.id, baseId));
   if (Object.keys(studio).length > 1) await tx.update(studioCustomers).set(studio).where(eq(studioCustomers.id, studioId));
 }
@@ -222,6 +245,9 @@ async function assertSharedCustomerEditScope(tx: Transaction, actor: EmployeeCon
   if (actor.permissions.has("*")) return;
   const projects = await tx.select({ projectId: studioProjects.projectId })
     .from(studioProjects).where(eq(studioProjects.studioCustomerId, studioId));
+  if (financial && !projects.length && !await canAccessPermission(actor, "studio.finance.manage")) {
+    throw new ApiError(403, "ویرایش اطلاعات مالی پروندهٔ مشتری به دسترسی مالی نیاز دارد.");
+  }
   const projectIds = [...new Set(projects.flatMap(project => project.projectId ? [project.projectId] : []))];
   const assignments = projectIds.length ? await tx.select({ projectId: employeeProjectAssignments.projectId, permissionSet: employeeProjectAssignments.permissionSet })
     .from(employeeProjectAssignments)
@@ -445,7 +471,6 @@ export async function createPendingContract(
   assertUuid(projectTypeId);
   const customerName = cleanText(value.customerName, "نام مشتری", true, 180)!;
   const mobile = cleanPhone(value.mobile);
-  const customerDetails = parseCustomerDetails(value.customerDetails);
   const contractDate = validDate(
     value.contractDate,
     "تاریخ ثبت قرارداد",
@@ -488,6 +513,7 @@ export async function createPendingContract(
       .where(eq(studioContracts.idempotencyKey, idempotencyKey))
       .limit(1);
     if (prior) return getContractById(prior.id, tx);
+    const customerDetails = parseCustomerDetails(value.customerDetails, await lockedOfficialConfig(tx));
     const [type] = await tx
       .select()
       .from(studioProjectTypes)
@@ -574,6 +600,7 @@ export async function createPendingContract(
         projectTypeId,
         typeMetadata: {
           ...providedMetadata,
+          __officialIssuancePending: false,
           __paymentPlan: proposedPaymentPlan,
           __fieldLabels: Object.fromEntries(projectFields.map(field => [field.key, field.label])),
           __fieldDefinitions: projectFields,
@@ -710,16 +737,40 @@ export async function approveContract(
       if (!plan || plan.expectedDeposit !== receipt.amount) throw new ApiError(409, "مبلغ ثبت دریافت با بیعانهٔ موردانتظار یکسان نیست.");
     }
     const postedDeposit = receipt?.amount ?? contract.depositAmount;
+    const schedule = splitInstallments(contract.totalAmount, postedDeposit, plan?.dueDates ?? []);
     const config = await lockedOfficialConfig(tx);
-    const range = checkedOfficialRange(config);
-    const official = range ? prepareOfficialContract({
-      details: contract.officialDetails, config, customerName: project.customerName, customerMobile: project.customerMobile,
-      customerAddress: project.customerAddress, contractDate: contract.contractDate, programDate: contract.programDate,
-      venue: contract.executionLocation, amount: contract.totalAmount, paid: postedDeposit, plan,
-    }) : null;
-    if (range) await readOfficialTemplate(tx);
-    const officialSerial = range ? await reserveOfficialSerial(tx, contractId, range) : null;
-    const schedule = official?.schedule ?? splitInstallments(contract.totalAmount, postedDeposit, plan?.dueDates ?? []);
+    const customerFields = contractCustomerFields(config);
+    const canEditCustomer = await canAccessPermission(actor, "studio.contract.edit", project.coreProjectId);
+    if (canEditCustomer) {
+      const current = await getContractById(contractId, tx);
+      const values = recordOf(current.customerDetails);
+      const canEditFinance = await canAccessPermission(actor, "studio.finance.manage", project.coreProjectId);
+      for (const field of customerFields) {
+        if (!field.required || !field.visible || (financialCustomerField(field.key) && !canEditFinance)) continue;
+        if (values[field.key] === undefined || values[field.key] === null || String(values[field.key]).trim() === "") {
+          throw new ApiError(422, `در «اطلاعات پرونده مشتری»، «${field.label}» را تکمیل و پیش‌قرارداد را ذخیره کنید.`);
+        }
+      }
+    }
+    let officialSerial: string | null = null;
+    let officialSnapshot: ReturnType<typeof prepareOfficialContract> | null = null;
+    try {
+      const range = checkedOfficialRange(config);
+      if (range) {
+        await readOfficialTemplate(tx);
+        const snapshot = prepareOfficialContract({
+          details: contract.officialDetails, config, customerName: project.customerName, customerMobile: project.customerMobile,
+          customerAddress: customerFields.find(field => field.key === "address")?.print ? project.customerAddress : null, contractDate: contract.contractDate, programDate: contract.programDate,
+          venue: contract.executionLocation, amount: contract.totalAmount,
+          paid: postedDeposit, plan, installments: schedule,
+        });
+        officialSerial = await reserveOfficialSerial(tx, contractId, range);
+        officialSnapshot = snapshot;
+      }
+    } catch (error) {
+      if (!(error instanceof ApiError) || !["OFFICIAL_RANGE_INVALID", "OFFICIAL_RANGE_EXHAUSTED",
+        "OFFICIAL_TEMPLATE_UNAVAILABLE", "OFFICIAL_TEMPLATE_INVALID"].includes(error.code ?? "")) throw error;
+    }
     const invoice = await createInvoice(
       {
         requestKey: `final-contract:${contract.id}`,
@@ -775,7 +826,8 @@ export async function approveContract(
         depositAmount: postedDeposit,
         status: CONTRACT_APPROVED,
         officialSerial,
-        officialSnapshot: official?.snapshot ?? null,
+        officialSnapshot,
+        typeMetadata: { ...metadata, __officialIssuancePending: !officialSerial },
         financialStatus: "posted",
         approvedAt,
         approvedById: actor.employeeId,
@@ -783,8 +835,8 @@ export async function approveContract(
       })
       .where(eq(studioContracts.id, contractId));
     if (schedule.length) {
-      if (Number(invoice.balanceDue) !== Number(contract.totalAmount) - Number(postedDeposit) &&
-          Math.round(Number(invoice.balanceDue) * 100) !== Math.round(Number(contract.totalAmount) * 100) - Math.round(Number(postedDeposit) * 100)) throw new ApiError(409, "ماندهٔ فاکتور با برنامهٔ اقساط یکسان نیست.");
+      if (moneyUnits(invoice.balanceDue, "ماندهٔ فاکتور") !==
+          moneyUnits(contract.totalAmount, "جمع قرارداد") - moneyUnits(postedDeposit, "وجه دریافتی")) throw new ApiError(409, "ماندهٔ فاکتور با برنامهٔ اقساط یکسان نیست.");
       await saveContractInstallments(actor, contractId, schedule, tx);
     }
     await tx
@@ -858,6 +910,90 @@ export async function approveContract(
   });
 }
 
+export async function issueApprovedOfficialContract(actor: EmployeeContext, contractId: string) {
+  assertUuid(contractId);
+  if (!await canAccessPermission(actor, "admin.settings")) throw new ApiError(403, "صدور شمارهٔ رسمی به دسترسی مدیر نیاز دارد.");
+  return db.transaction(async tx => {
+    const [contract] = await tx.select().from(studioContracts).where(eq(studioContracts.id, contractId)).for("update").limit(1);
+    if (!contract) throw new ApiError(404, "قرارداد یافت نشد.");
+    if (contract.status !== CONTRACT_APPROVED || !contract.invoiceId) {
+      throw new ApiError(409, "صدور شمارهٔ رسمی به قرارداد تأییدشده نیاز دارد.");
+    }
+    if (contract.officialSerial && contract.officialSnapshot) return { serial: contract.officialSerial };
+    const metadata = recordOf(contract.typeMetadata);
+    if (contract.officialSerial || contract.officialSnapshot || metadata.__officialIssuancePending !== true) {
+      throw new ApiError(409, "صدور شماره برای این قرارداد قدیمی یا دارای سابقهٔ رسمی نیاز به بررسی مدیر سامانه دارد.");
+    }
+    const config = await lockedOfficialConfig(tx);
+    const range = checkedOfficialRange(config);
+    if (!range) throw new ApiError(422, "بازهٔ شمارهٔ رسمی را در تنظیمات قرارداد ذخیره کنید.");
+    await readOfficialTemplate(tx);
+    const [customer] = await tx.select({ name: customers.name, mobile: customers.mobile, address: customers.address })
+      .from(studioProjects)
+      .innerJoin(studioCustomers, eq(studioCustomers.id, studioProjects.studioCustomerId))
+      .innerJoin(customers, eq(customers.id, studioCustomers.customerId))
+      .where(eq(studioProjects.id, contract.studioProjectId)).limit(1);
+    if (!customer) throw new ApiError(409, "پروندهٔ مشتری قرارداد یافت نشد.");
+    const installments = await tx.select({ amount: studioInstallments.amount, dueDate: studioInstallments.dueDate })
+      .from(studioInstallments).where(eq(studioInstallments.contractId, contractId)).orderBy(asc(studioInstallments.position));
+    const snapshot = prepareOfficialContract({
+      details: contract.officialDetails, config, customerName: customer.name, customerMobile: customer.mobile,
+      customerAddress: contractCustomerFields(config).find(field => field.key === "address")?.print ? customer.address : null, contractDate: contract.contractDate, programDate: contract.programDate,
+      venue: contract.executionLocation,
+      amount: contract.totalAmount, paid: contract.depositAmount,
+      plan: metadata.__paymentPlan ? parseContractPlan(metadata.__paymentPlan, contract.totalAmount) : null,
+      installments,
+    });
+    const serial = await reserveOfficialSerial(tx, contractId, range);
+    await tx.update(studioContracts).set({
+      officialSerial: serial, officialSnapshot: snapshot, updatedAt: new Date(),
+      typeMetadata: { ...metadata, __officialIssuancePending: false },
+    }).where(eq(studioContracts.id, contractId));
+    await logAuditEvent("ATELIER_OFFICIAL_CONTRACT_ISSUED", "studio_contract", contractId, { serial },
+      { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
+    return { serial };
+  });
+}
+
+export async function correctOfficialPresentation(actor: EmployeeContext, contractId: string, input: unknown) {
+  assertUuid(contractId);
+  if (!await canAccessPermission(actor, "admin.settings")) {
+    throw new ApiError(403, "اصلاح نسخهٔ رسمی به دسترسی مدیر نیاز دارد.");
+  }
+  const body = recordOf(input);
+  const note = cleanText(body.reason, "دلیل اصلاح نسخهٔ رسمی", true, 250);
+  if (typeof body.revision !== "string" || body.confirmed !== true) {
+    throw new ApiError(422, "پیش‌نمایش اصلاح را بررسی و تأیید کنید.");
+  }
+  const candidates = recordOf(body.fields);
+  return db.transaction(async tx => {
+    const [contract] = await tx.select().from(studioContracts).where(eq(studioContracts.id, contractId)).for("update").limit(1);
+    if (!contract?.officialSerial || !contract.officialSnapshot || contract.status !== CONTRACT_APPROVED) {
+      throw new ApiError(409, "نسخهٔ رسمی صادرشده برای اصلاح در دسترس نیست.");
+    }
+    if (contract.updatedAt.toISOString() !== body.revision) {
+      throw new ApiError(409, "قرارداد پس از باز شدن فرم تغییر کرده است. فهرست را به‌روزرسانی و دوباره بررسی کنید.");
+    }
+    const snapshot = { ...contract.officialSnapshot };
+    const changed: string[] = [];
+    for (const [key,label] of officialPresentationFields) {
+      if (!Object.hasOwn(candidates,key)) continue;
+      if (typeof candidates[key] !== "string") throw new ApiError(422, `مقدار «${label}» معتبر نیست.`);
+      const next = cleanText(candidates[key], label, false, 4000) ?? "";
+      if (next === (snapshot[key] ?? "")) continue;
+      snapshot[key] = next;
+      changed.push(key);
+    }
+    if (!changed.length) return { serial: contract.officialSerial };
+    await tx.update(studioContracts).set({ officialSnapshot: snapshot, updatedAt: new Date() })
+      .where(eq(studioContracts.id, contractId));
+    await logAuditEvent("ATELIER_OFFICIAL_PRESENTATION_CORRECTED", "studio_contract", contractId,
+      { serial: contract.officialSerial, fields: changed, reason: note },
+      { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
+    return { serial: contract.officialSerial };
+  });
+}
+
 export async function changeOfficialContractSerial(actor: EmployeeContext, contractId: string, value: unknown, reason: unknown) {
   assertUuid(contractId);
   const note = cleanText(reason, "دلیل تغییر شماره", true, 250);
@@ -889,7 +1025,9 @@ export async function getContractById(
     .from(studioCustomers).innerJoin(customers, eq(customers.id, studioCustomers.customerId))
     .where(eq(studioCustomers.id, row.customer.studioCustomerId)).limit(1);
   const c = profile?.base, s = profile?.studio;
-  return { ...row, customerDetails: c && s ? {
+  return { ...row, customerDetails: {
+    ...s?.contractFieldValues,
+    ...(c && s ? {
     phone: c.phone, email: c.email, storeName: c.storeName, city: c.city,
     region: c.region, postalCode: c.postalCode, address: c.address,
     latitude: c.latitude, longitude: c.longitude,
@@ -899,7 +1037,8 @@ export async function getContractById(
     specialPreferences: s.specialPreferences,
     customerNotes: c.notes, studioNotes: s.notes,
     paymentTermsDays: c.paymentTermsDays, creditLimit: c.creditLimit,
-  } : {} };
+    } : {}),
+  } };
 }
 
 async function getContractRecords(ids: string[], client: typeof db | Transaction = db) {
@@ -1051,6 +1190,8 @@ export async function updateContract(
     const patch: Partial<typeof studioContracts.$inferInsert> = {
       updatedAt: new Date(),
     };
+    const parsedDetails = value.customerDetails === undefined ? {} :
+      parseCustomerDetails(value.customerDetails, await lockedOfficialConfig(tx));
     if (value.customerName !== undefined || value.mobile !== undefined || value.customerDetails !== undefined) {
       const [identity] = await tx
         .select({ customerId: customers.id, studioCustomerId: studioCustomers.id })
@@ -1060,7 +1201,6 @@ export async function updateContract(
         .where(eq(studioProjects.id, current.studioProjectId))
         .limit(1);
       if (!identity) throw new ApiError(422, "اتصال مشتری قرارداد کامل نیست.");
-      const parsedDetails = parseCustomerDetails(value.customerDetails);
       await assertSharedCustomerEditScope(tx, actor, identity.studioCustomerId, Object.hasOwn(parsedDetails, "paymentTermsDays") || Object.hasOwn(parsedDetails, "creditLimit"));
       const customerPatch: Partial<typeof customers.$inferInsert> = { updatedAt: new Date() };
       if (value.customerName !== undefined) customerPatch.name = cleanText(value.customerName, "نام مشتری", true, 180)!;
@@ -1097,7 +1237,7 @@ export async function updateContract(
         !Array.isArray(value.typeMetadata)
           ? (value.typeMetadata as Record<string, unknown>)
           : {};
-      const { paymentDraft: _ignoredPaymentDraft, __paymentPlan: _ignoredPaymentPlan, __customerEnteredKeys: _ignoredCustomerKeys, __fieldDefinitions: _ignoredFieldDefinitions, __fieldLabels: _ignoredFieldLabels, ...editableMetadata } = nextMetadata;
+      const { paymentDraft: _ignoredPaymentDraft, __paymentPlan: _ignoredPaymentPlan, __customerEnteredKeys: _ignoredCustomerKeys, __fieldDefinitions: _ignoredFieldDefinitions, __fieldLabels: _ignoredFieldLabels, __officialIssuancePending: _ignoredOfficialIssuancePending, ...editableMetadata } = nextMetadata;
       const [projectType] = current.projectTypeId ? await tx.select({ fieldSchema: studioProjectTypes.fieldSchema }).from(studioProjectTypes).where(eq(studioProjectTypes.id, current.projectTypeId)).limit(1) : [];
       const currentMetadata = (current.typeMetadata || {}) as Record<string, unknown>;
       const activeFields = projectType ? normalizeProjectFields(projectType.fieldSchema) : [];
@@ -1112,7 +1252,7 @@ export async function updateContract(
         ...editableMetadata,
         __fieldDefinitions: historicalFields.length ? historicalFields : activeFields,
         __fieldLabels: currentMetadata.__fieldLabels || Object.fromEntries((historicalFields.length ? historicalFields : activeFields).map(field => [field.key, field.label])),
-        __customerEnteredKeys: [...new Set([...previousEnteredKeys, ...Object.keys(parseCustomerDetails(value.customerDetails))])],
+        __customerEnteredKeys: [...new Set([...previousEnteredKeys, ...Object.keys(parsedDetails)])],
       };
     }
     if (!approved && value.items !== undefined) {
@@ -2205,6 +2345,29 @@ export async function saveAtelierConfig(
   checkedOfficialRange(config);
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('atelier-config', 0))`);
+    const contractSettings = recordOf(config.contract);
+    const [before] = await tx.select({ config: systemSettings.atelierConfig }).from(systemSettings)
+      .where(eq(systemSettings.id, "main_config")).limit(1);
+    const priorFields = recordOf(recordOf(before?.config).contract).customerFields;
+    if (contractSettings.customerFields === undefined && priorFields !== undefined) {
+      config.contract = { ...contractSettings, customerFields: priorFields };
+    } else if (contractSettings.customerFields !== undefined) {
+      try {
+        const fields = contractCustomerFields(config);
+        if (JSON.stringify(fields) !== JSON.stringify(contractCustomerFields(before?.config)) &&
+          !await canAccessPermission(actor, "admin.settings")) {
+          throw new ApiError(403, "تغییر فیلدهای اطلاعات مشتری به دسترسی مدیر نیاز دارد.");
+        }
+        const keys = new Set(fields.map(field => field.key));
+        const retained = contractCustomerFields(before?.config)
+          .filter(field => isCustomCustomerField(field.key) && !keys.has(field.key))
+          .map(field => ({ ...field, visible: false, required: false }));
+        config.contract = { ...contractSettings, customerFields: [...fields, ...retained] };
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        throw new ApiError(422, (error as Error).message);
+      }
+    }
     if (expectedRevision !== undefined) {
       const [current] = await tx.select({ updatedAt: systemSettings.updatedAt }).from(systemSettings)
         .where(eq(systemSettings.id, "main_config")).for("update").limit(1);

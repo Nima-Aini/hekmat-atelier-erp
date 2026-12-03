@@ -33,7 +33,11 @@ export async function POST(req: NextRequest) {
       ...body,
       idempotencyKey: req.headers.get("idempotency-key") || body.idempotencyKey,
     });
-    return NextResponse.json({ success: true, contract }, { status: 201 });
+    if (await canAccessPermission(actor, "studio.finance.view", contract.project.projectId)) {
+      return NextResponse.json({ success: true, contract }, { status: 201 });
+    }
+    const { creditLimit: _creditLimit, paymentTermsDays: _paymentTermsDays, ...customerDetails } = contract.customerDetails;
+    return NextResponse.json({ success: true, contract: { ...redactContractFinance(contract), customerDetails } }, { status: 201 });
   } catch (error) {
     return apiError(error, "ثبت قرارداد جدید");
   }

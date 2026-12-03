@@ -24,7 +24,7 @@ const matchesPage = (page:Buffer, index:number) =>
   createHash("sha256").update(page).digest("hex") === digests[index];
 function approvedPages(pages: [Buffer,Buffer]) {
   const valid = pages.every(matchesPage);
-  if (!valid) throw new ApiError(422,"فقط همان دو صفحهٔ اصلی قرارداد، به ترتیب 001 و 002، پذیرفته می‌شوند.");
+  if (!valid) throw new ApiError(422,"فقط همان دو صفحهٔ اصلی قرارداد، به ترتیب 001 و 002، پذیرفته می‌شوند.", "OFFICIAL_TEMPLATE_INVALID");
 }
 
 export async function saveOfficialTemplate(actor: EmployeeContext, pages:[Buffer,Buffer]) {
@@ -47,7 +47,12 @@ export async function saveOfficialTemplatePage(actor: EmployeeContext, page: Off
   return db.transaction(async tx => {
     const [saved]=await tx.insert(atelierOfficialTemplates).values({
       id, firstPage:page===1 ? bytes.toString("base64") : "", secondPage:page===2 ? bytes.toString("base64") : "",
-    }).onConflictDoNothing().returning({id:atelierOfficialTemplates.id});
+    }).onConflictDoUpdate({
+      target: atelierOfficialTemplates.id,
+      set: page === 1 ? { firstPage: bytes.toString("base64") } : { secondPage: bytes.toString("base64") },
+      setWhere: page === 1 ? sql`${atelierOfficialTemplates.firstPage} <> excluded.first_page` :
+        sql`${atelierOfficialTemplates.secondPage} <> excluded.second_page`,
+    }).returning({id:atelierOfficialTemplates.id});
     if(saved) await logAuditEvent("ATELIER_OFFICIAL_TEMPLATE_PAGE_INSTALLED","settings",id,{page},
       {userId:actor.employeeId,employeeId:actor.employeeId,userName:actor.employeeName},tx);
   });
@@ -56,9 +61,9 @@ export async function saveOfficialTemplatePage(actor: EmployeeContext, page: Off
 async function databasePages(tx: typeof db | Transaction) {
   const [whole,one,two] = await Promise.all([templateVersion,`${templateVersion}:page1`,`${templateVersion}:page2`].map(id=>
     tx.select().from(atelierOfficialTemplates).where(eq(atelierOfficialTemplates.id,id)).limit(1).then(rows=>rows[0])));
-  const a=Buffer.from(whole?.firstPage || one?.firstPage || "","base64");
-  const b=Buffer.from(whole?.secondPage || two?.secondPage || "","base64");
-  return { first:matchesPage(a,0) ? a : null, second:matchesPage(b,1) ? b : null };
+  const approvedPage = (index: number, stored: Array<string | undefined>) =>
+    stored.map(value => Buffer.from(value ?? "", "base64")).find(bytes => matchesPage(bytes, index)) ?? null;
+  return { first: approvedPage(0, [whole?.firstPage, one?.firstPage]), second: approvedPage(1, [whole?.secondPage, two?.secondPage]) };
 }
 
 export async function readOfficialReadiness(): Promise<OfficialReadiness> {
@@ -83,7 +88,8 @@ export async function readOfficialReadiness(): Promise<OfficialReadiness> {
   return describeOfficialReadiness(config,pages,available);
 }
 
-export async function readOfficialTemplate(tx: typeof db | Transaction = db): Promise<[Buffer, Buffer]> {
+export async function readOfficialTemplate(tx: typeof db | Transaction = db, version = templateVersion): Promise<[Buffer, Buffer]> {
+  if (version !== templateVersion) throw templateUnavailable();
   const root = process.env.ATELIER_OFFICIAL_TEMPLATE_DIR?.trim();
   if (root) {
     if (!isAbsolute(root)) throw templateUnavailable();

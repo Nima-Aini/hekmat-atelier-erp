@@ -21,8 +21,9 @@ import * as appearanceManagers from "./015_appearance_reservation_managers";
 import * as reservationIntervals from "./016_reservation_intervals";
 
 import * as officialContract from "./017_official_contract";
+import * as contractCustomerFields from "./018_contract_customer_fields";
 
-const migrations = [studioFinancialLinks, studioReconciliationIndexes, studioAuthorizationAudit, studioConstraintsIndexes, backupRecovery, atelierProduct, atelierFinalWorkflow, atelierFinanceCashflow, atelierPackagesPersonnel, atelierFinalPolish, atelierFinancePlanningPolish, atelierCustomerDefaults, atelierVisitItems, atelierAdvancedWorkflow, appearanceManagers, reservationIntervals, officialContract] as const;
+const migrations = [studioFinancialLinks, studioReconciliationIndexes, studioAuthorizationAudit, studioConstraintsIndexes, backupRecovery, atelierProduct, atelierFinalWorkflow, atelierFinanceCashflow, atelierPackagesPersonnel, atelierFinalPolish, atelierFinancePlanningPolish, atelierCustomerDefaults, atelierVisitItems, atelierAdvancedWorkflow, appearanceManagers, reservationIntervals, officialContract, contractCustomerFields] as const;
 export const requiredMigrationIds = migrations.map((migration) => migration.id);
 
 function rowCount(result: unknown) {

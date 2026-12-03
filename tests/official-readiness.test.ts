@@ -6,7 +6,7 @@ const config = {
   contract:{officialStart:"۰۰۱۷",officialEnd:"۰۰۱۹"},
 };
 describe("official print setup verification",()=>{
-  it("only reports ready when both pages and all saved settings are verified",()=>{
+  it("only reports ready when both pages and the serial range are verified",()=>{
     expect(describeOfficialReadiness(config,{one:true,two:false},3)).toMatchObject({
       installed:false,ready:false,pages:{one:true,two:false},problems:["صفحهٔ دوم قالب هنوز تأیید نشده است."],
     });
@@ -15,7 +15,7 @@ describe("official print setup verification",()=>{
     });
     expect(describeOfficialReadiness(config,{one:true,two:true},0)).toMatchObject({ready:false,available:0});
     expect(describeOfficialReadiness({...config,contract:{}},{one:true,two:true},null)).toMatchObject({ready:false,range:null});
-    expect(describeOfficialReadiness({...config,identity:{name:"آتلیه"}},{one:true,two:true},3)).toMatchObject({ready:false,missingIdentity:["آدرس","تلفن","نام مدیر","شماره پروانه کسب"]});
+    expect(describeOfficialReadiness({...config,identity:{name:"آتلیه"}},{one:true,two:true},3)).toMatchObject({ready:true,missingIdentity:["آدرس","تلفن","نام مدیر","شماره پروانه کسب"]});
   });
   it("explains gateway HTML errors and auth failures instead of showing silence or a JSON parse error",async()=>{
     await expect(readOfficialResponse(new Response("<html>nginx</html>",{status:413}))).rejects.toThrow("حجم این عکس");
