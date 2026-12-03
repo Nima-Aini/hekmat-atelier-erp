@@ -9,7 +9,7 @@ import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import type { CustomerProfileData } from "@/lib/customerProfile";
 import { contractCustomerFields, customerOptionLabels, financialCustomerField, isCustomCustomerField } from "@/lib/contractCustomerFields";
-import { officialInputs, persianDigits } from "@/lib/officialContract";
+import { officialInputs, officialPresentationFields, persianDigits, type OfficialValues } from "@/lib/officialContract";
 import { expandPackageToContractItems } from "@/lib/atelierCatalog";
 import {
   getBusinessDateTimeParts,
@@ -78,6 +78,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
     fetch(`/api/atelier/contracts/${id}`, { signal: controller.signal }).then(r => r.json()).then(body => { if (body.success) setEditing(body.contract); }).catch(() => undefined);
     return () => controller.abort();
   }, [pathname]);
+  const [presentationContract, setPresentationContract] = useState<{id:string; updatedAt:string; officialSnapshot:OfficialValues} | null>(null);
   const [serialContract, setSerialContract] = useState<{id:string; officialSerial:string} | null>(null);
   const [printing, setPrinting] = useState<any | null>(null);
   const [cancelling, setCancelling] = useState<any | null>(null);
@@ -300,6 +301,8 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                         </a>
                         <span className="self-center text-sm text-emerald-600">شمارهٔ رسمی: {persianDigits(contract.officialSerial)}</span>
                         {canEdit && hasPermission("admin.settings") && <button className="atelier-button-secondary" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>}
+                        {canEdit && hasPermission("admin.settings") && contract.officialSnapshot &&
+                          <button className="atelier-button-secondary" type="button" onClick={()=>setPresentationContract(contract)}>اصلاح اطلاعات نسخهٔ رسمی</button>}
                       </> : <>
                         {contract.status === "signed" && <div className="flex flex-col gap-1">
                           <button type="button" disabled className="atelier-button-secondary opacity-60">چاپ قرارداد رسمی A3</button>
@@ -358,7 +361,8 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
           />
         )}
       </div>
-      {serialContract && <SerialEditor contract={serialContract} onClose={()=>setSerialContract(null)} onSaved={load} />}
+      {presentationContract && <OfficialPresentationEditor contract={presentationContract} onClose={() => setPresentationContract(null)} onSaved={load} />}
+        {serialContract && <SerialEditor contract={serialContract} onClose={()=>setSerialContract(null)} onSaved={load} />}
       {printing && (
         <PrintPreview
           contract={printing}
@@ -932,6 +936,62 @@ function Field({
       />}
     </div>
   );
+}
+
+function OfficialPresentationEditor({contract, onClose, onSaved}: {
+  contract: {id:string; updatedAt:string; officialSnapshot:OfficialValues}; onClose: () => void; onSaved: () => Promise<void>;
+}) {
+  const [values,setValues] = useState<OfficialValues>({});
+  const [reason,setReason] = useState("");
+  const [review,setReview] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const changed = officialPresentationFields.filter(([key]) =>
+    Object.hasOwn(values,key) && values[key].trim() !== (contract.officialSnapshot[key] ?? ""));
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!changed.length || !reason.trim() || busy) return;
+    if (!review) { setReview(true); return; }
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/atelier/contracts/${encodeURIComponent(contract.id)}/official`, {
+        method:"PATCH", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({revision: contract.updatedAt, confirmed:true, reason,
+          fields: Object.fromEntries(changed.map(([key]) => [key, values[key].trim()]))}),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(result.error || "نسخهٔ رسمی به‌روزرسانی نشد.");
+      atelierToast("اطلاعات نسخهٔ رسمی اصلاح شد.", "success");
+      onClose();
+      await onSaved();
+    } catch (error) {
+      atelierToast(error instanceof Error ? error.message : "اصلاح نسخهٔ رسمی انجام نشد.", "error");
+    } finally { setBusy(false); }
+  };
+  return <AtelierModal title="اصلاح اطلاعات نسخهٔ رسمی" onClose={onClose}>
+    <form className="space-y-4" onSubmit={save}>
+      {review ? <dl className="space-y-3">
+        {changed.map(([key,label]) => <div key={key} className="rounded border border-zinc-500/30 p-3 break-words">
+          <dt className="font-semibold">{label}</dt>
+          <dd>مقدار فعلی {contract.officialSnapshot[key] || "خالی"}</dd>
+          <dd>مقدار پیشنهادی {values[key].trim() || "خالی"}</dd>
+        </div>)}
+      </dl> : <div className="grid gap-3 sm:grid-cols-2">
+        {officialPresentationFields.map(([key,label]) => <label key={key} className="block">
+          <span className="atelier-label">{label}</span>
+          <textarea maxLength={4000} className="atelier-input min-h-16 w-full py-2" value={values[key] ?? contract.officialSnapshot[key] ?? ""}
+            onChange={event => setValues({...values,[key]:event.target.value})} />
+        </label>)}
+      </div>}
+      <Field label="دلیل اصلاح نسخهٔ رسمی" required value={reason} onChange={setReason} disabled={review} />
+      {review && <p className="text-sm">دلیل اصلاح {reason}</p>}
+      <div className="flex flex-wrap gap-2">
+        {review && <button className="atelier-button-secondary" type="button" disabled={busy} onClick={() => setReview(false)}>بازگشت به ویرایش</button>}
+        <button className="atelier-button" type="submit" disabled={!changed.length || !reason.trim() || busy}>
+          {busy ? "در حال ثبت…" : review ? "تأیید و ثبت اصلاح" : "پیش‌نمایش اصلاح"}
+        </button>
+      </div>
+    </form>
+  </AtelierModal>;
 }
 
 function SerialEditor({contract,onClose,onSaved}:{contract:{id:string;officialSerial:string};onClose:()=>void;onSaved:()=>Promise<void>}) {

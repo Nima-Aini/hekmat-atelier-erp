@@ -24,6 +24,14 @@ export const officialInputs = [
   ["overtime", "اضافه‌کاری ساعتی (تومان)"], 
   ["deliveryDate", "تاریخ تعهد تحویل"], ["deliveryDetails", "توضیحات تحویل"], 
 ] as const;
+export const officialPresentationFields = [
+  ["customerAddress", "آدرس مشتری"], ["studioContact", "تماس و نشانی آتلیه"],
+  ["eventType", "نوع مراسم"], ["eventVenue", "محل مراسم"],
+  ["relativeAddress", "آدرس بستگان"], ["relativeLandline", "تلفن ثابت بستگان"], ["relativeMobile", "تلفن همراه بستگان"],
+  ["photoOrder", "نوع سفارش عکاسی"], ["photoDetails", "توضیحات عکاسی"],
+  ["videoEvent", "موضوع تصویربرداری"], ["cameraFormat", "فرمت ضبط"], ["outputFormat", "فرمت خروجی"],
+  ["extras", "تجهیزات اضافی"], ["deliveryDetails", "توضیحات تحویل"],
+] as const;
 export type OfficialValues = Record<string, string>;
 export function cleanOfficialInput(value: unknown): OfficialValues {
   const source = recordOf(value), clean: OfficialValues = {};

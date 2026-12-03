@@ -7,7 +7,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
 import { employees, studioProjectTypes, studioInstallments, auditLogs } from "@/db/schema";
-import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract, updateContract } from "@/services/studio/finalWorkflow";
+import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract, correctOfficialPresentation, updateContract } from "@/services/studio/finalWorkflow";
 import { contractCustomerFields } from "@/lib/contractCustomerFields";
 import { officialRange, persianDigits } from "@/lib/officialContract";
 import { renderOfficialContract } from "@/lib/officialContractPrint";
@@ -64,6 +64,14 @@ describe("official Fardis contracts",()=>{
     expect([aa.officialSerial,bb.officialSerial].sort()).toEqual(["0017","0018"]);
     expect(aa.officialSnapshot).toMatchObject({studioName:"آتلیه آزمایشی",totalNumber:"۱۰۰٬۰۰۰٬۰۰۰",photoNumber:"۶۰٬۰۰۰٬۰۰۰",customerAddress:""});
     expect((await approveContract(actor,aa.id)).officialSerial).toBe(aa.officialSerial);
+    const correction = {revision:aa.updatedAt.toISOString(), confirmed:true, reason:"اصلاح نگارشی",fields:{eventVenue:"تالار جدید",totalNumber:"۱"}};
+    await expect(correctOfficialPresentation(actor,aa.id,{...correction,confirmed:false})).rejects.toThrow("تأیید");
+    await expect(correctOfficialPresentation(actor,aa.id,correction)).resolves.toEqual({serial:aa.officialSerial});
+    await expect(correctOfficialPresentation(actor,aa.id,{...correction,revision:"قديمي"})).rejects.toThrow("به‌روزرسانی");
+    expect(await approveContract(actor,aa.id)).toMatchObject({
+      invoiceId:aa.invoiceId, officialSerial:aa.officialSerial,
+      officialSnapshot:{eventVenue:"تالار جدید",totalNumber:"۱۰۰٬۰۰۰٬۰۰۰"},
+    });
     const plan=await db.select().from(studioInstallments).where(eq(studioInstallments.contractId,aa.id));
     expect(plan).toHaveLength(0);
     expect(aa.officialSnapshot?.firstNumber).toBeUndefined();

@@ -1,7 +1,7 @@
 import { contractCustomerFields, financialCustomerField, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
 import { readOfficialTemplate } from "./officialTemplate";
 import { checkedOfficialInput, checkedOfficialRange, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
-import { normalizeSerial, recordOf } from "@/lib/officialContract";
+import { normalizeSerial, officialPresentationFields, recordOf } from "@/lib/officialContract";
 import crypto from "node:crypto";
 import { moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import { saveContractInstallments } from "./financeCenter";
@@ -245,6 +245,9 @@ async function assertSharedCustomerEditScope(tx: Transaction, actor: EmployeeCon
   if (actor.permissions.has("*")) return;
   const projects = await tx.select({ projectId: studioProjects.projectId })
     .from(studioProjects).where(eq(studioProjects.studioCustomerId, studioId));
+  if (financial && !projects.length && !await canAccessPermission(actor, "studio.finance.manage")) {
+    throw new ApiError(403, "ویرایش اطلاعات مالی پروندهٔ مشتری به دسترسی مالی نیاز دارد.");
+  }
   const projectIds = [...new Set(projects.flatMap(project => project.projectId ? [project.projectId] : []))];
   const assignments = projectIds.length ? await tx.select({ projectId: employeeProjectAssignments.projectId, permissionSet: employeeProjectAssignments.permissionSet })
     .from(employeeProjectAssignments)
@@ -949,6 +952,45 @@ export async function issueApprovedOfficialContract(actor: EmployeeContext, cont
     await logAuditEvent("ATELIER_OFFICIAL_CONTRACT_ISSUED", "studio_contract", contractId, { serial },
       { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
     return { serial };
+  });
+}
+
+export async function correctOfficialPresentation(actor: EmployeeContext, contractId: string, input: unknown) {
+  assertUuid(contractId);
+  if (!await canAccessPermission(actor, "admin.settings")) {
+    throw new ApiError(403, "اصلاح نسخهٔ رسمی به دسترسی مدیر نیاز دارد.");
+  }
+  const body = recordOf(input);
+  const note = cleanText(body.reason, "دلیل اصلاح نسخهٔ رسمی", true, 250);
+  if (typeof body.revision !== "string" || body.confirmed !== true) {
+    throw new ApiError(422, "پیش‌نمایش اصلاح را بررسی و تأیید کنید.");
+  }
+  const candidates = recordOf(body.fields);
+  return db.transaction(async tx => {
+    const [contract] = await tx.select().from(studioContracts).where(eq(studioContracts.id, contractId)).for("update").limit(1);
+    if (!contract?.officialSerial || !contract.officialSnapshot || contract.status !== CONTRACT_APPROVED) {
+      throw new ApiError(409, "نسخهٔ رسمی صادرشده برای اصلاح در دسترس نیست.");
+    }
+    if (contract.updatedAt.toISOString() !== body.revision) {
+      throw new ApiError(409, "قرارداد پس از باز شدن فرم تغییر کرده است. فهرست را به‌روزرسانی و دوباره بررسی کنید.");
+    }
+    const snapshot = { ...contract.officialSnapshot };
+    const changed: string[] = [];
+    for (const [key,label] of officialPresentationFields) {
+      if (!Object.hasOwn(candidates,key)) continue;
+      if (typeof candidates[key] !== "string") throw new ApiError(422, `مقدار «${label}» معتبر نیست.`);
+      const next = cleanText(candidates[key], label, false, 4000) ?? "";
+      if (next === (snapshot[key] ?? "")) continue;
+      snapshot[key] = next;
+      changed.push(key);
+    }
+    if (!changed.length) return { serial: contract.officialSerial };
+    await tx.update(studioContracts).set({ officialSnapshot: snapshot, updatedAt: new Date() })
+      .where(eq(studioContracts.id, contractId));
+    await logAuditEvent("ATELIER_OFFICIAL_PRESENTATION_CORRECTED", "studio_contract", contractId,
+      { serial: contract.officialSerial, fields: changed, reason: note },
+      { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
+    return { serial: contract.officialSerial };
   });
 }
 

@@ -4,7 +4,7 @@ import { ApiError, apiError } from "@/lib/apiError";
 import { renderOfficialContract } from "@/lib/officialContractPrint";
 import { requirePermission } from "@/services/access";
 import { requireStudioResourceAccess } from "@/services/studio/access";
-import { changeOfficialContractSerial, getContractById, issueApprovedOfficialContract } from "@/services/studio/finalWorkflow";
+import { changeOfficialContractSerial, correctOfficialPresentation, getContractById, issueApprovedOfficialContract } from "@/services/studio/finalWorkflow";
 
 type Args = { params: Promise<{id:string}> };
 export async function GET(_: Request, {params}: Args) {
@@ -43,4 +43,15 @@ export async function POST(_: Request, {params}: Args) {
     await requirePermission("studio.finance.view", owner.coreProjectId ?? undefined);
     return NextResponse.json({success:true, ...await issueApprovedOfficialContract(actor,id)});
   } catch(e) { return apiError(e,"صدور قرارداد رسمی"); }
+}
+
+export async function PATCH(req: Request, {params}: Args) {
+  try {
+    const {id} = await params;
+    const {actor, owner} = await requireStudioResourceAccess("contract", id, "studio.contract.edit");
+    await requirePermission("admin.settings");
+    await requirePermission("studio.finance.view", owner.coreProjectId ?? undefined);
+    const result = await correctOfficialPresentation(actor, id, await req.json());
+    return NextResponse.json({success:true, ...result});
+  } catch(e) { return apiError(e,"اصلاح نسخهٔ رسمی"); }
 }
