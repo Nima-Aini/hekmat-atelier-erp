@@ -34,7 +34,7 @@ export function scheduleParts(text: string, shortHour = false) {
 
 export function relativeInstallments(text: string, count: number, anchor: Date) {
   const s = clean(text);
-  if (!/ماه|ماهانه/u.test(s) || count < 1 || count > 36) return;
+  if (!/ماه|ماهانه/u.test(s) || !Number.isInteger(count) || count < 1 || count > 36) return;
   const date = gregorianToJalali(anchor);
   const wanted = s.match(/روز\s+(\d{1,2}|[آ-ی]+)/u)?.[1];
   const offset = s.match(/(دو|سه|چهار|پنج|\d+)\s+ماه\s+(?:بعد|دیگه)/u)?.[1];
