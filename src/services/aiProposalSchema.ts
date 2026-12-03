@@ -50,7 +50,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   customer_update: { target: "مشتری", input: {
     name: str("نام مشتری"), mobile: str("شماره همراه", 11), phone: str("تلفن دوم", 200, true),
     email: str("ایمیل", 254, true), storeName: str("نام مجموعه", 200, true), city: str("شهر", 200, true),
-    region: str("منطقه", 200, true), postalCode: str("کد پستی", 200, true), address: str("آدرس", 2000, true),
+    region: str("منطقه", 200, true), postalCode: str("کد پستی", 200, true), address: str("آدرس", 2000, true), notes: note,
   } },
   contract_approve: { target: "پیش‌قرارداد", input: { ...accountFields, paymentMethod, depositReceipt: str("مبلغ بیعانه‌ای که صریحاً درخواست ثبت دریافت آن شده است", 60) } },
   contract_cancel: { target: "قرارداد", input: { reason: req("دلیل ابطال", 2000) } },

@@ -5,9 +5,9 @@ import { assertAIAdministrator, canAccessPermission, getEmployeeContext } from "
 import { queryAIAssistant, chatWithAI, geminiStatus, testGemini, interpretDraftMessage, type ChatMessage } from "@/services/ai";
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
-import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startReservationFields, startCreationDraft, isEditDraft, resumeCreationDraft, draftCatalog } from "@/services/aiCreationDrafts";
+import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startReservationFields, startCreationDraft, isEditDraft, resumeCreationDraft, draftCatalog, contractTypeOptions, suspendedContractOptions, startCustomerForContract, startNaturalCustomerEdit, recoverContractCustomer } from "@/services/aiCreationDrafts";
 import { isCreation } from "@/services/aiCreations";
-import { mobileRequest } from "@/services/aiDraftInput";
+import { customerFieldRequest, mobileRequest } from "@/services/aiDraftInput";
 import { presentBusinessDetail } from "@/services/aiBusinessDetails";
 import { isBusinessCollection, readBusinessInformation, recognizeBusinessRead } from "@/services/aiBusinessReads";
 import { moneyUnits, fixedMoney } from "@/lib/contractPaymentPlan";
@@ -35,29 +35,41 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => { throw new ApiError(400, "درخواست دستیار معتبر نیست.", "AI_REQUEST_INVALID"); });
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "درخواست دستیار معتبر نیست.");
     if (body.action === "draft_status") return json({ success: true, draft: await activeCreationDraft(actor) });
+    if (body.action==="draft_catalog" || body.action==="draft_types") {
+      const result=body.action==="draft_catalog" ? await draftCatalog(actor,body.draftId,body.draftRevision,false)
+        : await contractTypeOptions(actor,body.draftId,body.draftRevision);
+      return json({success:true,...result,reply:result.business.reply});
+    }
+    if (body.action==="draft_new_customer") {
+      const next=await startCustomerForContract(actor,body.draftId,body.draftRevision);
+      return json({success:true,...next,reply:next.draft?.reply ?? "جزئیات ثبت مشتری را بررسی کنید."});
+    }
     if (body.action==="draft_edit") {
       assertUuidWithMessage(body.draftId);
-      const fields: Record<string,string> = {"مشتری":"مشتری","شماره همراه":"شماره همراه","نام":"نام","عنوان":"عنوان","پکیج و خدمت":"پکیج و خدمت","بیعانهٔ موردانتظار":"بیعانهٔ موردانتظار","تخفیف":"تخفیف"};
+      const fields: Record<string,string> = {"مشتری":"مشتری","شماره همراه":"شماره همراه","نام":"نام","عنوان":"عنوان","پکیج و خدمت":"پکیج و خدمت","بیعانهٔ موردانتظار":"بیعانهٔ موردانتظار","تخفیف":"تخفیف","درصد تخفیف":"درصد تخفیف","تعداد اقساط":"تعداد اقساط","سررسید اقساط":"سررسید اقساط","عنوان قلم دستی":"عنوان قلم دستی","مبلغ قلم دستی":"مبلغ قلم دستی"};
       if (typeof body.field!=="string" || !Object.hasOwn(fields,body.field) || typeof body.value!=="string" || !body.value.trim() || body.value.length>200)
         throw new ApiError(400,"فیلد یا مقدار ویرایش معتبر نیست.");
       const next=await continueCreationDraft(actor,body.draftId,`اصلاح ${fields[body.field]}: ${body.value}`,undefined,undefined,body.draftRevision);
-      return json({success:true,...next,reply:next.reply ?? next.draft?.reply ?? "پیش‌نمایش آماده است."});
+      return json({success:true,...next,reply:next.reply ?? next.draft?.reply ?? ("confirmation" in next && next.confirmation ? "پیش‌نمایش آماده است." : "پیش‌نمایش ساخته نشد. وضعیت پیش‌نویس را بررسی کنید.")});
     }
     if (body.action === "draft_choice") {
       assertUuidWithMessage(body.draftId);
-      if (body.catalogOption !== undefined) {
+      if (body.contractType !== undefined) {
+        if (typeof body.contractType !== "string" || body.contractType.length>200) throw new ApiError(400,"نوع قرارداد معتبر نیست.");
+      } else if (body.catalogOption !== undefined) {
         if (typeof body.catalogOption !== "string" || body.catalogOption.length > 200) throw new ApiError(400,"گزینهٔ کاتالوگ معتبر نیست.");
       } else if (body.timeOption === undefined) assertUuidWithMessage(body.customerId);
       else if (typeof body.timeOption !== "string" || body.timeOption.length > 40) throw new ApiError(400, "زمان پیشنهادی معتبر نیست.");
-      const next = await continueCreationDraft(actor, body.draftId, "", body.customerId, body.timeOption,body.draftRevision,body.catalogOption);
-      return json({ success: true, ...next, reply: next.reply ?? next.draft?.reply ?? "پیش‌نمایش آماده است." });
+      const next = await continueCreationDraft(actor, body.draftId, "", body.customerId, body.timeOption,body.draftRevision,body.catalogOption,undefined,body.contractType);
+      return json({ success: true, ...next, reply: next.reply ?? next.draft?.reply ?? ("confirmation" in next && next.confirmation ? "پیش‌نمایش آماده است." : "پیش‌نمایش ساخته نشد. وضعیت پیش‌نویس را بررسی کنید.") });
     }
     if (body.action === "draft_cancel" || body.action === "draft_suspend") {
-      await cancelCreationDraft(actor,body.draftId,body.draftRevision,body.action==="draft_suspend");
-      return json({ success: true });
+      const draft=await cancelCreationDraft(actor,body.draftId,body.draftRevision,body.action==="draft_suspend");
+      return json({ success: true,draft });
     }
     if (body.action === "draft_resume") {
-      const draft=await resumeCreationDraft(actor,body.draftId,body.draftRevision);
+      if (body.selectedDraftId!==undefined) assertUuidWithMessage(body.selectedDraftId);
+      const draft=await resumeCreationDraft(actor,body.draftId,body.draftRevision,Boolean(body.selectedDraftId),body.selectedDraftId);
       return json({ success: true,draft });
     }
     if (body.action === "operations") return json({ success: true, operations: await availableAIOperations(actor) });
@@ -68,7 +80,8 @@ export async function POST(req: Request) {
     }
     if (body.action === "operation_status") {
       advance("operation_status");
-      return json({ success: true, status: await getAIOperationStatus(actor, body.confirmationId) });
+      const status=await getAIOperationStatus(actor,body.confirmationId);
+      return json({success:true,status,draft:await recoverContractCustomer(actor,body.confirmationId,status)});
     }
     if (body.action === "prepare_operation") {
       advance("preparation");
@@ -77,11 +90,12 @@ export async function POST(req: Request) {
     if (body.action === "cancel_action") {
       advance("cancellation");
       await cancelAIOperation(actor, body.confirmationId);
-      return json({ success: true });
+      return json({success:true,draft:await recoverContractCustomer(actor,body.confirmationId,"cancelled")});
     }
     if (body.action === "execute_action") {
       advance("execution");
-      return json({ success: true, ...await executeAIOperation(actor, body.confirmationId, body.confirmed, body.phrase) });
+      const result=await executeAIOperation(actor,body.confirmationId,body.confirmed,body.phrase);
+      return json({success:true,...result,draft:await recoverContractCustomer(actor,body.confirmationId,"verified")});
     }
     if (body.projectId != null) assertUuidWithMessage(body.projectId, "شناسه محدوده پروژه معتبر نیست.", "AI_PROJECT_ID_INVALID");
     const allowedProjectIds = body.projectId ? [body.projectId] : null;
@@ -137,6 +151,23 @@ export async function POST(req: Request) {
       const userMessages = (body.messages as ChatMessage[]).filter(message => message.role === "user");
       const latest = userMessages.at(-1)?.content;
       let readOnlyFallback = false;
+      if (typeof latest==="string") {
+        if (/^(?:در (?:وسط|میانهٔ?)|فرض کن|مثلاً|اگر .*بپرس|به عنوان مثال)/u.test(latest.trim())) {
+          return json({success:true,reply:"این پیام را به‌عنوان مثال در نظر گرفتم. اگر قصد اجرای کاری دارید، درخواست مستقیم آن را بنویسید."});
+        }
+        if (/پکیج|خدمت/u.test(latest) && /چیا|چی داریم|کدام|فهرست|لیست|نمایش|چه .*داریم/u.test(latest)) {
+          const result=await draftCatalog(actor,body.draftId,body.draftRevision,/پکیج/u.test(latest)&&!/خدمت/u.test(latest));
+          return json({success:true,...result,reply:result.business.reply});
+        }
+        const configuredTypes = /نوع قرارداد|انواع قرارداد/u.test(latest) && /چه|کدام|داریم|فهرست|لیست/u.test(latest);
+        const needsType = body.draftId && /^(?:نمی[‌ ]?دونم|نمی[‌ ]?دانم)[.!؟ ]*$/u.test(latest.trim())
+          && /نوع قرارداد/u.test((await activeCreationDraft(actor))?.missing ?? "");
+        if (configuredTypes || needsType) {
+          const result=await contractTypeOptions(actor,body.draftId,body.draftRevision);
+          return json({success:true,...result,reply:result.business.reply});
+        }
+      }
+
       const customerDetail = latest?.trim().match(/^پرونده(?:ٔ)? مشتری\s+(.{2,130}?)(?:\s+(?:را|رو)\s+(?:نمایش بده|بگو))?[.!؟? ]*$/u);
       if (customerDetail) {
         const prepared = await prepareAIOperation(actor, "customer_read", { targetRef: customerDetail[1] });
@@ -189,23 +220,33 @@ export async function POST(req: Request) {
           return json({ success: true, reply: "پیش‌نمایش تغییر زمان رزرو آماده است.", ...prepared });
         }
         const draftReply = (result: Awaited<ReturnType<typeof startCreationDraft>>) =>
-          json({ success:true, ...result, reply:"reply" in result && result.reply ? result.reply : result.draft?.reply ?? "پیش‌نمایش آماده است." });
+          json({ success:true, ...result, reply:"reply" in result && result.reply ? result.reply : result.draft?.reply ?? ("confirmation" in result && result.confirmation ? "پیش‌نمایش آماده است." : "پیش‌نمایش ساخته نشد. وضعیت پیش‌نویس را بررسی کنید.") });
         const start = (operation: Parameters<typeof startCreationDraft>[1], fields?: Record<string,string>) =>
           startCreationDraft(actor,operation,fields,body.draftId,body.draftRevision);
         if (/^(?:برگرد به|ادامه بده|ادامهٔ)\s*(?:قرارداد قبلی|پیش‌نویس قبلی)?[.! ]*$/u.test(latest.trim())) {
           const active=await activeCreationDraft(actor);
+          if (/قرارداد قبلی/u.test(latest) || !active) {
+            const options=await suspendedContractOptions(actor);
+            if (options.length>1) return json({success:true,reply:"کدام پیش‌قرارداد را ادامه دهیم؟",resumeChoices:options});
+          }
           const draft=active && !/قبلی/u.test(latest) ? active : await resumeCreationDraft(actor,body.draftId,body.draftRevision,/قرارداد/u.test(latest));
           return json({success:true,draft,reply:draft?.reply ?? "پیش‌نویسی برای ادامه پیدا نشد."});
         }
         if (/^(?:لغو کن|از اول شروع کن|قرارداد رو فعلاً? بیخیال)[.! ]*$/u.test(latest.trim())) {
-          await cancelCreationDraft(actor,body.draftId,body.draftRevision,/بیخیال/u.test(latest));
-          return json({success:true,draft:null,reply:"پیش‌نویس از این گفتگو خارج شد."});
+          const draft=await cancelCreationDraft(actor,body.draftId,body.draftRevision,/بیخیال/u.test(latest));
+          return json({success:true,draft:draft??null,reply:"پیش‌نویس از این گفتگو خارج شد."});
         }
         const edit = latest.trim().match(/^ویرایش (مشتری|قرارداد|رزرو|پرسنل|تجهیز|تنظیمات)(?: را)? (?:شروع کن|انجام بده)[.! ]*$/u);
         if (edit) {
           const operations = {"مشتری":"customer_update","قرارداد":"contract_update","رزرو":"reservation_update","پرسنل":"personnel_update","تجهیز":"equipment_update","تنظیمات":"settings_update"} as const;
           const operation=operations[edit[1] as keyof typeof operations];
           return draftReply(await start(operation,operation==="customer_update" ? {_genericEdit:"yes"} : undefined));
+        }
+        const editField=customerFieldRequest(latest);
+        if (editField?.target) return draftReply(await startNaturalCustomerEdit(actor,editField.target,editField.field,body.draftId,body.draftRevision));
+        if (body.draftId && /^(?:(?:یه|یک) )?(?:مشتری جدید(?:ه| (?:می[‌ ]?خوام بزنم|بساز|ثبت کن))?|هنوز ثبتش نکردم)[.!؟ ]*$/u.test(latest.trim())) {
+          const active=await activeCreationDraft(actor);
+          if (active?.label==="ثبت پیش‌قرارداد") return draftReply(await startCustomerForContract(actor,body.draftId,body.draftRevision));
         }
         const mobileEdit = mobileRequest(latest);
         if (mobileEdit) return draftReply(await start("customer_update",mobileEdit));
@@ -215,10 +256,6 @@ export async function POST(req: Request) {
         const creation = recognizeCreation(latest);
         if (creation) return draftReply(await start(creation,creation==="contract_create" ? startContractFields(latest) : creation==="reservation_create" ? startReservationFields(latest) : undefined));
         if (typeof body.draftId==="string") {
-          if (/پکیج|خدمت/u.test(latest) && /چیا|چی داریم|کدام|فهرست|لیست|نمایش|چه .*داریم/u.test(latest)) {
-            const result=await draftCatalog(actor,body.draftId,body.draftRevision,/پکیج/u.test(latest)&&!/خدمت/u.test(latest));
-            return json({success:true,...result,reply:result.business.reply});
-          }
           if (/پیش.نمایش/u.test(latest)) return draftReply(await continueCreationDraft(actor,body.draftId,"",undefined,undefined,body.draftRevision));
           if (/^(?:آیا|چرا|چطور|لطفا بگو)|[؟?]|(?:\s+[^ ]+){9}/u.test(latest)) {
             const active=await activeCreationDraft(actor);

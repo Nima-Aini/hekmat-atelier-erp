@@ -512,12 +512,15 @@ export async function createPendingContract(
     const customerType = type.code;
     if (value.expectedCatalog !== undefined) {
       const expectedRows = value.expectedCatalog;
-      if (!Array.isArray(expectedRows) || expectedRows.length > items.length || expectedRows.length > 10) throw new ApiError(400, "فهرست اقلام پیش‌نمایش معتبر نیست.");
+      if (!Array.isArray(expectedRows) || expectedRows.length > 1010) throw new ApiError(400, "فهرست اقلام پیش‌نمایش معتبر نیست.");
       for (const expected of [...expectedRows].sort((a, b) => String(a?.id).localeCompare(String(b?.id)))) {
         assertUuid(expected?.id);
-        const catalog = await tx.execute(sql`SELECT name,description,base_price FROM studio_catalog WHERE id=${expected.id}::uuid AND active FOR SHARE`);
+        const catalog = await tx.execute(sql`SELECT name,description,base_price,kind,specifications,updated_at FROM studio_catalog WHERE id=${expected.id}::uuid AND active FOR SHARE`);
         const row = catalog.rows[0];
-        if (!row || row.name !== expected.name || row.description !== expected.description || Number(row.base_price) !== Number(expected.price)) {
+        if (!row || row.name !== expected.name || row.description !== expected.description || Number(row.base_price) !== Number(expected.price)
+          || (expected.kind !== undefined && row.kind !== expected.kind)
+          || (expected.revision !== undefined && (row.updated_at instanceof Date ? row.updated_at : new Date(String(row.updated_at))).toISOString() !== expected.revision)
+          || (expected.itemIds !== undefined && JSON.stringify((row.specifications as {itemIds?: unknown})?.itemIds ?? []) !== JSON.stringify(expected.itemIds))) {
           throw new ApiError(409, "خدمت یا قیمت پکیج پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
         }
       }

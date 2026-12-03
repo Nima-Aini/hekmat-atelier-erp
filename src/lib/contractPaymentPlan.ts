@@ -2,7 +2,7 @@ import { ApiError } from "./apiError";
 import { parseReportDateParam, toLatinDigits } from "./dateUtils";
 
 export function moneyUnits(value: unknown, label: string): bigint {
-  const clean = toLatinDigits(String(value ?? "").trim()).replace(/[٬,]/g, "").replace(/٫/g, ".");
+  const clean = toLatinDigits(String(value ?? "").trim()).replace(/^یک(?=\s+(?:میلیون|هزار))/u, "1").replace(/[٬,]/g, "").replace(/٫/g, ".");
   const match = clean.match(/^(\d{1,13})(?:\.(\d{1,2}))?(?:\s+(میلیون|هزار))?(?:\s+تومان)?$/u);
   if (!match) throw new ApiError(422, `${label} را با مبلغ دقیق به تومان مشخص کنید.`);
   const result = (BigInt(match[1]) * BigInt(100) + BigInt((match[2] ?? "").padEnd(2, "0")))
@@ -41,7 +41,7 @@ export function splitInstallments(total: string, paid: string, dates: string[]) 
   if (!dates.length) return [];
   const remaining = moneyUnits(total, "جمع قرارداد") - moneyUnits(paid, "وجه دریافتی");
   const count = BigInt(dates.length);
-  if (remaining < count) throw new ApiError(422, "مانده برای تعداد اقساط واردشده کافی نیست.");
+  if (remaining < count) throw new ApiError(422, "مانده برای تعداد اقساط واردشده کافی نیست. تعداد اقساط یا بیعانه را کم کنید یا مبلغ قرارداد را بررسی کنید.", "AI_DRAFT_INSTALLMENTS");
   const base = remaining / count;
   const remainder = remaining % count;
   return dates.map((date, position) => ({

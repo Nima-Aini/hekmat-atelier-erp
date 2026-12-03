@@ -18,32 +18,31 @@ export type ContractItemSnapshot = {
   notes: string;
 };
 
-export function expandPackageToContractItems(
-  selectedPackage: AtelierCatalogRow,
-  catalog: AtelierCatalogRow[],
-): ContractItemSnapshot[] {
+export function packageComponentIds(selectedPackage: AtelierCatalogRow): string[] {
   const specifications = selectedPackage.specifications && typeof selectedPackage.specifications === "object"
     ? selectedPackage.specifications as { itemIds?: unknown }
     : null;
-  const itemIds = Array.isArray(selectedPackage.itemIds)
+  return Array.isArray(selectedPackage.itemIds)
     ? selectedPackage.itemIds
     : Array.isArray(specifications?.itemIds)
       ? specifications.itemIds.filter((id): id is string => typeof id === "string")
       : [];
-  return itemIds.flatMap((id) => {
-    const item = catalog.find(
-      (candidate) =>
-        candidate.id === id &&
-        candidate.kind === "service" &&
-        candidate.active !== false,
-    );
-    if (!item) return [];
-    return [{
-      title: item.name,
-      description: item.description || "",
-      quantity: 1,
-      unitPrice: Number(item.basePrice ?? item.defaultPrice ?? 0),
-      notes: `افزوده‌شده از ${selectedPackage.name}`,
-    }];
+}
+
+export function expandPackageToContractItems(
+  selectedPackage: AtelierCatalogRow,
+  catalog: AtelierCatalogRow[],
+): ContractItemSnapshot[] {
+  const itemIds = packageComponentIds(selectedPackage);
+  const snapshot = (item: AtelierCatalogRow): ContractItemSnapshot => ({
+    title: item.name,
+    description: item.description || "",
+    quantity: 1,
+    unitPrice: Number(item.basePrice ?? item.defaultPrice ?? 0),
+    notes: 'افزوده‌شده از ' + selectedPackage.name,
   });
+  if (selectedPackage.active === false || new Set(itemIds).size !== itemIds.length) return [];
+  if (!itemIds.length) return [snapshot(selectedPackage)];
+  const components = itemIds.map(id => catalog.find(row => row.id === id && row.kind === "service" && row.active !== false));
+  return components.every(item => item !== undefined) ? components.map(snapshot) : [];
 }
