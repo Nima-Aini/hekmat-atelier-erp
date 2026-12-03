@@ -7,7 +7,8 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
 import { employees, studioProjectTypes, studioInstallments, auditLogs } from "@/db/schema";
-import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract } from "@/services/studio/finalWorkflow";
+import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract, updateContract } from "@/services/studio/finalWorkflow";
+import { contractCustomerFields } from "@/lib/contractCustomerFields";
 import { officialRange, persianDigits } from "@/lib/officialContract";
 import { renderOfficialContract } from "@/lib/officialContractPrint";
 import { toJalaliDate } from "@/lib/dateUtils";
@@ -82,6 +83,30 @@ describe("official Fardis contracts",()=>{
     const duplicate=await db.execute(sql`SELECT count(*)::int AS n FROM atelier_official_serial_history WHERE contract_id = ${aa.id}::uuid`);
     expect(duplicate.rows[0].n).toBe(2);
   });
+  it("enforces visible required customer fields at approval and preserves hidden custom values", async () => {
+    const config = await getAtelierConfig();
+    const key = "customer_00000000000000000000000000000001";
+    const contract = { officialStart: "0030", officialEnd: "0035" };
+    const custom = { key, label: "شیوهٔ ارتباط", type: "select", options: ["پیامک", "تماس"], visible: true, required: true };
+    const fields = contractCustomerFields({}).map(field => field.key === "address"
+      ? { ...field, label: "نشانی پرونده", required: true, visible: false }
+      : field);
+    await saveAtelierConfig(actor, {...config, contract: {...contract, customerFields:[...fields, custom]}});
+    const pending = await draft("05", {});
+    await expect(approveContract(actor,pending.id)).rejects.toThrow("شیوهٔ ارتباط");
+    const updated = await updateContract(actor,pending.id,{customerDetails:{[key]:"پیامک",address:"نباید ذخیره شود"}});
+    expect(updated.customerDetails).toMatchObject({ address:null, [key]:"پیامک" });
+    await saveAtelierConfig(actor, {...config, contract: {...contract, customerFields:[...fields, {...custom,label:"راه تماس",visible:false}]}});
+    const hidden = await updateContract(actor,pending.id,{customerDetails:{[key]:"",address:"نباید ذخیره شود"}});
+    expect(hidden.customerDetails).toMatchObject({ address:null, [key]:"پیامک" });
+    await saveAtelierConfig(actor, {...config, contract: {...contract, customerFields:[...fields, {...custom,label:"راه تماس"}]}});
+    expect(await approveContract(actor,pending.id)).toMatchObject({ status:"signed", customerDetails:{[key]:"پیامک"} });
+    await saveAtelierConfig(actor, {...config, contract: {...contract, customerFields: [...fields.map(field =>
+      field.key === "address" ? {...field, visible:true,required:true} : field), {...custom,visible:false}]}});
+    await expect(approveContract(actor,pending.id)).resolves.toMatchObject({status:"signed"});
+    await expect(approveContract(actor,(await draft("06", {})).id)).rejects.toThrow("نشانی پرونده");
+  });
+
   it("renders two interactive A3 sheets, encodes hostile input as inert text and keeps serial read-only",()=>{
     const html=renderOfficialContract({customerName:"<script>alert(1)</script>",contractDate:"۱۴۰۵/۰۹/۱۲"},"0017",["AA==","BB=="]);
     expect(html.match(/class="paper"/g)).toHaveLength(2);

@@ -1,3 +1,5 @@
+import { systemSettings } from "@/db/schema";
+import { contractCustomerFields, isCustomCustomerField } from "@/lib/contractCustomerFields";
 import { and, asc, desc, eq, inArray, isNull, or, sql, type AnyColumn } from "drizzle-orm";
 import { db } from "@/db";
 import {
@@ -193,10 +195,15 @@ export async function getAtelierCustomerProfile(actor: EmployeeContext, id: stri
       status: reservation.status, completed: reservation.status === "completed", cancelled: reservation.status === "cancelled", projectTitle: null, location: null,
       notes: reservation.notes, personnel: [], equipment: [], target: null });
     schedule.sort((a, b) => (a.date ? +a.date : Infinity) - (b.date ? +b.date : Infinity));
+    const [settings] = await tx.select({ config: systemSettings.atelierConfig }).from(systemSettings)
+      .where(eq(systemSettings.id, "main_config")).limit(1);
+    const customFields = contractCustomerFields(settings?.config)
+      .filter(field => isCustomCustomerField(field.key) && Object.hasOwn(identity.studio.contractFieldValues, field.key))
+      .map(field => ({ key: field.key, label: field.label, value: identity.studio.contractFieldValues[field.key] }));
     const canEdit = await canEditSharedStudioCustomer(actor, identity.customer.id, tx);
     return {
       customer: { ...identity.customer, creditLimit: financeVisible ? identity.customer.creditLimit : null, paymentTermsDays: financeVisible ? identity.customer.paymentTermsDays : null,
-        canEditCredit: actor.roleCode === "admin", assignedEmployeeName: identity.employeeName, studio: identity.studio },
+        canEditCredit: actor.roleCode === "admin", assignedEmployeeName: identity.employeeName, studio: identity.studio, customFields },
       access: { canEdit, canManageTasks: actor.permissions.has("*"), finance: financeVisible, planning: planningProjectIds.length > 0 || calendarProjectIds.length > 0 || globalAllows("studio.planning.view", "studio.calendar.view", "studio.view"), contracts: contractProjectIds.length > 0 },
       summary: { projects: visibleProjects.length, upcoming: schedule.filter(s => s.id.startsWith("manual:")).filter(s => s.date && s.date >= now && !s.completed && !s.cancelled).length },
       projects: visibleProjects.map(p => ({ id: p.id, number: p.projectNumber, title: p.title, date: p.eventDate, status: p.status, location: p.mainLocation, archived: Boolean(p.archivedAt),

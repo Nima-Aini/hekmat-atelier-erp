@@ -8,6 +8,7 @@ import { Banknote, CheckCircle2, Edit3, FilePlus2, PackagePlus, Printer, Search,
 import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import type { CustomerProfileData } from "@/lib/customerProfile";
+import { contractCustomerFields, customerOptionLabels, financialCustomerField, isCustomCustomerField } from "@/lib/contractCustomerFields";
 import { officialInputs, persianDigits } from "@/lib/officialContract";
 import { expandPackageToContractItems } from "@/lib/atelierCatalog";
 import {
@@ -429,12 +430,11 @@ function ContractForm({
     initial?.typeMetadata || {},
   );
   const touchedProjectFields = useRef(new Set<string>());
-  const [customerDetails, setCustomerDetails] = useState<CustomerFormDetails>(() => {
-    const values: Record<string, unknown> = initial?.customerDetails || {};
-    const enteredKeys: string[] = Array.isArray(initial?.typeMetadata?.__customerEnteredKeys) ? initial.typeMetadata.__customerEnteredKeys : [];
-    return Object.fromEntries(enteredKeys.filter(key => Object.hasOwn(values, key)).map(key => [key, typeof values[key] === "boolean" ? values[key] : String(values[key] ?? "")]));
-  });
-  const [customerDefaults, setCustomerDefaults] = useState<CustomerFormDetails>({});
+  const [customerDetails, setCustomerDetails] = useState<CustomerFormDetails>({});
+  const [customerDefaults, setCustomerDefaults] = useState<CustomerFormDetails>(() =>
+    Object.fromEntries(Object.entries(initial?.customerDetails ?? {}).filter(([, value]) => value != null)
+      .map(([key, value]) => [key, typeof value === "boolean" ? value : String(value)])),
+  );
   const [linkedMobile, setLinkedMobile] = useState<string | null>(null);
   const customerFormValues = { ...customerDefaults, ...customerDetails };
   const changeMobile = (value: string) => {
@@ -468,6 +468,7 @@ function ContractForm({
       const customer = body.profile.customer as CustomerProfileData["customer"];
       const studio = customer.studio;
       const values = {
+        ...studio.contractFieldValues,
         phone: customer.phone, email: customer.email, storeName: customer.storeName, city: customer.city,
         region: customer.region, postalCode: customer.postalCode, address: customer.address, latitude: customer.latitude, longitude: customer.longitude,
         customerNotes: customer.notes, paymentTermsDays: customer.paymentTermsDays, creditLimit: customer.creditLimit,
@@ -542,6 +543,9 @@ function ContractForm({
     const saved = savedFields.find(row => row.key === key);
     fields.push({ key, label: saved?.label || metadata.__fieldLabels?.[key] || key, type: saved?.type || "text" });
   }
+  const customerFields = contractCustomerFields(config).filter(field => field.visible &&
+    (!financialCustomerField(field.key) || !financeRedacted) &&
+    (!["groomName", "brideName"].includes(field.key) || !fields.some(projectField => projectField.key === field.key)));
   const updateItem = (index: number, patch: Partial<ItemForm>) =>
     setItems((current) =>
       current.map((item, i) => (i === index ? { ...item, ...patch } : item)),
@@ -562,11 +566,12 @@ function ContractForm({
     const programEnd = sameStart && initial?.programEndDate
       ? new Date(initial.programEndDate)
       : new Date(programStart.getTime() + 4 * 3600000);
-    const customerDetailsToSave = { ...customerDetails };
+    const visibleKeys = new Set(contractCustomerFields(config).filter(field => field.visible).map(field => field.key));
+    const customerDetailsToSave = Object.fromEntries(Object.entries(customerDetails).filter(([key]) => visibleKeys.has(key)));
     for (const key of ["groomName", "brideName"] as const) {
       if (!fields.some((field) => field.key === key)) continue;
       delete customerDetailsToSave[key];
-      if (touchedProjectFields.current.has(key)) customerDetailsToSave[key] = String(metadata[key] ?? "");
+      if (visibleKeys.has(key) && touchedProjectFields.current.has(key)) customerDetailsToSave[key] = String(metadata[key] ?? "");
     }
     await onSave({
       projectTypeId,
@@ -672,24 +677,32 @@ function ContractForm({
               {fields.some((field) => field.key === "groomName" || field.key === "brideName") &&
                 <p className="mb-4 text-xs text-zinc-400">نام عروس و داماد در بخش اطلاعات مخصوص پروژه ثبت می‌شود؛ تغییر آن‌ها پروندهٔ مشتری را نیز به‌روزرسانی می‌کند.</p>}
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {([[
-                  "phone", "تلفن دوم", "tel"], ["email", "ایمیل", "email"], ["storeName", "نام مجموعه", "text"],
-                  ["city", "شهر", "text"], ["region", "منطقه", "text"], ["postalCode", "کد پستی", "text"],
-                  ["address", "آدرس", "text"], ["latitude", "عرض جغرافیایی", "text"], ["longitude", "طول جغرافیایی", "text"],
-                  ["groomName", "نام داماد", "text"], ["brideName", "نام عروس", "text"],
-                  ["socialMedia", "شبکه اجتماعی", "text"], ["referrer", "منبع آشنایی", "text"],
-                ] as const).filter(([key]) => !["groomName", "brideName"].includes(key) || !fields.some((field) => field.key === key)).map(([key, label, type]) => <Field key={key} label={label} type={type} value={String(customerFormValues[key] || "")} onChange={(value) => setCustomerDetail(key, value)} />)}
-                <label className="block"><span className="atelier-label">نقش مخاطب</span><select className="atelier-input w-full py-2.5" value={String(customerFormValues.contactPersonRole || "")} onChange={(event) => setCustomerDetail("contactPersonRole", event.target.value)}><option value="">انتخاب نشده</option>{[["groom","داماد"],["bride","عروس"],["father","پدر"],["mother","مادر"],["manager","مدیر"],["self","خود مشتری"],["other","سایر"]].map(([value,label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-                <JalaliDatePicker label="تاریخ مناسبت" value={customerFormValues.anniversaryDate ? new Date(String(customerFormValues.anniversaryDate)) : null} onChange={(value) => setCustomerDetail("anniversaryDate", value?.toISOString() || "")} />
-                <label className="block"><span className="atelier-label">سطح مشتری</span><select className="atelier-input w-full py-2.5" value={String(customerFormValues.vipLevel || "")} onChange={(event) => setCustomerDetail("vipLevel", event.target.value)}><option value="">انتخاب نشده</option>{[["standard","استاندارد"],["gold","طلایی"],["platinum","پلاتینیوم"],["vip","ویژه"]].map(([value,label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-                <label className="block"><span className="atelier-label">رضایت انتشار تصاویر</span><select className="atelier-input w-full py-2.5" value={customerFormValues.socialConsent === undefined || customerFormValues.socialConsent === "" ? "" : String(customerFormValues.socialConsent)} onChange={(event) => setCustomerDetail("socialConsent", event.target.value === "" ? "" : event.target.value === "true")}><option value="">ثبت نشده</option><option value="true">بله</option><option value="false">خیر</option></select></label>
-                {!financeRedacted && <>
-                  <Field label="مهلت پرداخت (روز)" type="number" value={String(customerFormValues.paymentTermsDays ?? "")} onChange={(value) => setCustomerDetail("paymentTermsDays", value)} />
-                  <Field label="سقف اعتبار (تومان)" type="number" value={String(customerFormValues.creditLimit ?? "")} onChange={(value) => setCustomerDetail("creditLimit", value)} />
-                </>}
-              </div>
-              <div className="mt-4 grid gap-4 sm:grid-cols-3">
-                {[["specialPreferences","ترجیحات ویژه"],["customerNotes","یادداشت مشتری"],["studioNotes","یادداشت آتلیه"]].map(([key,label]) => <label className="block" key={key}><span className="atelier-label">{label}</span><textarea className="atelier-input min-h-24 w-full py-2.5" value={String(customerFormValues[key] || "")} onChange={(event) => setCustomerDetail(key,event.target.value)} /></label>)}
+                {customerFields.map(field => {
+                  const value = customerFormValues[field.key];
+                  const label = field.required && !approved ? `${field.label} (الزامی برای تأیید)` : field.label;
+                  const change = (next: string | boolean) => setCustomerDetail(field.key, next);
+                  const text = value == null ? "" : String(value);
+                  if (field.type === "date") {
+                    const custom = isCustomCustomerField(field.key);
+                    return <JalaliDatePicker key={field.key} label={label}
+                      value={text ? custom ? parseReportDateParam(text) : new Date(text) : null}
+                      onChange={date => change(date ? custom ? toJalaliDate(date) : date.toISOString() : "")} />;
+                  }
+                  if (field.type === "textarea") return <label key={field.key} className="block">
+                    <span className="atelier-label">{label}</span>
+                    <textarea className="atelier-input min-h-24 w-full py-2.5" value={text} onChange={event => change(event.target.value)} />
+                  </label>;
+                  if (field.type === "select" || field.type === "boolean") return <label key={field.key} className="block">
+                    <span className="atelier-label">{label}</span>
+                    <select className="atelier-input w-full py-2.5" value={text} onChange={event =>
+                      change(field.type === "boolean" && event.target.value !== "" ? event.target.value === "true" : event.target.value)}>
+                      <option value="">انتخاب نشده</option>
+                      {field.type === "boolean" ? <><option value="true">بله</option><option value="false">خیر</option></> :
+                        field.options.map(option => <option key={option} value={option}>{isCustomCustomerField(field.key) ? option : customerOptionLabels[option] ?? option}</option>)}
+                    </select>
+                  </label>;
+                  return <Field key={field.key} label={label} type={field.type} value={text} onChange={change} />;
+                })}
               </div>
             </section>
             {!approved && !financeRedacted && <details className="rounded border border-zinc-300 p-4">

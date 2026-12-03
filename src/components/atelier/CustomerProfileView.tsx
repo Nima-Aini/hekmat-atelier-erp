@@ -80,6 +80,10 @@ export function CustomerProfileView({ id, revision = 0, onBack, onNavigate, onEd
               ["مهلت پرداخت", c.paymentTermsDays === null ? null : `${count(c.paymentTermsDays)} روز`], ["سقف اعتبار", c.creditLimit === null ? null : overviewMoney(c.creditLimit)],
               ["ثبت مشتری", dateTime(c.createdAt)], ["ثبت پرونده آتلیه", dateTime(s.createdAt)], ["آخرین تغییر مشتری", dateTime(c.updatedAt)], ["آخرین تغییر پرونده", dateTime(s.updatedAt)],
             ] as Array<[string, string | null | undefined]>).filter(([, value]) => value != null && value.trim() !== "" && value !== "{}" && value !== "[]").map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-xs text-zinc-500">{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-zinc-200">{value}</dd></div>)}
+            {(c.customFields ?? []).map(field => <div key={field.key} className="min-w-0">
+              <dt className="text-xs text-zinc-500">{field.label}</dt>
+              <dd className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-zinc-200">{typeof field.value === "boolean" ? field.value ? "بله" : "خیر" : field.value}</dd>
+            </div>)}
           </dl>
         </OverviewCard>
         <Projects profile={profile} onNavigate={onNavigate} />

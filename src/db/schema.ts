@@ -948,6 +948,7 @@ export const studioCustomers = pgTable("studio_customers", {
   referrer: text("referrer"), // معرفی دوستان، اینستاگرام، تالار، سالن زیبایی، تبلیغات و ...
   notes: text("notes"),
   vipLevel: text("vip_level").default("standard").notNull(), // standard, gold, vip
+  contractFieldValues: jsonb("contract_field_values").$type<Record<string, string | boolean>>().notNull().default({}),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

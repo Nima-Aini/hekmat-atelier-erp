@@ -7,6 +7,7 @@ import { Pool } from "pg";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { activeDatabaseDriver, db, pool } from "@/db";
 import { backups } from "@/db/schema";
+import { id as customerFieldsMigrationId, statements as customerFieldsStatements } from "@/db/migrations/018_contract_customer_fields";
 import { statements as intervalStatements, id as intervalMigrationId } from "@/db/migrations/016_reservation_intervals";
 import { statements as upgradeStatements, id as upgradeMigrationId } from "@/db/migrations/015_appearance_reservation_managers";
 import { requiredMigrationIds } from "@/db/migrations";
@@ -160,7 +161,7 @@ export async function validateRestore(id: string, context?: AuditContext, storag
   const supported = currentSchemaVersion(); const formatSupported = row.format === BACKUP_FORMAT && row.formatVersion === BACKUP_FORMAT_VERSION;
   if (row.schemaVersion !== supported) warnings.push(`Backup schema ${row.schemaVersion || "unknown"} differs from supported schema ${supported}.`);
   if (!checksumValid) warnings.push("Checksum mismatch."); if (!readable) warnings.push("pg_restore could not read the archive catalog."); if (!metadataValid) warnings.push("Application metadata is missing or inconsistent.");
-  const backupValid = checksumValid && readable && metadataValid && formatSupported && (row.schemaVersion === supported || row.schemaVersion === LEGACY_SCHEMA || row.schemaVersion === upgradeMigrationId || row.schemaVersion === intervalMigrationId);
+  const backupValid = checksumValid && readable && metadataValid && formatSupported && (row.schemaVersion === supported || row.schemaVersion === LEGACY_SCHEMA || row.schemaVersion === upgradeMigrationId || row.schemaVersion === intervalMigrationId || row.schemaVersion === officialMigrationId);
   const report: RestoreValidation = { backupValid, checksumValid, readable, formatSupported, metadataValid, backupSchemaVersion: row.schemaVersion || "unknown", currentSupportedSchemaVersion: supported, gitSha: row.gitSha || "unknown", sizeBytes, restoreRisk: backupValid ? "low" : checksumValid && readable ? "medium" : "high", warnings };
   if (context) await logAuditEvent("RESTORE_VALIDATED", "database_backup", id, { backupChecksum: row.checksum, sourceSchemaVersion: row.schemaVersion, targetSchemaVersion: supported, result: backupValid ? "valid" : "invalid", validation: report }, context);
   return report;
@@ -202,11 +203,11 @@ export async function restoreBackupToIsolatedDatabase(id: string, confirmation: 
     if (Number(tableCount.rows[0]?.count || 0) !== 0) throw new ApiError(409, "دیتابیس مقصد باید خالی و مجزا باشد.", "RESTORE_TARGET_NOT_EMPTY");
     const file = await storage.resolve(id);
     await runTool("pg_restore", ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", "--dbname", decodeURIComponent(target.pathname.slice(1)), file], target);
-    if ([LEGACY_SCHEMA, upgradeMigrationId, intervalMigrationId].includes(row.schemaVersion ?? "")) {
+    if ([LEGACY_SCHEMA, upgradeMigrationId, intervalMigrationId, officialMigrationId].includes(row.schemaVersion ?? "")) {
       await targetPool.query("BEGIN");
       try {
         const supported = [LEGACY_SCHEMA, upgradeMigrationId, intervalMigrationId, officialMigrationId];
-        const upgrades = [[upgradeMigrationId, upgradeStatements], [intervalMigrationId, intervalStatements], [officialMigrationId, officialStatements]] as const;
+        const upgrades = [[upgradeMigrationId, upgradeStatements], [intervalMigrationId, intervalStatements], [officialMigrationId, officialStatements], [customerFieldsMigrationId, customerFieldsStatements]] as const;
         const sourceIndex = supported.indexOf(row.schemaVersion ?? "");
 
         for (const [migrationId, statements] of upgrades.slice(sourceIndex)) {

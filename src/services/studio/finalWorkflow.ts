@@ -1,3 +1,4 @@
+import { contractCustomerFields, financialCustomerField, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
 import { readOfficialTemplate } from "./officialTemplate";
 import { checkedOfficialInput, checkedOfficialRange, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
 import { normalizeSerial, recordOf } from "@/lib/officialContract";
@@ -166,11 +167,21 @@ type CustomerDetails = Partial<Record<CustomerDetailTextField, string | null>> &
   paymentTermsDays?: number | null;
   creditLimit?: string | null;
 };
-function parseCustomerDetails(value: unknown): CustomerDetails {
+function parseCustomerDetails(value: unknown, config: unknown): CustomerDetails & Record<string, unknown> {
   if (value === undefined || value === null) return {};
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError(400, "اطلاعات مشتری معتبر نیست.");
-  const raw = value as Record<string, unknown>;
-  const details: CustomerDetails = {};
+  const source = value as Record<string, unknown>;
+  const fields = contractCustomerFields(config).filter(field => field.visible);
+  const raw = Object.fromEntries(fields.filter(field => Object.hasOwn(source, field.key)).map(field => [field.key, source[field.key]]));
+  const details: CustomerDetails & Record<string, unknown> = {};
+  for (const field of fields) {
+    if (!isCustomCustomerField(field.key) || !Object.hasOwn(raw, field.key)) continue;
+    try {
+      details[field.key] = normalizeCustomCustomerValue(field, raw[field.key]);
+    } catch (error) {
+      throw new ApiError(422, (error as Error).message);
+    }
+  }
   for (const key of customerDetailTextFields) if (Object.hasOwn(raw, key)) details[key] = cleanText(raw[key], key, false, 2000);
   for (const key of ["latitude", "longitude"] as const) if (Object.hasOwn(raw, key)) {
     const text = cleanText(raw[key], key, false, 30);
@@ -203,7 +214,7 @@ function parseCustomerDetails(value: unknown): CustomerDetails {
   if (Object.hasOwn(raw, "creditLimit")) details.creditLimit = raw.creditLimit === null || raw.creditLimit === "" ? null : decimal(raw.creditLimit, "سقف اعتبار", 2);
   return details;
 }
-async function applyCustomerDetails(tx: Transaction, baseId: string, studioId: string, details: CustomerDetails) {
+async function applyCustomerDetails(tx: Transaction, baseId: string, studioId: string, details: CustomerDetails & Record<string, unknown>) {
   const base: Partial<typeof customers.$inferInsert> = { updatedAt: new Date() };
   const studio: Partial<typeof studioCustomers.$inferInsert> = { updatedAt: new Date() };
   for (const key of ["phone", "email", "storeName", "city", "region", "postalCode", "address", "customerNotes"] as const) {
@@ -215,6 +226,17 @@ async function applyCustomerDetails(tx: Transaction, baseId: string, studioId: s
   for (const key of ["groomName", "brideName", "contactPersonRole", "anniversaryDate", "socialMedia", "referrer", "socialConsent", "vipLevel"] as const) if (details[key] !== undefined) studio[key] = details[key] as never;
   if (details.specialPreferences !== undefined) studio.specialPreferences = details.specialPreferences;
   if (details.studioNotes !== undefined) studio.notes = details.studioNotes;
+  const custom = Object.entries(details).filter(([key]) => isCustomCustomerField(key));
+  if (custom.length) {
+    const [existing] = await tx.select({ values: studioCustomers.contractFieldValues }).from(studioCustomers)
+      .where(eq(studioCustomers.id, studioId)).for("update").limit(1);
+    const values = { ...existing?.values };
+    for (const [key, value] of custom) {
+      if (value === null) delete values[key];
+      else if (typeof value === "boolean" || typeof value === "string") values[key] = value;
+    }
+    studio.contractFieldValues = values;
+  }
   if (Object.keys(base).length > 1) await tx.update(customers).set(base).where(eq(customers.id, baseId));
   if (Object.keys(studio).length > 1) await tx.update(studioCustomers).set(studio).where(eq(studioCustomers.id, studioId));
 }
@@ -446,7 +468,6 @@ export async function createPendingContract(
   assertUuid(projectTypeId);
   const customerName = cleanText(value.customerName, "نام مشتری", true, 180)!;
   const mobile = cleanPhone(value.mobile);
-  const customerDetails = parseCustomerDetails(value.customerDetails);
   const contractDate = validDate(
     value.contractDate,
     "تاریخ ثبت قرارداد",
@@ -489,6 +510,7 @@ export async function createPendingContract(
       .where(eq(studioContracts.idempotencyKey, idempotencyKey))
       .limit(1);
     if (prior) return getContractById(prior.id, tx);
+    const customerDetails = parseCustomerDetails(value.customerDetails, await lockedOfficialConfig(tx));
     const [type] = await tx
       .select()
       .from(studioProjectTypes)
@@ -575,6 +597,7 @@ export async function createPendingContract(
         projectTypeId,
         typeMetadata: {
           ...providedMetadata,
+          __officialIssuancePending: false,
           __paymentPlan: proposedPaymentPlan,
           __fieldLabels: Object.fromEntries(projectFields.map(field => [field.key, field.label])),
           __fieldDefinitions: projectFields,
@@ -713,6 +736,19 @@ export async function approveContract(
     const postedDeposit = receipt?.amount ?? contract.depositAmount;
     const schedule = splitInstallments(contract.totalAmount, postedDeposit, plan?.dueDates ?? []);
     const config = await lockedOfficialConfig(tx);
+    const customerFields = contractCustomerFields(config);
+    const canEditCustomer = await canAccessPermission(actor, "studio.contract.edit", project.coreProjectId);
+    if (canEditCustomer) {
+      const current = await getContractById(contractId, tx);
+      const values = recordOf(current.customerDetails);
+      const canEditFinance = await canAccessPermission(actor, "studio.finance.manage", project.coreProjectId);
+      for (const field of customerFields) {
+        if (!field.required || !field.visible || (financialCustomerField(field.key) && !canEditFinance)) continue;
+        if (values[field.key] === undefined || values[field.key] === null || String(values[field.key]).trim() === "") {
+          throw new ApiError(422, `در «اطلاعات پرونده مشتری»، «${field.label}» را تکمیل و پیش‌قرارداد را ذخیره کنید.`);
+        }
+      }
+    }
     let officialSerial: string | null = null;
     let officialSnapshot: ReturnType<typeof prepareOfficialContract> | null = null;
     try {
@@ -721,7 +757,7 @@ export async function approveContract(
         await readOfficialTemplate(tx);
         const snapshot = prepareOfficialContract({
           details: contract.officialDetails, config, customerName: project.customerName, customerMobile: project.customerMobile,
-          customerAddress: project.customerAddress, contractDate: contract.contractDate, programDate: contract.programDate,
+          customerAddress: customerFields.find(field => field.key === "address")?.print ? project.customerAddress : null, contractDate: contract.contractDate, programDate: contract.programDate,
           venue: contract.executionLocation, amount: contract.totalAmount,
           paid: postedDeposit, plan, installments: schedule,
         });
@@ -899,7 +935,7 @@ export async function issueApprovedOfficialContract(actor: EmployeeContext, cont
       .from(studioInstallments).where(eq(studioInstallments.contractId, contractId)).orderBy(asc(studioInstallments.position));
     const snapshot = prepareOfficialContract({
       details: contract.officialDetails, config, customerName: customer.name, customerMobile: customer.mobile,
-      customerAddress: customer.address, contractDate: contract.contractDate, programDate: contract.programDate,
+      customerAddress: contractCustomerFields(config).find(field => field.key === "address")?.print ? customer.address : null, contractDate: contract.contractDate, programDate: contract.programDate,
       venue: contract.executionLocation,
       amount: contract.totalAmount, paid: contract.depositAmount,
       plan: metadata.__paymentPlan ? parseContractPlan(metadata.__paymentPlan, contract.totalAmount) : null,
@@ -948,6 +984,7 @@ export async function getContractById(
     .where(eq(studioCustomers.id, row.customer.studioCustomerId)).limit(1);
   const c = profile?.base, s = profile?.studio;
   return { ...row, customerDetails: c && s ? {
+    ...s.contractFieldValues,
     phone: c.phone, email: c.email, storeName: c.storeName, city: c.city,
     region: c.region, postalCode: c.postalCode, address: c.address,
     latitude: c.latitude, longitude: c.longitude,
@@ -1109,6 +1146,8 @@ export async function updateContract(
     const patch: Partial<typeof studioContracts.$inferInsert> = {
       updatedAt: new Date(),
     };
+    const parsedDetails = value.customerDetails === undefined ? {} :
+      parseCustomerDetails(value.customerDetails, await lockedOfficialConfig(tx));
     if (value.customerName !== undefined || value.mobile !== undefined || value.customerDetails !== undefined) {
       const [identity] = await tx
         .select({ customerId: customers.id, studioCustomerId: studioCustomers.id })
@@ -1118,7 +1157,6 @@ export async function updateContract(
         .where(eq(studioProjects.id, current.studioProjectId))
         .limit(1);
       if (!identity) throw new ApiError(422, "اتصال مشتری قرارداد کامل نیست.");
-      const parsedDetails = parseCustomerDetails(value.customerDetails);
       await assertSharedCustomerEditScope(tx, actor, identity.studioCustomerId, Object.hasOwn(parsedDetails, "paymentTermsDays") || Object.hasOwn(parsedDetails, "creditLimit"));
       const customerPatch: Partial<typeof customers.$inferInsert> = { updatedAt: new Date() };
       if (value.customerName !== undefined) customerPatch.name = cleanText(value.customerName, "نام مشتری", true, 180)!;
@@ -1155,7 +1193,7 @@ export async function updateContract(
         !Array.isArray(value.typeMetadata)
           ? (value.typeMetadata as Record<string, unknown>)
           : {};
-      const { paymentDraft: _ignoredPaymentDraft, __paymentPlan: _ignoredPaymentPlan, __customerEnteredKeys: _ignoredCustomerKeys, __fieldDefinitions: _ignoredFieldDefinitions, __fieldLabels: _ignoredFieldLabels, ...editableMetadata } = nextMetadata;
+      const { paymentDraft: _ignoredPaymentDraft, __paymentPlan: _ignoredPaymentPlan, __customerEnteredKeys: _ignoredCustomerKeys, __fieldDefinitions: _ignoredFieldDefinitions, __fieldLabels: _ignoredFieldLabels, __officialIssuancePending: _ignoredOfficialIssuancePending, ...editableMetadata } = nextMetadata;
       const [projectType] = current.projectTypeId ? await tx.select({ fieldSchema: studioProjectTypes.fieldSchema }).from(studioProjectTypes).where(eq(studioProjectTypes.id, current.projectTypeId)).limit(1) : [];
       const currentMetadata = (current.typeMetadata || {}) as Record<string, unknown>;
       const activeFields = projectType ? normalizeProjectFields(projectType.fieldSchema) : [];
@@ -1170,7 +1208,7 @@ export async function updateContract(
         ...editableMetadata,
         __fieldDefinitions: historicalFields.length ? historicalFields : activeFields,
         __fieldLabels: currentMetadata.__fieldLabels || Object.fromEntries((historicalFields.length ? historicalFields : activeFields).map(field => [field.key, field.label])),
-        __customerEnteredKeys: [...new Set([...previousEnteredKeys, ...Object.keys(parseCustomerDetails(value.customerDetails))])],
+        __customerEnteredKeys: [...new Set([...previousEnteredKeys, ...Object.keys(parsedDetails)])],
       };
     }
     if (!approved && value.items !== undefined) {
@@ -2263,6 +2301,29 @@ export async function saveAtelierConfig(
   checkedOfficialRange(config);
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('atelier-config', 0))`);
+    const contractSettings = recordOf(config.contract);
+    const [before] = await tx.select({ config: systemSettings.atelierConfig }).from(systemSettings)
+      .where(eq(systemSettings.id, "main_config")).limit(1);
+    const priorFields = recordOf(recordOf(before?.config).contract).customerFields;
+    if (contractSettings.customerFields === undefined && priorFields !== undefined) {
+      config.contract = { ...contractSettings, customerFields: priorFields };
+    } else if (contractSettings.customerFields !== undefined) {
+      try {
+        const fields = contractCustomerFields(config);
+        if (JSON.stringify(fields) !== JSON.stringify(contractCustomerFields(before?.config)) &&
+          !await canAccessPermission(actor, "admin.settings")) {
+          throw new ApiError(403, "تغییر فیلدهای اطلاعات مشتری به دسترسی مدیر نیاز دارد.");
+        }
+        const keys = new Set(fields.map(field => field.key));
+        const retained = contractCustomerFields(before?.config)
+          .filter(field => isCustomCustomerField(field.key) && !keys.has(field.key))
+          .map(field => ({ ...field, visible: false, required: false }));
+        config.contract = { ...contractSettings, customerFields: [...fields, ...retained] };
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        throw new ApiError(422, (error as Error).message);
+      }
+    }
     if (expectedRevision !== undefined) {
       const [current] = await tx.select({ updatedAt: systemSettings.updatedAt }).from(systemSettings)
         .where(eq(systemSettings.id, "main_config")).for("update").limit(1);

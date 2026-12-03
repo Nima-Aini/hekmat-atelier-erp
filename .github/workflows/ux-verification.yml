@@ -66,6 +66,8 @@ jobs:
           cd "$RUNNER_TEMP/atelier-browser"
           chromium_path=$(node --input-type=module -e 'import chromium from "@sparticuz/chromium"; console.log(await chromium.executablePath())')
           printf 'UX_CHROMIUM_PATH=%s\n' "$chromium_path" >> "$GITHUB_ENV"
+      - name: Verify browser-generated official A3 PDF
+        run: PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/atelier-browser/node_modules/playwright" node --import tsx scripts/official-print-pdf.mjs
       - name: Verify desktop and mobile workflows on disposable data
         shell: bash
         env:

@@ -21,7 +21,7 @@ export const officialInputs = [
   ["venueAddress", "آدرس محل مراسم"], ["venuePhone", "تلفن محل مراسم"], ["relativeAddress", "آدرس یکی از بستگان"], ["relativeLandline", "تلفن ثابت بستگان"], ["relativeMobile", "تلفن همراه بستگان"],
   ["photoStaff", "عکاس (خانم / آقا)"], ["photoOrder", "نوع سفارش عکاسی"], ["photoDetails", "توضیحات تکمیلی عکاسی"], ["photoPrice", "سهم عکاسی از مبلغ نهایی (تومان)"],
   ["videoStaff", "تصویربردار (خانم / آقا)"], ["videoEvent", "موضوع تصویربرداری"], ["cameraFormat", "فرمت ضبط"], ["cameraCount", "تعداد دوربین"], ["outputFormat", "فرمت خروجی"], ["extras", "تجهیزات اضافی"], ["videoPrice", "سهم تصویربرداری از مبلغ نهایی (تومان)"],
-  ["overtime", "اضافه‌کاری ساعتی (تومان)"], ["firstMethod", "روش پیش‌پرداخت اول"], ["secondMethod", "روش پیش‌پرداخت دوم"], ["balanceMethod", "روش پرداخت مانده"], ["balanceReference", "شماره چک یا سفته (در صورت استفاده)"],
+  ["overtime", "اضافه‌کاری ساعتی (تومان)"], 
   ["deliveryDate", "تاریخ تعهد تحویل"], ["deliveryDetails", "توضیحات تحویل"], 
 ] as const;
 export type OfficialValues = Record<string, string>;
