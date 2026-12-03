@@ -94,5 +94,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: atelier-browser-screenshots
-          path: /tmp/atelier-*.png
+          path: |
+            /tmp/atelier-*.png
+            /tmp/atelier-official-A3-sample.pdf
           if-no-files-found: ignore

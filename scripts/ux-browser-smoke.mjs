@@ -121,6 +121,19 @@ try {
  assert.equal(await page.locator("html").evaluate(el => el.style.getPropertyValue("--accent")), "#1d4ed8");
  await verifyOverviewTheme(page, "light");
  await verifySectionRendering(page, "light");
+ await page.goto(`${base}/settings`);
+ await page.getByRole("button", {name:"تنظیمات قرارداد",exact:true}).click();
+ const customerFieldsSettings = page.locator("summary").filter({hasText:"فیلدهای اطلاعات مشتری"});
+ await customerFieldsSettings.click();
+ await page.getByRole("button", {name:"ذخیرهٔ فیلدهای مشتری",exact:true}).waitFor();
+ await customerFieldsSettings.scrollIntoViewIfNeeded();
+ await page.screenshot({path:"/tmp/atelier-contract-customer-settings.png"});
+ await page.goto(`${base}/contracts`);
+ await page.getByRole("button", {name:"قرارداد جدید",exact:true}).click();
+ await page.getByRole("heading", {name:"اطلاعات پرونده مشتری",exact:true}).waitFor();
+ const officialFields = page.locator("summary").filter({hasText:"اطلاعات تکمیلی چاپ رسمی"});
+ await officialFields.click();
+ await page.screenshot({path:"/tmp/atelier-new-contract-form.png"});
  const settings = await (await page.request.get(`${base}/api/atelier/settings`)).json();
  assert.equal(settings.success, true, settings.error || "Settings request failed");
  // Use a fresh database before the broader application fixtures add customers.

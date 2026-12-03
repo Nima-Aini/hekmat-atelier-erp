@@ -18,7 +18,7 @@ try {
   assert.equal(await page.locator('[data-field="customerAddress"]').textContent(), "");
   assert.equal(await page.locator('[data-field="firstNumber"]').textContent(), "");
   assert.match(await page.getByRole("status").textContent(), /پیش‌چاپ‌شده/);
-  const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
+  const pdf = await page.pdf({ path: "/tmp/atelier-official-A3-sample.pdf", preferCSSPageSize: true, printBackground: true });
   const bytes = pdf.toString("latin1");
   assert.match(bytes, /^%PDF-/);
   assert.equal([...bytes.matchAll(/\/Type\s*\/Page\b/g)].length, 2);
