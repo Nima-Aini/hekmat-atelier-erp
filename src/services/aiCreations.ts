@@ -1,3 +1,5 @@
+import { expandPackageToContractItems, packageComponentIds } from "@/lib/atelierCatalog";
+import { listAtelierCatalog } from "./studio/catalog";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { customers, studioCustomers, studioDailyVisitTitles } from "@/db/schema";
@@ -42,6 +44,10 @@ export function readCreationDate(value: string) {
   throw new ApiError(422, "تاریخ و ساعت را مشخص کنید، مثلاً «فردا ساعت ۱۶:۳۰» یا «۱۴۰۵/۰۹/۲۰ ساعت ۱۴».", "AI_CREATION_DATE_REQUIRED");
 }
 
+function planAmount(value: string) {
+  return new Intl.NumberFormat("fa-IR",{maximumFractionDigits:2}).format(Number(value)) + " تومان";
+}
+
 function dateLabel(date: Date) {
   return new Intl.DateTimeFormat("fa-IR", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Tehran" }).format(date);
 }
@@ -54,12 +60,50 @@ export async function contractTypeSelection(value: string) {
 }
 const catalogText = (value: string) => normalizeBusinessText(value).toLowerCase().replace(/^پکیج\s+/u, "").replace(/\s+/g,"");
 export async function activeDraftCatalog() {
-  const { rows } = await db.execute(sql`SELECT id, name, kind, description, base_price FROM studio_catalog
-    WHERE active AND kind IN ('service','package') ORDER BY kind,name,id`);
-  return rows.map(row => ({ id:String(row.id), name:String(row.name), kind:String(row.kind), description:typeof row.description === "string" ? row.description : null, base_price:String(row.base_price) }));
+  const catalog = (await listAtelierCatalog()).filter(row => row.kind === "service" || row.kind === "package");
+  return catalog.map(row => {
+    const items = row.kind === "package" ? expandPackageToContractItems(row, catalog)
+      : [{ title: row.name, description: row.description, quantity: 1, unitPrice: row.basePrice }];
+    return { ...row, items, base_price: items.length ? calculateContractPricing(items).total.toFixed(2) : null };
+  });
 }
-export async function resolveDraftCatalog(reference: string) {
-  const catalog = await activeDraftCatalog();
+
+export async function readContractDraftPricing(provided: Record<string, unknown>) {
+  const selectedIds = typeof provided.catalogIds === "string" ? provided.catalogIds.split(",") : [];
+  selectedIds.forEach(id => assertUuidWithMessage(id));
+  const active = await activeDraftCatalog();
+  const selected = selectedIds.length
+    ? selectedIds.flatMap(id => active.filter(row => row.id === id))
+    : await resolveDraftCatalog(typeof provided.itemRef === "string" ? provided.itemRef : "", active);
+  if (selected.length > 10 || new Set(selected.map(row => row.id)).size !== selected.length ||
+      (selectedIds.length && selected.length !== selectedIds.length))
+    throw new ApiError(409, "یکی از اقلام کاتالوگ دیگر فعال نیست. دوباره انتخاب کنید.", "AI_CATALOG_SELECTION");
+  const rawItems: Record<string, unknown>[] = selected.flatMap(row => row.items);
+  const zero = selected.find(row => row.base_price === null || Number(row.base_price) === 0);
+  if (zero) throw new ApiError(422, zero.base_price === null
+    ? 'قیمت «' + zero.name + '» در دسترس نیست. یکی از خدمات پکیج غیرفعال است یا پیدا نشد.'
+    : 'قیمت «' + zero.name + '» صفر است. قلم دیگری انتخاب کنید یا قلم دستیِ قیمت‌دار وارد کنید.', "AI_CATALOG_SELECTION");
+  if (provided.manualTitle && provided.manualAmount) {
+    rawItems.push({ title: provided.manualTitle, quantity: 1, unitPrice: fixedMoney(moneyUnits(provided.manualAmount, "قیمت قلم دستی")) });
+  }
+  if (!rawItems.length) throw new ApiError(422, "برای محاسبهٔ مبلغ، قلم قرارداد را انتخاب کنید.", "AI_CATALOG_SELECTION");
+  const references = new Map(selected.map(row => [row.id, row]));
+  for (const row of selected) for (const id of packageComponentIds(row)) {
+    const component = active.find(item => item.id === id);
+    if (component) references.set(id, component);
+  }
+  return {
+    rawItems,
+    subtotal: moneyUnits(calculateContractPricing(rawItems).total.toFixed(2), "جمع اقلام"),
+    expectedCatalog: [...references.values()].map(row => ({
+      id: row.id, name: row.name, description: row.description, price: row.basePrice, kind: row.kind,
+      itemIds: packageComponentIds(row), revision: row.updatedAt.toISOString(),
+    })),
+  };
+}
+
+export async function resolveDraftCatalog(reference: string, rows?: Awaited<ReturnType<typeof activeDraftCatalog>>) {
+  const catalog = rows ?? await activeDraftCatalog();
   const match = (text: string) => {
     const value = catalogText(text);
     const candidates = /^پکیج\s+/u.test(normalizeBusinessText(text)) ? catalog.filter(row=>row.kind==="package") : catalog;
@@ -69,10 +113,19 @@ export async function resolveDraftCatalog(reference: string) {
   const full = reference ? match(reference) : [];
   const selected = full.length ? [full] : reference.split(/[,،]/).map(value => value.trim()).filter(Boolean).map(match);
   if (selected.length > 10 || selected.some(rows => rows.length !== 1)) throw new ApiError(422, "خدمت یا پکیج یکتا پیدا نشد. یکی از گزینه‌های فعال را انتخاب کنید.", "AI_CATALOG_SELECTION");
-  const rows = selected.map(matches => matches[0]);
-  if (new Set(rows.map(row => row.id)).size !== rows.length) throw new ApiError(422, "خدمت یا پکیج تکراری وارد شده است.", "AI_CATALOG_SELECTION");
-  return rows;
+  const matches = selected.map(rows => rows[0]);
+  if (new Set(matches.map(row => row.id)).size !== matches.length) throw new ApiError(422, "خدمت یا پکیج تکراری وارد شده است.", "AI_CATALOG_SELECTION");
+  return matches;
 }
+export function contractDraftDiscount(provided: Record<string, unknown>, subtotal: bigint) {
+  if (provided.discount && provided.discountPercent) throw new ApiError(422, "تخفیف را فقط به‌صورت مبلغ ثابت یا درصد مشخص کنید.", "AI_DRAFT_DISCOUNT");
+  const percent = provided.discountPercent ? moneyUnits(provided.discountPercent, "درصد") : BigInt(0);
+  if (percent > BigInt(10000)) throw new ApiError(422, "درصد تخفیف حداکثر ۱۰۰ است.");
+  const discount = provided.discount ? moneyUnits(provided.discount, "تخفیف") : (subtotal * percent + BigInt(5000)) / BigInt(10000);
+  if (discount > subtotal) throw new ApiError(422, "تخفیف نباید بیشتر از جمع اقلام باشد.", "AI_DRAFT_DISCOUNT");
+  return discount;
+}
+
 export async function getCreationPreview(operation: CreationOperation, provided: Record<string, unknown>) {
   let input: Record<string, unknown>;
   let comparison: AIFieldChange[];
@@ -194,22 +247,10 @@ export async function getCreationPreview(operation: CreationOperation, provided:
         return [[field.key, dateValue ? dateValue.toISOString() : field.type === "number" || field.type === "time" ? normalizeBusinessText(value) : value.trim()]];
       }));
       previewContractTypeMetadata(type.fieldSchema, typeMetadata);
-      const selectedIds = typeof provided.catalogIds==="string" ? provided.catalogIds.split(",") : [];
-      selectedIds.forEach(id=>assertUuidWithMessage(id));
-      const catalog = selectedIds.length ? (await activeDraftCatalog()).filter(row=>selectedIds.includes(row.id))
-        : await resolveDraftCatalog(typeof provided.itemRef === "string" ? provided.itemRef : "");
-      if (selectedIds.length && catalog.length!==selectedIds.length) throw new ApiError(409,"یکی از اقلام کاتالوگ دیگر فعال نیست. دوباره انتخاب کنید.","AI_CATALOG_SELECTION");
-      const rawItems: Record<string, unknown>[] = catalog.map(row => ({ title: row.name, description: row.description, quantity: 1, unitPrice: row.base_price }));
-      if (provided.manualTitle || provided.manualAmount) {
-        if (!provided.manualTitle || !provided.manualAmount) throw new ApiError(422, "عنوان و مبلغ قلم دستی را وارد کنید.");
-        rawItems.push({ title: provided.manualTitle, quantity: 1, unitPrice: fixedMoney(moneyUnits(provided.manualAmount, "قیمت قلم دستی")) });
-      }
-      const subtotal = moneyUnits(calculateContractPricing(rawItems).total.toFixed(2), "جمع اقلام");
-      if (provided.discount && provided.discountPercent) throw new ApiError(422, "تخفیف را فقط به‌صورت مبلغ ثابت یا درصد مشخص کنید.", "AI_DRAFT_DISCOUNT");
-      const percent = provided.discountPercent ? moneyUnits(provided.discountPercent, "درصد") : BigInt(0);
-      if (percent > BigInt(10000)) throw new ApiError(422, "درصد تخفیف حداکثر ۱۰۰ است.");
-      const discount = provided.discount ? moneyUnits(provided.discount, "تخفیف") : (subtotal * percent + BigInt(5000)) / BigInt(10000);
-      if (discount > subtotal) throw new ApiError(422, "تخفیف نباید بیشتر از جمع اقلام باشد.", "AI_DRAFT_DISCOUNT");
+      if (Boolean(provided.manualTitle) !== Boolean(provided.manualAmount))
+        throw new ApiError(422, "عنوان و مبلغ قلم دستی را وارد کنید.");
+      const { rawItems, subtotal, expectedCatalog } = await readContractDraftPricing(provided);
+      const discount = contractDraftDiscount(provided, subtotal);
       const { items, total } = calculateContractPricing(rawItems, fixedMoney(discount));
       const totalText = total.toFixed(2);
       if (provided.expectedDeposit && moneyUnits(provided.expectedDeposit,"بیعانه")>moneyUnits(totalText,"مبلغ قرارداد"))
@@ -219,7 +260,7 @@ export async function getCreationPreview(operation: CreationOperation, provided:
         dueDates: typeof provided.installmentDates === "string" ? parseInstallmentDates(provided.installmentDates) : [],
       }, totalText);
       const estimate = splitInstallments(totalText, plan.expectedDeposit, plan.dueDates);
-      input = { ...customer, expectedCatalog: catalog.length ? catalog.map(row => ({ id: row.id, name: row.name, description: row.description, price: String(row.base_price) })) : undefined,
+      input = { ...customer, expectedCatalog: expectedCatalog.length ? expectedCatalog : undefined,
         projectTypeId: type.id, programDate: date.toISOString(), typeMetadata, items, discountAmount: fixedMoney(discount),
         proposedPaymentPlan: plan, executionLocation: provided.executionLocation, notes: provided.notes };
       comparison.push(item("نوع قرارداد", type.title), ...items.map((row, i) => item(`قلم ${i + 1}`, `${row.title} · ${formatMoney(row.unitPrice)}`)),
@@ -227,7 +268,7 @@ export async function getCreationPreview(operation: CreationOperation, provided:
         item("جمع پیش از تخفیف", formatMoney(fixedMoney(subtotal))), item("تخفیف", formatMoney(fixedMoney(discount))),
         item("مبلغ کل", formatMoney(total)), item("بیعانه موردانتظار", formatMoney(plan.expectedDeposit)),
         item("وجه دریافتی", formatMoney(0)), item("مانده پس از دریافت بیعانهٔ موردانتظار", formatMoney(fixedMoney(moneyUnits(totalText, "جمع قرارداد") - moneyUnits(plan.expectedDeposit, "بیعانه")))),
-        ...estimate.map(row => item(row.title + " (پیشنهادی)", `${dateLabel(new Date(row.dueDate))} · ${formatMoney(row.amount)}`)),
+        ...estimate.map(row => item(row.title + " (پیشنهادی)", `${dateLabel(new Date(row.dueDate))} · ${planAmount(row.amount)}`)),
         item("وضعیت", "پیش‌قرارداد؛ بدون دریافت وجه"));
       if (provided.executionLocation) comparison.push(item("محل اجرا", String(provided.executionLocation)));
     }

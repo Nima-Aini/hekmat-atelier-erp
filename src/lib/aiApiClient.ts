@@ -3,20 +3,23 @@ import type { AIConfirmation, AIConfirmationStatus } from "./aiActionContract";
 import type { BusinessResult } from "./aiBusinessContract";
 
 type ProviderStatus = { configured: boolean; automatic: boolean; lastModel: string | null; lastSuccess: string | null };
-export type DraftView = { id: string; revision: string; summary: {label:string;value:string}[]; missing: string | null; label: string; reply: string; choices?: { id: string; label: string; hint: string; kind?: "time" | "catalog" }[] };
+export type DraftView = { id: string; revision: string; summary: {label:string;value:string}[]; missing: string | null; label: string; reply: string; choices?: { id: string; label: string; hint: string; kind?: "time" | "catalog" | "contractType" }[] };
 type AIResponses = {
+  draft_catalog: { draft?: DraftView; reply: string; business: BusinessResult };
+  draft_types: { draft?: DraftView; reply: string; business: BusinessResult };
+  draft_new_customer: { draft?: DraftView; reply: string };
   draft_edit: { draft?: DraftView | null; reply: string; confirmation?: AIConfirmation };
   draft_choice: { draft?: DraftView | null; reply: string; confirmation?: AIConfirmation };
   draft_status: { draft: DraftView | null };
-  draft_cancel: Record<string, never>;
+  draft_cancel: {draft?: DraftView|null};
   draft_suspend: Record<string, never>;
   draft_resume: { draft: DraftView | null };
-  chat: { reply: string; modelUsed?: string; confirmation?: AIConfirmation; draft?: DraftView | null; business?: BusinessResult };
+  chat: { reply: string; modelUsed?: string; confirmation?: AIConfirmation; draft?: DraftView | null; business?: BusinessResult; resumeChoices?: {id:string;label:string}[] };
   analysis: { result: { answer: string; facts: string[]; recommendations: string[]; business?: BusinessResult } };
   business_page: { business: BusinessResult };
-  execute_action: { outcome: { verified: true; label: string; summary?: string } };
-  cancel_action: Record<string, never>;
-  operation_status: { status: AIConfirmationStatus };
+  execute_action: { draft?: DraftView|null; outcome: { verified: true; label: string; summary?: string } };
+  cancel_action: {draft?: DraftView|null};
+  operation_status: { draft?: DraftView|null; status: AIConfirmationStatus };
   provider_status: { provider: ProviderStatus };
   test_provider: { provider: ProviderStatus };
 };
@@ -34,6 +37,9 @@ function validResponse(action: AIAction, data: Record<string, unknown>) {
     case "draft_suspend":
     case "draft_cancel": return data.success === true;
     case "business_page": return typeof object(data.business)?.reply === "string";
+    case "draft_catalog":
+    case "draft_types":
+    case "draft_new_customer":
     case "draft_edit":
     case "draft_choice":
     case "chat": {

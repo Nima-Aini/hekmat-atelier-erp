@@ -1,14 +1,15 @@
+import { listProjectTypes } from "./studio/finalWorkflow";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { ApiError, assertUuidWithMessage } from "@/lib/apiError";
 import { assertAIAdministrator, canAccessPermission, type EmployeeContext } from "./access";
 import { normalizeBusinessText } from "./aiBusinessReads";
-import { activeDraftCatalog, resolveDraftCatalog, contractTypeSelection, getCreationPreview, isCreation, normalizeIranianPhone, readCreationDate, type CreationOperation } from "./aiCreations";
+import { activeDraftCatalog, resolveDraftCatalog, readContractDraftPricing, contractDraftDiscount, contractTypeSelection, getCreationPreview, isCreation, normalizeIranianPhone, readCreationDate, type CreationOperation } from "./aiCreations";
 import { AmbiguousAIReference, findAIReferenceMatches } from "./aiReferences";
 import { formatMoney, getBusinessDateTimeParts } from "@/lib/dateUtils";
-import { customerReference, relativeInstallments, scheduleParts } from "./aiDraftInput";
-import { moneyUnits, parseInstallmentDates } from "@/lib/contractPaymentPlan";
+import { customerReference, contractFinanceCommand, relativeInstallments, scheduleParts } from "./aiDraftInput";
+import { fixedMoney, moneyUnits, parseInstallmentDates } from "@/lib/contractPaymentPlan";
 import { operationSchema } from "./aiProposalSchema";
 import { AI_OPERATIONS, prepareAIOperation } from "./aiOperations";
 
@@ -127,7 +128,11 @@ function contractInput(values: Record<string, string>, text: string) {
   if (/تخفیف/u.test(clean)) fields._discount = "yes";
   if (/بیعانه/u.test(clean)) fields._deposit = "yes";
   if (count) fields.installmentCount = ({دو:"2",سه:"3",چهار:"4",پنج:"5",شش:"6"})[count as "دو"] ?? count;
-  return { ...values, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)) };
+  const command = contractFinanceCommand(text);
+  const result = { ...values, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)), ...command.values };
+  if (command.values.discountPercent) delete result.discount;
+  for (const key of command.clear) delete result[key];
+  return result;
 }
 
 export function startReservationFields(text: string) {
@@ -178,17 +183,21 @@ async function reservationAlternatives(draft: Draft) {
 }
 
 function pendingField(draft: Draft, fields = questions[draft.operation]) {
-  return Object.keys(fields).find(key => !draft.values[key] || key === "customerRef" && !draft.values._customerId);
+  return draft.values._financialError ? draft.values._invalid : Object.keys(fields).find(key => !draft.values[key] || key === "customerRef" && !draft.values._customerId);
 }
-type DraftChoice = { id: string; label: string; hint: string; kind?: "time" | "catalog" };
-const labels: Record<string,string> = {customerRef:"مشتری",targetRef:"رکورد هدف",editValue:"مقدار جدید",mobile:"شماره همراه",name:"نام",projectTypeRef:"نوع قرارداد",itemRef:"پکیج و خدمت",date:"تاریخ و ساعت",title:"عنوان",duration:"مدت",discount:"تخفیف",discountPercent:"درصد تخفیف",expectedDeposit:"بیعانهٔ موردانتظار",installmentDates:"سررسید اقساط",manualTitle:"عنوان قلم دستی",manualAmount:"مبلغ قلم دستی"};
+type DraftChoice = { id: string; label: string; hint: string; kind?: "time" | "catalog" | "contractType" };
+const labels: Record<string,string> = {_currentValue:"مقدار فعلی",installmentCount:"تعداد اقساط",customerRef:"مشتری",targetRef:"رکورد هدف",editValue:"مقدار جدید",mobile:"شماره همراه",name:"نام",projectTypeRef:"نوع قرارداد",itemRef:"پکیج و خدمت",date:"تاریخ و ساعت",title:"عنوان",duration:"مدت",discount:"تخفیف",discountPercent:"درصد تخفیف",expectedDeposit:"بیعانهٔ موردانتظار",installmentDates:"سررسید اقساط",manualTitle:"عنوان قلم دستی",manualAmount:"مبلغ قلم دستی"};
 function draftView(draft: Draft, message?: string, choices?: DraftChoice[], fields = questions[draft.operation]) {
   const missing = pendingField(draft, fields);
   const summary = Object.entries(draft.values).filter(([key]) => Object.hasOwn(labels,key) || !draft.values.date && ["_day","_time"].includes(key)).map(([key,value]) => ({
     label:labels[key] ?? (key==="_day" ? "روز" : "ساعت"), value:key==="date" && value.includes("T") ? new Date(value).toLocaleString("fa-IR",{timeZone:"Asia/Tehran"}) : value,
   }));
-  const reply = missing === "mobile" && draft.operation === "customer_update" && draft.values._customerId ? "مشتری پیدا شد. شماره همراه جدید را وارد کنید." : missing ? fields[missing] : "اطلاعات لازم جمع شده است. پیش‌نمایش را بررسی کنید.";
-  return { id: draft.id, revision:draft.revision, label: usesGenericEditor(draft) && draft.operation==="customer_update" ? "ویرایش مشتری" : headlines[draft.operation], summary, missing: missing ? fields[missing] : null, choices, reply: message ?? reply };
+  if (draft.values._pricing) {
+    const pricing = JSON.parse(draft.values._pricing) as {label:string;value:string}[];
+    summary.push(...pricing);
+  }
+  const reply = missing === "mobile" && draft.operation === "customer_update" && draft.values._customerId ? "مشتری پیدا شد. شماره همراه جدید را وارد کنید." : missing ? fields[missing] : "برای بررسی اعتبار و ساخت پیش‌نمایش، ادامه را بزنید.";
+  return { id: draft.id, revision:draft.revision, label: usesGenericEditor(draft) && draft.operation==="customer_update" ? "ویرایش مشتری" : headlines[draft.operation], summary, missing: missing ? fields[missing] : null, choices, reply: message ?? draft.values._financialError ?? reply };
 }
 export async function activeCreationDraft(actor: EmployeeContext) {
   assertAIAdministrator(actor);
@@ -205,15 +214,16 @@ export async function cancelCreationDraft(actor: EmployeeContext, id?: string, r
   const { rows } = await db.execute(sql`UPDATE atelier_ai_actions SET status=${suspend ? "conversation_suspended" : "conversation_cancelled"},updated_at=now()
     WHERE id=${id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='conversation_draft' AND xmin::text=${revision} RETURNING id`);
   if (!rows.length) throw new ApiError(409,"پیش‌نویس هم‌زمان تغییر کرد.","AI_DRAFT_STALE");
+  if (!suspend && draft.values._parentContract) return resumeCreationDraft(actor,undefined,undefined,true,draft.values._parentContract);
 }
-export async function resumeCreationDraft(actor: EmployeeContext, id?: string, revision?: string, contractOnly = false) {
+export async function resumeCreationDraft(actor: EmployeeContext, id?: string, revision?: string, contractOnly = false, selectedId?: string) {
   assertAIAdministrator(actor);
   await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"ai-draft:" + actor.employeeId}, 0))`);
     const current = await loadDraft(actor);
     if (current && (current.id !== id || current.revision !== revision)) throw new ApiError(409,"پیش‌نویس این گفتگو تغییر کرده است.","AI_DRAFT_STALE");
     const { rows } = await tx.execute(sql`SELECT id,operation FROM atelier_ai_actions WHERE actor_id=${actor.employeeId}::uuid AND status='conversation_suspended'
-      AND expires_at>now() ${contractOnly ? sql`AND operation='contract_create'` : sql``} ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`);
+      AND expires_at>now() ${selectedId ? sql`AND id=${selectedId}::uuid` : sql``} ${contractOnly ? sql`AND operation='contract_create'` : sql``} ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`);
     if (!rows[0] || !isDraftOperation(String(rows[0].operation))) return;
     await allowDraft(actor,String(rows[0].operation) as DraftOperation);
     if (current) await tx.execute(sql`UPDATE atelier_ai_actions SET status='conversation_suspended',updated_at=now() WHERE id=${current.id}::uuid AND actor_id=${actor.employeeId}::uuid AND xmin::text=${current.revision}`);
@@ -266,16 +276,126 @@ async function customerDraftView(draft: Draft, fields: Record<string,string>) {
   }
   return draftView(draft,draft.values._invalid ? `مقدار «${labels[draft.values._invalid] ?? "فیلد خواسته‌شده"}» نیاز به اصلاح دارد.` : undefined,undefined,fields);
 }
-export async function draftCatalog(actor: EmployeeContext, id: string, revision: string, packages: boolean) {
+export async function draftCatalog(actor: EmployeeContext, id: string | undefined, revision: string | undefined, packages: boolean) {
   assertAIAdministrator(actor);
-  const draft=await loadDraft(actor);
-  if (!draft || draft.operation!=="contract_create" || draft.id!==id || draft.revision!==revision) throw new ApiError(409,"پیش‌نویس قرارداد در دسترس نیست.","AI_DRAFT_STALE");
-  await allowDraft(actor,draft.operation);
+  if (!await canAccessPermission(actor,"studio.contract.view")) throw new ApiError(403,"دسترسی مشاهدهٔ کاتالوگ قرارداد وجود ندارد.");
+  const active = await loadDraft(actor);
+  const draft = active?.operation === "contract_create" && active.id === id && active.revision === revision ? active : undefined;
   const rows=(await activeDraftCatalog()).filter(row=>!packages || row.kind==="package");
-  return { draft:draftView(draft,"فهرست گزینه‌های فعال. دسته‌بندی برای نوع قرارداد اعمال نشده است.",rows.map(row=>({id:row.id,label:row.name,hint:formatMoney(row.base_price),kind:"catalog" as const})),await fieldsForDraft(draft)),
-    business:{reply:"گزینه‌های فعال از کاتالوگ آتلیه خوانده شدند.",source:"کاتالوگ آتلیه",asOf:new Date().toISOString(),table:{columns:["عنوان","قیمت","شرح"],total:rows.length,rows:rows.map(row=>[row.name,formatMoney(row.base_price),row.description ?? ""])}}};
+  const price = (value: string | null) => value===null ? "قیمت در دسترس نیست" : formatMoney(value);
+  const reply = rows.length ? "گزینه‌های فعال کاتالوگ" : "گزینهٔ فعالی در این بخش وجود ندارد.";
+  return { ...(draft ? {draft:draftView(draft,reply,rows.map(row=>({id:row.id,label:row.name,hint:price(row.base_price),kind:"catalog" as const})),await fieldsForDraft(draft))} : {}),
+    business:{reply,source:"کاتالوگ آتلیه",asOf:new Date().toISOString(),table:{columns:["عنوان","قیمت","شرح"],total:rows.length,rows:rows.map(row=>[row.name,price(row.base_price),row.description ?? ""])}} };
 }
-export async function continueCreationDraft(actor: EmployeeContext, draftId: string, text: string, selectedCustomer?: string, selectedTime?: string, revision?: string, selectedCatalog?: string, interpreted?: {intent:string; fields:Record<string,string>}) {
+
+export async function contractTypeOptions(actor: EmployeeContext, id?: string, revision?: string) {
+  assertAIAdministrator(actor);
+  if (!await canAccessPermission(actor,"studio.contract.view")) throw new ApiError(403,"دسترسی مشاهدهٔ انواع قرارداد وجود ندارد.");
+  const active = await loadDraft(actor);
+  const draft = active?.operation === "contract_create" && active.id === id && active.revision === revision ? active : undefined;
+  const rows = await listProjectTypes();
+  const reply = rows.length ? "نوع قرارداد را از گزینه‌های فعال انتخاب کنید." : "نوع قرارداد فعالی تعریف نشده است.";
+  return { ...(draft ? {draft:draftView(draft,reply,rows.map(row=>({id:row.code,label:row.title,hint:"",kind:"contractType" as const})),await fieldsForDraft(draft))} : {}),
+    business:{reply,source:"تنظیمات قرارداد",asOf:new Date().toISOString(),table:{columns:["عنوان"],total:rows.length,rows:rows.map(row=>[row.title])}} };
+}
+
+export async function suspendedContractOptions(actor: EmployeeContext) {
+  await allowDraft(actor,"contract_create");
+  const {rows} = await db.execute(sql`SELECT id,parameters FROM atelier_ai_actions WHERE actor_id=${actor.employeeId}::uuid
+    AND operation='contract_create' AND status='conversation_suspended' AND expires_at>now() ORDER BY updated_at DESC LIMIT 10`);
+  return rows.map(row => {
+    const values = row.parameters as Record<string,string>;
+    const hints = [values.customerRef, values.projectTypeRef, values.itemRef].filter(Boolean);
+    return { id:String(row.id), label:hints.length ? hints.join(" · ") : "پیش‌قرارداد بدون مشخصات" };
+  });
+}
+
+export async function startCustomerForContract(actor: EmployeeContext, id: string, revision: string) {
+  const draft = await loadDraft(actor);
+  if (!draft || draft.operation!=="contract_create" || draft.id!==id || draft.revision!==revision)
+    throw new ApiError(409,"پیش‌نویس قرارداد در دسترس نیست.","AI_DRAFT_STALE");
+  return startCreationDraft(actor,"customer_create",{_parentContract:draft.id},id,revision);
+}
+
+export async function startNaturalCustomerEdit(actor: EmployeeContext, target: string, field: string, id?: string, revision?: string) {
+  await allowDraft(actor,"customer_update");
+  if (!Object.hasOwn(operationSchema("customer_update")?.input ?? {},field)) throw new ApiError(422,"این فیلد در ویرایش مشتری پشتیبانی نمی‌شود.");
+  const matches = await findAIReferenceMatches("customer","مشتری",undefined,target);
+  if (matches.length!==1) throw new ApiError(422,matches.length ? "چند مشتری پیدا شد. نام یا شمارهٔ دقیق را بنویسید." : "مشتری پیدا نشد.");
+  const {rows} = await db.execute(sql`SELECT c.name,c.phone,c.email,c.city,c.address,c.notes FROM customers c
+    JOIN studio_customers s ON s.customer_id=c.id WHERE s.id=${matches[0].id}::uuid`);
+  const values = rows[0];
+  if (!values) throw new ApiError(404,"مشتری پیدا نشد.");
+  return startCreationDraft(actor,"customer_update",{_genericEdit:"yes", _targetId:matches[0].id,
+    targetRef:matches[0].label, editField:field, _currentValue:typeof values[field] === "string" ? String(values[field]) : "ثبت نشده"},id,revision);
+}
+
+export async function recoverContractCustomer(actor: EmployeeContext, confirmationId: unknown, status: string) {
+  if (!["verified","cancelled","failed","expired"].includes(status)) return;
+  assertAIAdministrator(actor);
+  assertUuidWithMessage(confirmationId);
+  const attached = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"ai-draft:" + actor.employeeId}, 0))`);
+    const link = await tx.execute(sql`SELECT id, parameters->>'_parentContract' AS parent FROM atelier_ai_actions
+      WHERE actor_id=${actor.employeeId}::uuid AND status='conversation_customer_pending' AND parameters->>'_confirmationId'=${confirmationId} FOR UPDATE`);
+    if (!link.rows[0]) return false;
+    const {id,parent} = link.rows[0];
+    assertUuidWithMessage(parent);
+    let patch = {};
+    if (status==="verified") {
+      const outcome = await tx.execute(sql`SELECT result->'customer' AS customer FROM atelier_ai_actions
+        WHERE actor_id=${actor.employeeId}::uuid AND id=${confirmationId}::uuid AND operation='customer_create' AND status='succeeded'`);
+      const customer = outcome.rows[0]?.customer as {id?:string;name?:string}|undefined;
+      assertUuidWithMessage(customer?.id);
+      if (!customer?.name) return false;
+      patch = {_customerId:customer.id, customerRef:customer.name};
+    }
+    const updated = await tx.execute(sql`UPDATE atelier_ai_actions SET parameters=parameters || ${JSON.stringify(patch)}::jsonb,
+      status=CASE WHEN EXISTS(SELECT 1 FROM atelier_ai_actions WHERE actor_id=${actor.employeeId}::uuid AND status='conversation_draft' AND expires_at>now())
+        THEN 'conversation_suspended' ELSE 'conversation_draft' END, updated_at=now(),expires_at=now()+interval '30 minutes'
+      WHERE id=${parent}::uuid AND actor_id=${actor.employeeId}::uuid AND operation='contract_create' AND status='conversation_suspended' RETURNING id`);
+    if (!updated.rows.length) return false;
+    await tx.execute(sql`UPDATE atelier_ai_actions SET status='conversation_link_completed' WHERE id=${String(id)}::uuid AND actor_id=${actor.employeeId}::uuid`);
+    return true;
+  });
+  return attached ? activeCreationDraft(actor) : undefined;
+}
+
+async function refreshContractFinance(values: Record<string,string>) {
+  if (values._financialError) delete values._invalid;
+  delete values._financialError;
+  delete values._pricing;
+  if (!(values.itemRef || values.manualTitle && values.manualAmount)) return;
+  let invalid = "itemRef";
+  const summary: {label:string;value:string}[] = [];
+  const add = (label:string, amount:bigint) => summary.push({label, value:formatMoney(fixedMoney(amount))});
+  try {
+    const {rawItems, subtotal} = await readContractDraftPricing({...values,catalogIds:values._catalog});
+    for (const item of rawItems) summary.push({label:String(item.title),value:String(item.quantity) + ' × ' + formatMoney(String(item.unitPrice))});
+    add("جمع اقلام",subtotal);
+    invalid = "discount";
+    const discount = contractDraftDiscount(values,subtotal);
+    const total = subtotal-discount;
+    add("مبلغ تخفیف",discount);
+    add("مبلغ نهایی قرارداد",total);
+    invalid = "expectedDeposit";
+    const deposit = moneyUnits(values.expectedDeposit ?? "0","بیعانه");
+    if (deposit>total) throw new ApiError(422,"بیعانهٔ موردانتظار از مبلغ نهایی قرارداد بیشتر است. بیعانه را کاهش دهید یا حذف کنید.");
+    add("مبلغ دریافت‌شده",BigInt(0));
+    add("مانده پس از بیعانهٔ موردانتظار",total-deposit);
+    invalid = "installmentCount";
+    if (values.installmentCount && total-deposit < BigInt(values.installmentCount)) {
+      throw new ApiError(422,'ماندهٔ پیشنهادی ' + formatMoney(fixedMoney(total-deposit)) + ' برای این تعداد قسط کافی نیست. اقساط را حذف کنید یا تعداد، بیعانه یا مبلغ قرارداد را اصلاح کنید.',"AI_DRAFT_INSTALLMENTS");
+    }
+  } catch(error) {
+    if (!(error instanceof ApiError)) throw error;
+    values._invalid=invalid;
+    values._financialError=error.message;
+  }
+  values._pricing=JSON.stringify(summary);
+}
+
+export async function continueCreationDraft(actor: EmployeeContext, draftId: string, text: string, selectedCustomer?: string, selectedTime?: string, revision?: string, selectedCatalog?: string, interpreted?: {intent:string; fields:Record<string,string>}, selectedType?: string) {
   assertAIAdministrator(actor);
   const draft = await loadDraft(actor);
   if (!draft || draft.id !== draftId || draft.revision !== revision) {
@@ -295,7 +415,8 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
   const correctionKey = correctionLabel ? Object.keys(correctionFields).find(name => labels[name]===correctionLabel || correctionFields[name].startsWith(correctionLabel)) : undefined;
   if (correction && !correctionKey) return { draft: draftView(draft, "عنوان فیلد را بررسی کنید.", undefined,fields) };
   const clean = normalizeBusinessText(text);
-  const naturalCorrection = Boolean(correction || /^(?:بیعانه|تخفیف|شماره جدیدش).*باشه/u.test(clean) || /^(?:نه[،, ]|منظورم|اصلاح)|(?:بکن|بذار|عوض کن|تغییر بده)/u.test(clean) || interpreted?.intent==="correction");
+  const finance = draft.operation==="contract_create" ? contractFinanceCommand(correction ? correction[2] : text,correctionKey ?? current) : {values:{},clear:[]};
+  const naturalCorrection = Boolean(finance.clear.length || Object.keys(finance.values).length || /^(?:تخفیف|بیعانه)/u.test(clean) || correction || /^(?:بیعانه|تخفیف|شماره جدیدش).*باشه/u.test(clean) || /^(?:نه[،, ]|منظورم|اصلاح)|(?:بکن|بذار|عوض کن|تغییر بده)/u.test(clean) || interpreted?.intent==="correction");
   const values = { ...draft.values };
   const updates: Record<string,string> = {};
   let attempted = current;
@@ -307,23 +428,31 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
       const match = await resolveDraftCustomer(draft,selectedCustomer);
       if (!draft.values._customerId || !match.some(row=>row.id===selectedCustomer)) throw new ApiError(409,"مشتری انتخاب‌شده دیگر در دسترس نیست.");
       Object.assign(values,draft.values);
+    } else if (selectedType && draft.operation==="contract_create") {
+      updates.projectTypeRef = (await contractTypeSelection(selectedType)).type.title;
     } else if (selectedCatalog) {
       const item = draft.operation==="contract_create" ? (await activeDraftCatalog()).find(row=>row.id===selectedCatalog) : undefined;
       if (!item) throw new ApiError(409,"این گزینه دیگر فعال نیست.");
       updates.itemRef = item.name;
       updates._catalog = item.id;
     } else if (clean) {
+      if (finance.clear.length) {
+        for (const key of finance.clear) delete values[key];
+        delete values._invalid;
+      } else {
       if (interpreted && ["answer","correction","selection"].includes(interpreted.intent)) {
         for (const [field,value] of Object.entries(interpreted.fields)) if (Object.hasOwn(correctionFields,field) && clean.includes(normalizeBusinessText(value))) updates[field]=value;
       }
       if (correctionKey) {
         attempted=correctionKey;
-        updates[correctionKey]=correction![2].trim();
+        if (["discount","discountPercent"].includes(correctionKey) && Object.keys(finance.values).length) Object.assign(updates,finance.values);
+        else updates[correctionKey]=correction![2].trim();
       } else {
         const phoneText=clean.match(/(?:\+98|0098|98|0)9(?:[() -]*\d){9}/u)?.[0];
         if (phoneText && (draft.operation==="customer_update" || draft.operation==="customer_create" && current==="mobile")) updates.mobile=phoneText;
         if (draft.operation === "contract_create") {
-          const supplied=contractInput({},text);
+          const supplied={...contractInput({},text),...finance.values};
+          if (supplied.discountPercent) delete supplied.discount;
           // Intent flags are set only by initial requests or explicit amounts.
           for (const [key,value] of Object.entries(supplied)) if (!key.startsWith("_")) updates[key]=value;
           const schedule=(current==="installmentDates" || naturalCorrection) && values.date && relativeInstallments(text,Number(values.installmentCount ?? updates.installmentCount),readCreationDate(values.date));
@@ -344,6 +473,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
         }
         const fieldCorrection = clean.match(/^(?:تاریخ|ساعت(?:ش)?)\s*(?:رو|را)?\s*(?:بکن|بذار)\s*(.+)$/u);
         if (fieldCorrection) Object.assign(updates,dateFields(fieldCorrection[1],values,true));
+        if (draft.operation==="contract_create" && /^پکیج\s+/u.test(clean) && !/[؟?]|چی داریم|چیا داریم/u.test(clean)) updates.itemRef=clean;
         const packageCorrection=clean.match(/^(.+?)\s+(?:رو|را)\s+انتخاب کن$/u);
         if (packageCorrection && draft.operation==="contract_create") updates.itemRef=packageCorrection[1];
         const safeShort = clean.length <= 180 && !/[؟?]|^(?:آیا|چرا|چطور|چند|کدام|سلام|ممنون|لطفا بگو)|چیا|چی داریم|به من بگو|نمایش بده|ثبت کن|ایجاد کن|تغییر بده/u.test(clean);
@@ -357,10 +487,11 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
         }
       }
       if (!Object.keys(updates).length) return {draft:draftView(draft,undefined,undefined,fields)};
+      }
     }
     for (const [key,value] of Object.entries(updates)) {
       if (!value || value.length > (key === "installmentDates" ? 900 : key === "itemRef" ? 600 : key.startsWith("meta:") ? 1000 : 200)) continue;
-      if (values[key] && values[key]!==value && !naturalCorrection && !selectedTime && !selectedCatalog && !(key==="customerRef" && !values._customerId)) continue;
+      if (values[key] && values[key]!==value && !naturalCorrection && values._invalid!==key && !["itemRef","discount","discountPercent"].includes(key) && !selectedTime && !selectedCatalog && !selectedType && !(key==="customerRef" && !values._customerId)) continue;
       attempted=key;
       if (key==="mobile" && !/^09\d{9}$/.test(normalizeIranianPhone(value))) throw new ApiError(422,"شماره همراه معتبر نیست. شماره را دوباره وارد کنید.");
       if (key==="projectTypeRef") {
@@ -388,6 +519,12 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
       if (key==="itemRef" && draft.operation==="contract_create") values._catalog = updates._catalog ?? (await resolveDraftCatalog(value)).map(row=>row.id).join(",");
       if (["discount","expectedDeposit","manualAmount"].includes(key)) moneyUnits(value,labels[key]);
       if (key==="discountPercent" && (!/^\d+(?:\.\d{1,2})?$/.test(normalizeBusinessText(value)) || Number(normalizeBusinessText(value))>100)) throw new ApiError(422,"درصد تخفیف باید بین صفر و صد باشد.");
+      if (key==="discount") delete values.discountPercent;
+      if (key==="discountPercent") delete values.discount;
+      if (key==="installmentCount" && values.installmentCount!==value) {
+        if (!/^\d{1,2}$/u.test(value) || Number(value)<1 || Number(value)>36) throw new ApiError(422,"تعداد اقساط باید بین ۱ و ۳۶ باشد.");
+        delete values.installmentDates;
+      }
       if (key==="installmentDates") {
         const dates=parseInstallmentDates(value);
         if (values.installmentCount && dates.length!==Number(values.installmentCount)) throw new ApiError(422,"تعداد سررسیدها با تعداد اقساط یکسان نیست.");
@@ -409,6 +546,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
     return {draft:draftView(draft,error.message,undefined,fields)};
   }
   if (attempted===values._invalid) delete values._invalid;
+  if (draft.operation==="contract_create") await refreshContractFinance(values);
   draft.values=values;
   if (values.customerRef && !values._customerId) await resolveDraftCustomer(draft);
   fields = await fieldsForDraft(draft);
@@ -440,11 +578,17 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
         metadataJson: JSON.stringify(Object.fromEntries(Object.entries(draft.values).filter(([key]) => key.startsWith("meta:")).map(([key, value]) => [key.slice(5), value]))),
       } : inputs };
     const prepared=await prepareAIOperation(actor,draft.operation,proposal);
+    if (draft.values._parentContract) {
+      await db.execute(sql`UPDATE atelier_ai_actions SET status='conversation_customer_pending',
+        parameters=parameters || ${JSON.stringify({_confirmationId:prepared.confirmation?.confirmationId})}::jsonb
+        WHERE id=${draft.id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='conversation_preparing'`);
+    } else {
     await db.execute(sql`DELETE FROM atelier_ai_actions WHERE id=${draft.id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='conversation_preparing'`);
+    }
     return { draft: null, ...prepared };
   } catch (error) {
     if (error instanceof ApiError) {
-      const badField = error.code==="AI_DRAFT_DISCOUNT" ? (draft.values.discountPercent ? "discountPercent" : "discount")
+      const badField = error.code==="AI_DRAFT_INSTALLMENTS" ? "installmentDates" : error.code==="AI_DRAFT_DISCOUNT" ? (draft.values.discountPercent ? "discountPercent" : "discount")
         : error.code==="AI_DRAFT_DEPOSIT" ? "expectedDeposit"
         : error.code==="AI_CATALOG_SELECTION" ? "itemRef"
         : usesGenericEditor(draft) && [400,422].includes(error.status) ? "editValue"

@@ -51,3 +51,33 @@ export function relativeInstallments(text: string, count: number, anchor: Date) 
     return `${year}/${String(month).padStart(2,"0")}/${String(actualDay).padStart(2,"0")}`;
   }).join("، ");
 }
+
+export function contractFinanceCommand(text: string, field?: string) {
+  const normalized = clean(text).replace(/٫/g, ".").replace(/[.!؟]+$/u, "");
+  const values: Record<string,string> = {};
+  const clear: string[] = [];
+  const removal = (name: string) => new RegExp('بدون\\s+' + name + '|' + name + '\\s+(?:(?:رو|را|و)\\s+)?(?:نمی\\s*خواد|نمی\\s*خوا(?:م|هد)|(?:حذف|بردار|وردار)(?: کن)?|صفر)', "u").test(normalized);
+  if (removal("تخفیف")) clear.push("discount", "discountPercent", "_discount");
+  if (removal("پکیج")) clear.push("itemRef","_catalog");
+  if (removal("بیعانه")) clear.push("expectedDeposit", "_deposit");
+  if (removal("(?:اقساط|قسط)") || /^نقدی(?: باشه| باشد)?$/u.test(normalized)) clear.push("installmentCount", "installmentDates");
+  const percent = normalized.match(/(?:^|[^\p{L}\d])(\d{1,3}(?:\.\d{1,2})?|ده)\s*(?:درصد|[%٪])/u);
+  if (percent && !clear.includes("discount") && (field === "discount" || field === "discountPercent" || /تخفیف/u.test(normalized))) {
+    values.discountPercent = percent[1] === "ده" ? "10" : percent[1];
+  }
+  const fixed=normalized.match(/^(?:تخفیف\s+)?((?:\d[\d,٬]*(?:\.\d{1,2})?|یک)(?:\s+(?:میلیون|هزار))?(?:\s+تومان)?)(?:\s+(?:باشه|باشد|بده))?$/u);
+  if (fixed && !values.discountPercent && !clear.includes("discount") && (field==="discount" || field==="discountPercent" || /^تخفیف/u.test(normalized))) {
+    values.discount=fixed[1];
+  }
+  const count = [...normalized.matchAll(/(\d{1,2}|یک|دو|سه|چهار|پنج|شش)\s*قسط/u)].at(-1);
+  if (count && !clear.includes("installmentCount")) values.installmentCount = String(num(count[1]));
+  return { values, clear };
+}
+
+export function customerFieldRequest(text: string) {
+  const request = clean(text).match(/^(شهر(?: محل سکونت)?|نام(?: مشتری)?|ایمیل|آدرس|یادداشت)\s+(.+?)\s+(?:را|رو)\s+(?:تغییر بده|ویرایش کن|عوض کن)[.!؟]?$/u);
+  if (!request) return;
+  const field = request[1].startsWith("شهر") ? "city" : request[1].startsWith("نام") ? "name"
+    : request[1] === "ایمیل" ? "email" : request[1] === "آدرس" ? "address" : "notes";
+  return { field, target: customerReference(request[2]) };
+}

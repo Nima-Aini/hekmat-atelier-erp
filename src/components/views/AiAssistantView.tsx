@@ -28,6 +28,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<{ answer: string; facts: string[]; recommendations: string[]; business?: BusinessResult } | null>(null);
   const [confirmation, setConfirmation] = useState<AIConfirmation | null>(null);
+  const [resumeChoices, setResumeChoices] = useState<{id:string;label:string}[]>([]);
   const [draft, setDraft] = useState<DraftView | null>(null);
   const [phrase, setPhrase] = useState("");
   const [checkRequired, setCheckRequired] = useState(false);
@@ -88,6 +89,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       }]);
       setConfirmation(result.confirmation ?? null);
       if (result.draft !== undefined) setDraft(result.draft);
+      setResumeChoices(result.resumeChoices ?? []);
       setPhrase("");
     } catch (error) { appendError(error instanceof AIRequestError ? error.message + (error.requestId && error.uncertain ? ` کد پیگیری ${error.requestId}` : "") : "ارتباط با سرور برقرار نشد."); }
     finally { setChatLoading(false); }
@@ -119,7 +121,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     if (action==="execute_action") sessionStorage.setItem("atelier-ai-confirmation",JSON.stringify({confirmation}));
     try {
       const completed = action === "execute_action" ? await requestAI({ action, confirmationId, confirmed: true, phrase } satisfies AIConfirmationRequest) : undefined;
-      if (action === "cancel_action") await requestAI({ action, confirmationId } satisfies AIConfirmationRequest);
+      const cancelled = action === "cancel_action" ? await requestAI({ action, confirmationId } satisfies AIConfirmationRequest) : undefined;
+      const resumed=completed?.draft ?? cancelled?.draft;
+      if (resumed) setDraft(resumed);
       closeProposal(action === "execute_action" ? completed?.outcome.summary || `«${confirmation.label}» اعمال شد و نتیجه در سامانه تأیید شد.`
         : revise ? "پیشنهاد قبلی لغو شد. تغییرات دلخواه را بنویسید." : "پیشنهاد لغو شد.");
     } catch (error) {
@@ -136,7 +140,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
     if (!confirmation || chatLoading) return;
     setChatLoading(true);
     try {
-      const { status } = await requestAI({ action: "operation_status", confirmationId: confirmation.confirmationId });
+      const { status, draft: resumed } = await requestAI({ action: "operation_status", confirmationId: confirmation.confirmationId });
       const messagesByStatus: Record<AIConfirmationStatus, string> = {
         verified: `«${confirmation.label}» اعمال شد و نتیجه در سامانه تأیید شد.`,
         unverified: "اجرای عملیات ثبت شده است. بازخوانی نتیجه کامل نشد. رکورد را بررسی کنید.",
@@ -146,6 +150,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
         failed: "اجرای عملیات ناموفق بود. پیش از تهیه پیشنهاد تازه، رکورد را بررسی کنید.",
         processing: "نتیجه هنوز ثبت نشده است. کمی بعد وضعیت را بررسی کنید.",
       };
+      if (resumed) setDraft(resumed);
       const message = messagesByStatus[status];
       if (status === "pending" || status === "processing") {
         setCheckRequired(status === "processing");
@@ -172,13 +177,29 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const prompts = ["قرارداد های امروز را بگو", "فردا چه برنامه هایی داریم؟", "چه تجهیزاتی باید اجاره شوند؟", "کدام رزروها نزدیک هستند؟", "کدام مشتری بیشترین مانده را دارد؟", "امروز چه پرسنلی درگیر هستند؟"];
 
   return <div className="space-y-6">
+    {!!resumeChoices.length && <div className="flex flex-wrap gap-2" aria-label="پیش‌قراردادهای معلق">
+      {resumeChoices.map(choice=><button key={choice.id} className="atelier-button-secondary" disabled={chatLoading || Boolean(confirmation)} onClick={async()=>{
+        setChatLoading(true);
+        try {
+          const result=await requestAI({action:"draft_resume",draftId:draft?.id,draftRevision:draft?.revision,selectedDraftId:choice.id});
+          setDraft(result.draft);
+          setResumeChoices([]);
+        } catch(error) { appendError(error instanceof AIRequestError ? error.message : "ادامهٔ قرارداد ممکن نشد."); }
+        finally { setChatLoading(false); }
+      }}>{choice.label}</button>)}
+    </div>}
     {draft && <section className="atelier-panel space-y-2 p-4 text-sm">
       <h3 className="font-bold">{draft.label}</h3>
       <p>{draft.reply}</p>
-      {draft.summary?.length > 0 && <dl className="grid gap-1 sm:grid-cols-2">{draft.summary.map(row =>
-        <div key={row.label} className="break-words"><dt className="inline font-semibold">{row.label} </dt><dd className="inline">{row.value}</dd>
-        {["مشتری","شماره همراه","نام","عنوان","پکیج و خدمت","بیعانهٔ موردانتظار","تخفیف"].includes(row.label) && <button type="button" className="mr-2 underline" disabled={chatLoading}
+      {draft.summary?.length > 0 && <dl className="grid gap-1 sm:grid-cols-2">{draft.summary.map((row,index) =>
+        <div key={row.label + index} className="break-words"><dt className="inline font-semibold">{row.label} </dt><dd className="inline">{row.value}</dd>
+        {["مشتری","شماره همراه","نام","عنوان","پکیج و خدمت","بیعانهٔ موردانتظار","تخفیف","درصد تخفیف","تعداد اقساط","سررسید اقساط","عنوان قلم دستی","مبلغ قلم دستی"].includes(row.label) && <button type="button" className="mr-2 underline" disabled={chatLoading}
           onClick={()=>setDraftEdit({label:row.label,value:row.value})}>ویرایش</button>}</div>)}</dl>}
+      {draft.label==="ثبت پیش‌قرارداد" && <div className="flex flex-wrap gap-2">
+        {[["پکیج‌ها و خدمات","پکیج و خدمت چی داریم؟"],["نوع قرارداد","چه نوع قراردادهایی داریم؟"],["مشتری جدید","مشتری جدید"],
+          ["حذف تخفیف","بدون تخفیف"],["حذف بیعانه","بیعانه رو حذف کن"],["حذف اقساط","اقساط نمیخواد"]].map(([label,message])=>
+          <button key={label} type="button" className="atelier-button-secondary" disabled={chatLoading || Boolean(confirmation)} onClick={()=>void handleSendChat(message)}>{label}</button>)}
+      </div>}
       {draft.missing && draft.missing!==draft.reply && <p>{draft.missing}</p>}
       {draftEdit && <form className="flex flex-wrap gap-2" onSubmit={async event=>{
         event.preventDefault();
@@ -196,7 +217,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       {draft.choices?.map(choice => <button key={choice.id} type="button" className="atelier-button-secondary ml-2" disabled={chatLoading} onClick={async () => {
         setChatLoading(true);
         try {
-          const result = await requestAI({ action: "draft_choice", draftId: draft.id, draftRevision:draft.revision, ...(choice.kind === "time" ? { timeOption: choice.id } : choice.kind === "catalog" ? {catalogOption:choice.id} : { customerId: choice.id }) });
+          const result = await requestAI({ action: "draft_choice", draftId: draft.id, draftRevision:draft.revision, ...(choice.kind === "time" ? { timeOption: choice.id } : choice.kind === "catalog" ? {catalogOption:choice.id} : choice.kind === "contractType" ? {contractType:choice.id} : { customerId: choice.id }) });
           setDraft(result.draft ?? null);
           setConfirmation(result.confirmation ?? null);
         } catch (error) { appendError(error instanceof AIRequestError ? error.message : "انتخاب مشتری انجام نشد."); }
@@ -204,7 +225,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       }}>{choice.label} {choice.hint}</button>)}
       <button type="button" className="atelier-button-secondary" disabled={chatLoading} onClick={async () => {
         setChatLoading(true);
-        try { await requestAI({ action: "draft_cancel",draftId:draft.id,draftRevision:draft.revision }); setDraft(null); }
+        try { const result=await requestAI({ action: "draft_cancel",draftId:draft.id,draftRevision:draft.revision }); setDraft(result.draft??null); }
         catch { appendError("لغو پیش‌نویس انجام نشد."); }
         finally { setChatLoading(false); }
       }}>لغو پیش‌نویس</button>
