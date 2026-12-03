@@ -6,7 +6,7 @@ import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
-import { employees, studioProjectTypes, studioInstallments, auditLogs } from "@/db/schema";
+import { employees, studioProjectTypes, studioInstallments, auditLogs, accounts, invoices, payments } from "@/db/schema";
 import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract, correctOfficialPresentation, updateContract } from "@/services/studio/finalWorkflow";
 import { contractCustomerFields } from "@/lib/contractCustomerFields";
 import { officialRange, persianDigits } from "@/lib/officialContract";
@@ -115,7 +115,7 @@ describe("official Fardis contracts",()=>{
     await expect(approveContract(actor,(await draft("06", {})).id)).rejects.toThrow("نشانی پرونده");
   });
 
-  it("uses the real three-installment plan for a same-day overnight contract", async () => {
+  it("posts a 25% receipt and three actual installments for a same-day overnight contract", async () => {
     const config = await getAtelierConfig();
     await saveAtelierConfig(actor, {...config, contract: {...(config.contract as object), officialStart:"0040",officialEnd:"0042",
       customerFields: contractCustomerFields({})}});
@@ -125,15 +125,27 @@ describe("official Fardis contracts",()=>{
       idempotencyKey:randomUUID(), projectTypeId, customerName:"مشتری شبانه", mobile:"09050000007",
       contractDate, programDate:contractDate, executionLocation:"تالار",
       items:[{title:"عکاسی",unitPrice:10_000_000}], officialDetails:{eventEnd:"۰۲:۰۰",weddingType:"عقد",overtime:"۰"},
-      proposedPaymentPlan:{expectedDeposit:"0",dueDates:dates},
+      proposedPaymentPlan:{expectedDeposit:"2500000.00",dueDates:dates},
     });
-    const approved = await approveContract(actor,draft.id);
+    const [account] = await db.insert(accounts).values({code:`OFFICIAL-${randomUUID()}`,name:"صندوق آزمایش قرارداد رسمی",type:"cash"}).returning();
+    const approved = await approveContract(actor,draft.id,{
+      expectedRevision:draft.updatedAt.toISOString(), receipt:{amount:"2500000.00",accountId:account.id,method:"cash"},
+    });
+    if (!approved.invoiceId) throw new Error("Missing test invoice");
+    const [invoice] = await db.select().from(invoices).where(eq(invoices.id,approved.invoiceId));
+    expect(invoice.balanceDue).toBe("7500000.00");
+    expect((await approveContract(actor,draft.id)).invoiceId).toBe(approved.invoiceId);
+    const receipts = await db.select().from(payments).where(eq(payments.invoiceId,approved.invoiceId));
+    expect(receipts.map(receipt => receipt.amount)).toEqual(["2500000.00"]);
     expect(approved.officialSnapshot).toMatchObject({eventEnd:"02:00", weddingType:"عقد",overtimeNumber:"۰"});
     expect(approved.officialSnapshot?.printWarnings).toContain("پایان مراسم در روز بعد است.");
-    expect(approved.officialSnapshot?.secondNumber).toBeUndefined();
+    expect(approved.officialSnapshot?.printWarnings).toContain("برنامه پرداخت این قرارداد");
+    for (const slot of ["firstNumber", "secondNumber", "balanceNumber", "firstDate", "secondDate", "balanceDate"]) {
+      expect(approved.officialSnapshot?.[slot]).toBeUndefined();
+    }
     const rows = await db.select().from(studioInstallments).where(eq(studioInstallments.contractId,draft.id));
     expect(rows.sort((a,b) => a.position - b.position).map(row => [row.amount,row.dueDate.toISOString()])).toEqual([
-      ["3333333.33",dates[0]], ["3333333.33",dates[1]], ["3333333.34",dates[2]],
+      ["2500000.00",dates[0]], ["2500000.00",dates[1]], ["2500000.00",dates[2]],
     ]);
   });
 
