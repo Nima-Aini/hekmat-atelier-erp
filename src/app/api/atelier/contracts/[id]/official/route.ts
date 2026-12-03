@@ -16,7 +16,7 @@ export async function GET(_: Request, {params}: Args) {
     if (contract.status !== "signed" || !contract.officialSerial || !contract.officialSnapshot)
       throw new ApiError(409,"نسخهٔ رسمی فقط برای قرارداد تأییدشدهٔ دارای شماره قابل چاپ است.");
     const [one,two] = await readOfficialTemplate(undefined, contract.officialSnapshot.templateVersion);
-    const html = renderOfficialContract(contract.officialSnapshot,contract.officialSerial,[one.toString("base64"),two.toString("base64")]);
+    const html = renderOfficialContract(contract.officialSnapshot,contract.officialSerial,[one.toString("base64"),two.toString("base64")],id);
     return new Response(html,{headers:{
       "Content-Type":"text/html; charset=utf-8", "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff",
       "Referrer-Policy":"no-referrer",

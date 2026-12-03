@@ -6,28 +6,33 @@ on:
 permissions:
   contents: read
 jobs:
-  browser:
+
+  official-print:
+    name: Official contract PDF structure
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16
-        env: { POSTGRES_USER: atelier_ux, POSTGRES_PASSWORD: atelier_ux, POSTGRES_DB: atelier_ux }
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U atelier_ux" --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      DB_DRIVER: postgres
-      DATABASE_URL: postgresql://atelier_ux:atelier_ux@127.0.0.1:5432/atelier_ux
-      AUTH_SECRET: ci-browser-only-auth-secret
-      INITIAL_ADMIN_USERNAME: ux_admin
-      INITIAL_ADMIN_PASSWORD: ci-browser-only-admin-password
-      BACKUP_LOCAL_PATH: /tmp/atelier-browser-backups
-      SECURE_COOKIES: "false"
-      APP_ENV: test
-      UX_DISPOSABLE_DATABASE: "true"
-      UX_BASE_URL: http://127.0.0.1:3310
-      UX_ADMIN_USERNAME: ux_admin
-      UX_ADMIN_PASSWORD: ci-browser-only-admin-password
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - name: Install isolated browser test tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/atelier-browser" playwright@1.62.1 @sparticuz/chromium@158.0.0 --no-audit --no-fund
+          cd "$RUNNER_TEMP/atelier-browser"
+          chromium_path=$(node --input-type=module -e 'import chromium from "@sparticuz/chromium"; console.log(await chromium.executablePath())')
+          printf 'UX_CHROMIUM_PATH=%s\n' "$chromium_path" >> "$GITHUB_ENV"
+      - name: Verify browser-generated official A3 PDF
+        run: PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/atelier-browser/node_modules/playwright" node --import tsx scripts/official-print-pdf.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atelier-synthetic-a3-pdf
+          path: /tmp/atelier-official-A3-sample.pdf
+
+  live-ai:
+    name: Live Gemini availability
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,7 +40,6 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Probe live Gemini access with synthetic data
         id: gemini_probe
-        continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
@@ -59,6 +63,36 @@ jobs:
             process.exitCode = 1;
           }
           JS
+
+  ai-fixture-and-ux:
+    name: AI fixture and ERP browser regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: atelier_ux, POSTGRES_PASSWORD: atelier_ux, POSTGRES_DB: atelier_ux }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U atelier_ux" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DB_DRIVER: postgres
+      DATABASE_URL: postgresql://atelier_ux:atelier_ux@127.0.0.1:5432/atelier_ux
+      AUTH_SECRET: ci-browser-only-auth-secret
+      INITIAL_ADMIN_USERNAME: ux_admin
+      INITIAL_ADMIN_PASSWORD: ci-browser-only-admin-password
+      BACKUP_LOCAL_PATH: /tmp/atelier-browser-backups
+      SECURE_COOKIES: "false"
+      APP_ENV: test
+      AI_TEST_GEMINI_URL: http://127.0.0.1:3311
+      UX_DISPOSABLE_DATABASE: "true"
+      UX_BASE_URL: http://127.0.0.1:3310
+      UX_ADMIN_USERNAME: ux_admin
+      UX_ADMIN_PASSWORD: ci-browser-only-admin-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
       - name: Install isolated browser test tools
         run: |
@@ -66,14 +100,9 @@ jobs:
           cd "$RUNNER_TEMP/atelier-browser"
           chromium_path=$(node --input-type=module -e 'import chromium from "@sparticuz/chromium"; console.log(await chromium.executablePath())')
           printf 'UX_CHROMIUM_PATH=%s\n' "$chromium_path" >> "$GITHUB_ENV"
-      - name: Verify browser-generated official A3 PDF
-        run: PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/atelier-browser/node_modules/playwright" node --import tsx scripts/official-print-pdf.mjs
       - name: Verify desktop and mobile workflows on disposable data
         shell: bash
-        env:
-          GEMINI_API_KEY: ${{ steps.gemini_probe.outcome == 'success' && secrets.GEMINI_API_KEY || '' }}
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then export AI_TEST_GEMINI_URL=http://127.0.0.1:3311; fi
           node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3310 > /tmp/atelier-ui.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
@@ -83,18 +112,26 @@ jobs:
           done
           set -o pipefail
           PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/atelier-browser/node_modules/playwright" node scripts/ux-browser-smoke.mjs | tee /tmp/atelier-browser-result.log || { tail -100 /tmp/atelier-ui.log; exit 1; }
-          if [ -n "$GEMINI_API_KEY" ]; then grep -Fx 'AI_BROWSER_PROVIDER=live_gemini' /tmp/atelier-browser-result.log; fi
-      - name: Require live verification when Gemini is configured
-        if: ${{ !cancelled() && steps.gemini_probe.outcome == 'failure' }}
-        run: |
-          echo 'Live Gemini unavailable. A fixture run cannot satisfy the live release gate.'
-          exit 1
+          grep -Fx 'AI_BROWSER_PROVIDER=local_sdk_transport_fixture' /tmp/atelier-browser-result.log
       - name: Upload synthetic browser screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: atelier-browser-screenshots
-          path: |
-            /tmp/atelier-*.png
-            /tmp/atelier-official-A3-sample.pdf
+          path: /tmp/atelier-*.png
           if-no-files-found: ignore
+
+  browser:
+    # Preserve the original release status and its live-provider requirement.
+    needs: [official-print, ai-fixture-and-ux, live-ai]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all release checks
+        env:
+          PRINT_RESULT: ${{ needs.official-print.result }}
+          FIXTURE_RESULT: ${{ needs.ai-fixture-and-ux.result }}
+          LIVE_RESULT: ${{ needs.live-ai.result }}
+        run: |
+          printf 'Official PDF: %s\nERP browser and AI fixtures: %s\nLive Gemini: %s\n' "$PRINT_RESULT" "$FIXTURE_RESULT" "$LIVE_RESULT"
+          test "$PRINT_RESULT" = success && test "$FIXTURE_RESULT" = success && test "$LIVE_RESULT" = success
