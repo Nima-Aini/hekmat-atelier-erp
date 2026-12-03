@@ -101,7 +101,12 @@ async function dispatch(tool: Operation, parameters: Parameters) {
   if (!handler) throw new ApiError(400, "این عملیات در برنامه پشتیبانی نمی‌شود.");
   const url = new URL("http://atelier.internal/api/ai/operation");
   for (const [key, value] of Object.entries(parameters.query || {})) url.searchParams.set(key, String(value));
-  const request = new NextRequest(url, { method: tool.method, headers: { "Content-Type": "application/json" }, ...(tool.method !== "GET" ? { body: JSON.stringify(parameters.input || {}) } : {}) });
+  const input = { ...parameters.input };
+  if (tool === AI_OPERATIONS.customer_update && Object.hasOwn(input, "notes")) {
+    input.customerNotes = input.notes;
+    delete input.notes;
+  }
+  const request = new NextRequest(url, { method: tool.method, headers: { "Content-Type": "application/json" }, ...(tool.method !== "GET" ? { body: JSON.stringify(input) } : {}) });
   const response = await handler(request, { params: Promise.resolve({ ...parameters.params, ...(parameters.targetId ? { id: parameters.targetId } : {}) }) });
   const result = await response.json();
   if (!response.ok || result.success === false) {
@@ -122,6 +127,7 @@ const customerPreviewLabels = {
   region: "منطقه",
   postalCode: "کد پستی",
   address: "آدرس",
+  notes: "یادداشت مشتری",
 } as const;
 
 async function prepareCustomerUpdate(tool: Operation, parameters: Parameters) {

@@ -75,9 +75,11 @@ export function contractFinanceCommand(text: string, field?: string) {
 }
 
 export function customerFieldRequest(text: string) {
-  const request = clean(text).match(/^(شهر(?: محل سکونت)?|نام(?: مشتری)?|ایمیل|آدرس|یادداشت)\s+(.+?)\s+(?:را|رو)\s+(?:تغییر بده|ویرایش کن|عوض کن)[.!؟]?$/u);
+  const request = clean(text).match(/^(شهر(?: محل سکونت)?|نام(?: مشتری)?|ایمیل|آدرس|یادداشت|تلفن دوم|نام مجموعه|منطقه|کد پستی)\s+(.+?)\s+(?:را|رو)\s+(?:تغییر بده|ویرایش کن|عوض کن)[.!؟]?$/u);
   if (!request) return;
-  const field = request[1].startsWith("شهر") ? "city" : request[1].startsWith("نام") ? "name"
-    : request[1] === "ایمیل" ? "email" : request[1] === "آدرس" ? "address" : "notes";
+  const fields = { "شهر":"city", "شهر محل سکونت":"city", "نام":"name", "نام مشتری":"name",
+    "ایمیل":"email", "آدرس":"address", "یادداشت":"notes", "تلفن دوم":"phone",
+    "نام مجموعه":"storeName", "منطقه":"region", "کد پستی":"postalCode" } as const;
+  const field = fields[request[1] as keyof typeof fields];
   return { field, target: customerReference(request[2]) };
 }

@@ -127,6 +127,7 @@ try {
  {
  const groundedNames = ["مینا احمدی", "سارا محمدی", "نیما کریمی", "پریسا نوری", "امیر شریفی"];
  await page.goto(`${base}/ai`);
+ let captureContractDialogue = false;
  const askGrounded = async message => {
   const request = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "chat");
   await page.getByLabel("پرسش از دستیار").fill(message);
@@ -134,6 +135,12 @@ try {
   const response = await request;
   const body = await response.json();
   assert.ok(response.ok(), JSON.stringify(body));
+  if (captureContractDialogue) {
+   console.log("AI_CONTRACT_BROWSER_DIALOGUE", JSON.stringify({
+    user: message, reply: body.reply, preview: Boolean(body.confirmation),
+    summary: body.draft?.summary, comparison: body.confirmation?.comparison,
+   }));
+  }
   return body;
  };
  const confirmGrounded = async proposal => {
@@ -550,12 +557,22 @@ try {
  const editByName = (await askGrounded("عمادی")).confirmation;
  await confirmGrounded(editByName);
  assert.equal((await auditPool.query("SELECT mobile FROM customers WHERE name=$1",[emadi.customer.name])).rows[0].mobile,"09125559883");
+ captureContractDialogue = true;
  const generic=await askGrounded("شهر محل سکونت عمادی رو تغییر بده");
  assert.equal(generic.draft.label,"ویرایش مشتری");
  assert.match(generic.draft.reply,/شهر/);
  const cityEdit=(await askGrounded("شیراز")).confirmation;
  assert.ok(cityEdit?.comparison.some(row=>row.field==="شهر" && row.after==="شیراز"));
  await confirmGrounded(cityEdit);
+ const notesDraft=await askGrounded("یادداشت عمادی رو تغییر بده");
+ assert.match(notesDraft.draft.reply,/یادداشت/);
+ const notesEdit=(await askGrounded("یادداشت آزمایشی مرورگر")).confirmation;
+ assert.ok(notesEdit?.comparison.some(row=>row.field==="یادداشت مشتری" && row.after==="یادداشت آزمایشی مرورگر"));
+ await confirmGrounded(notesEdit);
+ const notes=(await auditPool.query("SELECT c.notes,s.notes AS studio_notes FROM customers c JOIN studio_customers s ON s.customer_id=c.id WHERE c.name=$1",[emadi.customer.name])).rows[0];
+ assert.equal(notes.notes,"یادداشت آزمایشی مرورگر");
+ assert.equal(notes.studio_notes,null);
+ captureContractDialogue = false;
  const editedProfile=await askGrounded("پرونده مشتری عمادی");
  assert.match(editedProfile.reply,/عمادی/);
  assert.equal((await auditPool.query("SELECT city FROM customers WHERE name=$1",[emadi.customer.name])).rows[0].city,"شیراز");
@@ -639,6 +656,7 @@ try {
  const bundle=(await auditPool.query("INSERT INTO studio_catalog(kind,name,job_type,base_price,specifications) VALUES ('package','پکیج نقره‌ای رگرسیون','portrait',0,$1::jsonb) RETURNING id,base_price",[JSON.stringify({itemIds:serviceIds})])).rows[0];
  assert.equal(Number(bundle.base_price),0);
  await auditPool.query("INSERT INTO studio_catalog(kind,name,job_type,base_price,active) VALUES ('package','پکیج قیمت صفر رگرسیون','portrait',0,true),('package','پکیج نقره‌ای مشابه رگرسیون','portrait',30000000,true),('package','پکیج غیرفعال رگرسیون','portrait',20000000,false)");
+ captureContractDialogue = true;
  const outsideCatalog=await askGrounded("پکیج چیا داریم؟");
  assert.ok(outsideCatalog.business.table.rows.some(row=>row[0]==="پکیج نقره‌ای رگرسیون" && row[1].replace(/[^۰-۹]/g,"")==="۲۰۰۰۰۰۰۰"));
  assert.ok(!outsideCatalog.business.table.rows.some(row=>row[0]==="پکیج غیرفعال رگرسیون"));
@@ -720,6 +738,7 @@ try {
  await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).click();
  await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).waitFor({state:"hidden"});
 
+ captureContractDialogue = false;
  console.log("AI_CONTRACT_CATALOG_REGRESSION=passed");
  console.log("AI_CONVERSATION_REGRESSION=passed");
  console.log("AI_GROUNDED_BROWSER=passed");

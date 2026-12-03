@@ -227,7 +227,11 @@ export async function resumeCreationDraft(actor: EmployeeContext, id?: string, r
       AND expires_at>now() ${selectedId ? sql`AND id=${selectedId}::uuid` : sql``} ${contractOnly ? sql`AND operation='contract_create'` : sql``} ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`);
     if (!rows[0] || !isDraftOperation(String(rows[0].operation))) return;
     await allowDraft(actor,String(rows[0].operation) as DraftOperation);
-    if (current) await tx.execute(sql`UPDATE atelier_ai_actions SET status='conversation_suspended',updated_at=now() WHERE id=${current.id}::uuid AND actor_id=${actor.employeeId}::uuid AND xmin::text=${current.revision}`);
+    if (current) {
+      const suspended = await tx.execute(sql`UPDATE atelier_ai_actions SET status='conversation_suspended',updated_at=now()
+        WHERE id=${current.id}::uuid AND actor_id=${actor.employeeId}::uuid AND status='conversation_draft' AND xmin::text=${current.revision} RETURNING id`);
+      if (!suspended.rows.length) throw new ApiError(409,"پیش‌نویس هم‌زمان تغییر کرد.","AI_DRAFT_STALE");
+    }
     await tx.execute(sql`UPDATE atelier_ai_actions SET status='conversation_draft',updated_at=now() WHERE id=${String(rows[0].id)}::uuid AND actor_id=${actor.employeeId}::uuid`);
   });
   return activeCreationDraft(actor);
@@ -323,7 +327,7 @@ export async function startNaturalCustomerEdit(actor: EmployeeContext, target: s
   if (!Object.hasOwn(operationSchema("customer_update")?.input ?? {},field)) throw new ApiError(422,"این فیلد در ویرایش مشتری پشتیبانی نمی‌شود.");
   const matches = await findAIReferenceMatches("customer","مشتری",undefined,target);
   if (matches.length!==1) throw new ApiError(422,matches.length ? "چند مشتری پیدا شد. نام یا شمارهٔ دقیق را بنویسید." : "مشتری پیدا نشد.");
-  const {rows} = await db.execute(sql`SELECT c.name,c.phone,c.email,c.city,c.address,c.notes FROM customers c
+  const {rows} = await db.execute(sql`SELECT c.name,c.phone,c.email,c.city,c.address,c.notes,c.store_name AS "storeName",c.region,c.postal_code AS "postalCode" FROM customers c
     JOIN studio_customers s ON s.customer_id=c.id WHERE s.id=${matches[0].id}::uuid`);
   const values = rows[0];
   if (!values) throw new ApiError(404,"مشتری پیدا نشد.");
