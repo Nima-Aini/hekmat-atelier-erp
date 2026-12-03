@@ -50,7 +50,7 @@ export async function POST(req: Request) {
       if (typeof body.field!=="string" || !Object.hasOwn(fields,body.field) || typeof body.value!=="string" || !body.value.trim() || body.value.length>200)
         throw new ApiError(400,"فیلد یا مقدار ویرایش معتبر نیست.");
       const next=await continueCreationDraft(actor,body.draftId,`اصلاح ${fields[body.field]}: ${body.value}`,undefined,undefined,body.draftRevision);
-      return json({success:true,...next,reply:next.reply ?? next.draft?.reply ?? (next.confirmation ? "پیش‌نمایش آماده است." : "پیش‌نمایش ساخته نشد. وضعیت پیش‌نویس را بررسی کنید.")});
+      return json({success:true,...next,reply:next.reply ?? next.draft?.reply ?? ("confirmation" in next && next.confirmation ? "پیش‌نمایش آماده است." : "پیش‌نمایش ساخته نشد. وضعیت پیش‌نویس را بررسی کنید.")});
     }
     if (body.action === "draft_choice") {
       assertUuidWithMessage(body.draftId);
@@ -61,7 +61,7 @@ export async function POST(req: Request) {
       } else if (body.timeOption === undefined) assertUuidWithMessage(body.customerId);
       else if (typeof body.timeOption !== "string" || body.timeOption.length > 40) throw new ApiError(400, "زمان پیشنهادی معتبر نیست.");
       const next = await continueCreationDraft(actor, body.draftId, "", body.customerId, body.timeOption,body.draftRevision,body.catalogOption,undefined,body.contractType);
-      return json({ success: true, ...next, reply: next.reply ?? next.draft?.reply ?? (next.confirmation ? "پیش‌نمایش آماده است." : "پیش‌نمایش ساخته نشد. وضعیت پیش‌نویس را بررسی کنید.") });
+      return json({ success: true, ...next, reply: next.reply ?? next.draft?.reply ?? ("confirmation" in next && next.confirmation ? "پیش‌نمایش آماده است." : "پیش‌نمایش ساخته نشد. وضعیت پیش‌نویس را بررسی کنید.") });
     }
     if (body.action === "draft_cancel" || body.action === "draft_suspend") {
       const draft=await cancelCreationDraft(actor,body.draftId,body.draftRevision,body.action==="draft_suspend");
