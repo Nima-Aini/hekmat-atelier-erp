@@ -1,7 +1,7 @@
 "use client";
 import { useUrlState } from "@/lib/useUrlState";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -18,6 +18,8 @@ import { BackupView } from "@/components/views/BackupView";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { atelierPrompt, atelierToast } from "@/lib/atelierFeedback";
+import { normalizeSerial, persianDigits } from "@/lib/officialContract";
+import { readOfficialResponse, type OfficialPage, type OfficialReadiness } from "@/lib/officialReadiness";
 
 import { AppearanceSettings } from "./AppearanceSettings";
 
@@ -59,6 +61,7 @@ export function FinalSettingsView() {
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [saving, setSaving] = useState(false),
+    [officialSaveState,setOfficialSaveState] = useState({revision:0,ok:false,text:""}),
     [system, setSystem] = useState<"status" | "backup" | "audit">("status");
   const load = () => {
     setLoading(true);
@@ -93,9 +96,14 @@ export function FinalSettingsView() {
         body: JSON.stringify({ config }),
       }).then((r) => r.json());
       if (!data.success) throw new Error(data.error || "ذخیره انجام نشد.");
+      if (tab === "تنظیمات قرارداد") {
+        setOfficialSaveState(prev=>({revision:prev.revision+1,ok:true,text:"تنظیمات ذخیره شد. وضعیت ثبت‌شدهٔ چاپ رسمی پایین به‌روز می‌شود."}));
+      }
       atelierToast("تنظیمات ذخیره شد.", "success");
     } catch (reason) {
-      atelierToast(reason instanceof Error ? reason.message : "ذخیره انجام نشد.", "error");
+      const message=reason instanceof Error ? reason.message : "ذخیره انجام نشد.";
+      if (tab === "تنظیمات قرارداد") setOfficialSaveState(prev=>({...prev,ok:false,text:message}));
+      atelierToast(message, "error");
     } finally {
       setSaving(false);
     }
@@ -170,10 +178,14 @@ export function FinalSettingsView() {
         {tab === "عناوین مراجعات روزانه" && <DailyVisitTitleEditor rows={dailyVisitTitles} reload={load} />}
         {tab === "تنظیمات قرارداد" && (
           <Grid>
-            <OfficialTemplateUpload />
+            <OfficialTemplateUpload revision={officialSaveState.revision} inputStart={section("contract").officialStart || ""} inputEnd={section("contract").officialEnd || ""} />
             <Text label="شروع بازهٔ چهاررقمی رسمی (مثلاً ۰۰۰۱)" value={section("contract").officialStart || ""} set={value => patch("contract", { officialStart: value })} />
             <Text label="پایان بازهٔ چهاررقمی رسمی (مثلاً ۰۹۹۹)" value={section("contract").officialEnd || ""} set={value => patch("contract", { officialEnd: value })} />
-            <p className="text-sm text-zinc-500">برای فعال کردن چاپ رسمی، هر دو مقدار را وارد کنید. شمارهٔ داخلی تغییری نمی‌کند.</p>
+            <div className="space-y-2 sm:col-span-2">
+              <button type="button" className="atelier-button" disabled={saving} onClick={()=>void save()}>{saving?"در حال ذخیرهٔ بازه…":"ذخیرهٔ بازهٔ شماره‌گذاری"}</button>
+              {officialSaveState.text && <p role={officialSaveState.ok?"status":"alert"} className={officialSaveState.ok?"text-sm text-emerald-500":"text-sm text-red-500"}>{officialSaveState.text}</p>}
+              <p className="text-sm text-zinc-500">شمارهٔ رسمی فقط هنگام تأیید قرارداد جدید ثبت می‌شود. شمارهٔ داخلی تغییر نمی‌کند.</p>
+            </div>
             <Text
               label="پیشوند شماره قرارداد"
               value={section("contract").numberPrefix || "AT"}
@@ -817,31 +829,78 @@ function NumberField({
 }
 
 
-function OfficialTemplateUpload() {
-  const [first,setFirst]=useState<File|null>(null);
-  const [second,setSecond]=useState<File|null>(null);
-  const [installed,setInstalled]=useState(false);
-  const [busy,setBusy]=useState(false);
+const officialTemplateUrl = "/api/atelier/settings/official-template";
+
+function OfficialTemplateUpload({revision,inputStart,inputEnd}:{revision:number;inputStart:string;inputEnd:string}) {
+  const [picked,setPicked]=useState<Partial<Record<OfficialPage,File>>>({});
+  const [server,setServer]=useState<OfficialReadiness|null>(null);
+  const [busy,setBusy]=useState<OfficialPage|null>(null);
+  const [messages,setMessages]=useState<Partial<Record<OfficialPage,{text:string;ok:boolean}>>>({});
+  const [readError,setReadError]=useState("");
+  const [retry,setRetry]=useState(0);
+  const latestRequest=useRef(0);
   useEffect(()=>{
-    let live=true;
-    void fetch("/api/atelier/settings/official-template",{cache:"no-store"}).then(response=>response.json()).then(data=>{if(live)setInstalled(data.installed===true);}).catch(()=>{});
-    return ()=>{live=false;};
-  },[]);
-  const upload=async()=>{
-    if(!first||!second||busy)return;setBusy(true);
-    const body=new FormData();body.set("first",first);body.set("second",second);
+    const request=++latestRequest.current;
+    const controller=new AbortController();
+    fetch(officialTemplateUrl,{cache:"no-store",signal:controller.signal}).then(readOfficialResponse)
+      .then(data=>{if(!controller.signal.aborted&&latestRequest.current===request){setServer(data);setReadError("");}})
+      .catch(error=>{if(!controller.signal.aborted&&latestRequest.current===request)setReadError(error instanceof Error?error.message:"خواندن وضعیت ممکن نشد.");});
+    return ()=>controller.abort();
+  },[revision,retry]);
+  const upload=async(page:OfficialPage)=>{
+    const file=picked[page];
+    if(!file||busy)return;
+    const message=(text:string,ok:boolean)=>setMessages(prev=>({...prev,[page]:{text,ok}}));
+    if(file.size>900_000){message("فایل اصلی این صفحه را انتخاب کنید؛ حداکثر حجم ۹۰۰ کیلوبایت است.",false);return;}
+    latestRequest.current+=1;
+    setBusy(page);
+    message("در حال ارسال فایل و بررسی سرور…",true);
     try {
-      const response=await fetch("/api/atelier/settings/official-template",{method:"POST",body});
-      const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||"قالب نصب نشد.");
-      setInstalled(true);
-    }catch(error){atelierToast(error instanceof Error ? error.message : "قالب نصب نشد.","error");}finally{setBusy(false);}
+      const response=await fetch(`${officialTemplateUrl}?page=${page}`,{
+        method:"POST",headers:{"Content-Type":"image/jpeg"},body:file,signal:AbortSignal.timeout(25_000),
+      });
+      const result=await readOfficialResponse(response) as OfficialReadiness;
+      if (!(page===1 ? result.pages.one : result.pages.two)) throw new Error("سرور این صفحه را تأیید نکرد.");
+      setServer(result);
+      setReadError("");
+      message("این صفحه تأیید و ذخیره شد.",true);
+    }catch(error){
+      message(error instanceof Error && error.name!=="TimeoutError" ? error.message : "پاسخ به‌موقع نرسید. وضعیت را تازه کنید یا دوباره همین صفحه را بفرستید.",false);
+    }finally{setBusy(null);}
   };
-  return <section className="space-y-2 rounded border border-zinc-300 p-3">
-    <strong>قالب اتحادیه فردیس (خصوصی)</strong>
-    {installed?<p>هر دو صفحه نصب شده‌اند.</p>:<>
-      <label className="block">صفحهٔ اول (001.jpg)<input className="block" type="file" accept="image/jpeg" onChange={e=>setFirst(e.target.files?.[0]??null)} /></label>
-      <label className="block">صفحهٔ دوم (002.jpg)<input className="block" type="file" accept="image/jpeg" onChange={e=>setSecond(e.target.files?.[0]??null)} /></label>
-      <button type="button" className="atelier-button" disabled={!first||!second||busy} onClick={()=>void upload()}>نصب خصوصی قالب رسمی</button>
-    </>}
+  const cleanInput = (value:string) => normalizeSerial(value) ?? value.trim();
+  const dirty=server!==null && (cleanInput(inputStart)!==(server.range?.start??"") || cleanInput(inputEnd)!==(server.range?.end??""));
+  return <section className="space-y-3 rounded-xl border border-zinc-300 p-4 sm:col-span-2" aria-label="وضعیت چاپ قرارداد رسمی">
+    <strong>نصب خصوصی قالب رسمی فردیس</strong>
+    <p className="text-sm text-zinc-500">فایل‌ها جداگانه ارسال می‌شوند. بعد از انتخاب هر عکس، دکمهٔ «بارگذاری» همان صفحه را بزنید.</p>
+    <div className="grid gap-3 sm:grid-cols-2">
+    {([1,2] as const).map(page=>{
+      const label=page===1?"صفحهٔ اول":"صفحهٔ دوم";
+      const confirmed=page===1?server?.pages.one:server?.pages.two;
+      const feedback=messages[page]; const uploading=busy===page;
+      return <div key={page} className="space-y-2 rounded-lg border border-zinc-400/40 p-3">
+        <p><strong>{label}</strong> · <span className={confirmed?"text-emerald-600":"text-amber-600"}>{confirmed?"تأیید و ذخیره شد":server?"در انتظار بارگذاری":"در انتظار بررسی"}</span></p>
+        {!confirmed && <>
+          <label className="block text-sm" htmlFor={`official-file-${page}`}>فایل اصلی {page===1?"001.jpg":"002.jpg"}</label>
+          <input id={`official-file-${page}`} className="block max-w-full text-sm" type="file" accept="image/jpeg,.jpg,.jpeg" disabled={busy!==null} onChange={e=>{
+            const file=e.target.files?.[0];setPicked(prev=>({...prev,[page]:file}));setMessages(prev=>({...prev,[page]:undefined}));
+          }} />
+          <button type="button" className="atelier-button" disabled={!picked[page]||busy!==null} onClick={()=>void upload(page)}>{uploading?"در حال بارگذاری…":`بارگذاری ${label}`}</button>
+        </>}
+        {feedback && <p role={feedback.ok?"status":"alert"} className={feedback.ok?"text-sm text-emerald-600":"text-sm text-red-600"}>{feedback.text}</p>}
+      </div>;
+    })}
+    </div>
+    {readError && <p role="alert" className="text-sm text-red-600">{readError}</p>}
+    <div className="space-y-2 rounded-lg bg-zinc-500/10 p-3" aria-live="polite">
+      <strong className={server?.ready&&!dirty&&!readError?"text-emerald-600":"text-amber-600"}>
+        {server?.ready&&!dirty&&!readError?"آمادهٔ چاپ قرارداد رسمی A3":server?"چاپ رسمی هنوز آماده نیست":"در حال بررسی وضعیت چاپ رسمی…"}
+      </strong>
+      {server?.range && <p className="text-sm">بازهٔ تأییدشدهٔ سرور: {persianDigits(server.range.start)} تا {persianDigits(server.range.end)}{server.available!==null&&` · ${server.available.toLocaleString("fa-IR")} شماره باقی مانده`}</p>}
+      {dirty && <p className="text-sm text-amber-600">تغییر بازه هنوز ذخیره نشده است.</p>}
+      {!!server?.problems.length && <ul className="list-disc space-y-1 pr-5 text-sm">{server.problems.map(problem=><li key={problem}>{problem}</li>)}</ul>}
+      {server?.ready&&!dirty&&!readError && <p className="text-sm">یک پیش‌قرارداد کامل را تأیید کنید. در «قراردادهای تأییدشده» دکمهٔ «چاپ قرارداد رسمی A3» فعال می‌شود.</p>}
+      <button type="button" className="atelier-button-secondary" disabled={busy!==null} onClick={()=>setRetry(x=>x+1)}>بازخوانی وضعیت از سرور</button>
+    </div>
   </section>;
 }
