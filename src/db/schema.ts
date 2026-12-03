@@ -987,6 +987,13 @@ export const studioProjectTypes = pgTable("studio_project_types", {
 });
 
 // 16.3. Studio Contracts
+export const atelierOfficialTemplates = pgTable("atelier_official_templates", {
+  id: text("id").primaryKey(),
+  firstPage: text("first_page").notNull(),
+  secondPage: text("second_page").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
 export const studioContracts = pgTable("studio_contracts", {
   cancelledAt: timestamp("cancelled_at"),
   cancellationReason: text("cancellation_reason"),
@@ -994,6 +1001,9 @@ export const studioContracts = pgTable("studio_contracts", {
   id: uuid("id").defaultRandom().primaryKey(),
   packageSnapshot: jsonb("package_snapshot"),
   contractNumber: text("contract_number").notNull().unique(), // e.g. CTR-1403-0001
+  officialSerial: text("official_serial"),
+  officialDetails: jsonb("official_details").$type<Record<string, string>>(),
+  officialSnapshot: jsonb("official_snapshot").$type<Record<string, string>>(),
   studioProjectId: uuid("studio_project_id").notNull().references(() => studioProjects.id, { onDelete: "cascade" }),
   invoiceId: uuid("invoice_id").references(() => invoices.id),
   idempotencyKey: text("idempotency_key"),
