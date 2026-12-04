@@ -48,3 +48,11 @@ The generated file holds a salted hash and independent session secret. Keep it p
 For a reviewed adoption, explicitly set `PLATFORM_ADOPT_LEGACY=true` on the control plane. The `legacy` entry is derived solely from the current Atelier DB connection. The account service checks that the connection matches that database and restricted role and that it is not bound to a tenant before accessing accounts. This exposes the original unprefixed login names to the authenticated platform administrator. Initial-manager creation and role changes for the legacy workspace are rejected. No migration, copy, seed, or reassignment of the legacy database is performed.
 
 On separately bound workspaces, the central administrator may change the account role to manager or Atelier personnel. Changes invalidate existing sessions and are audited. Deactivating or demoting the last active manager is rejected. Local staff creation continues through the personnel panel.
+
+## Staging capacity and activation boundary
+
+A read-only check on December 4, 2026 measured two logical CPUs, 3.73 GiB total memory, 2.44 GiB available memory, no swap, and one existing Atelier listener using about 205 MiB RSS at idle. A one-second idle sample showed no CPU activity. These are point-in-time measurements, not a concurrency or maximum-capacity test.
+
+The staging legacy database grants `PUBLIC CONNECT`. Its application role is deliberately unable to create databases or roles. The existing provisioner rejects putting new tenant roles on that cluster under those conditions. Preserve that rejection. Use a separate PostgreSQL cluster or explicitly review legacy grants and affected identities before installing a dedicated operator. Do not add `CREATEROLE` or `CREATEDB` to the web role.
+
+Do not expose a production queue or route traffic until a bounded worker and runtime supervisor can prove and maintain tenant DB, process and file isolation. A pilot of up to two additional runtimes is a sizing candidate, not an enabled limit. Verify peak RSS and latency under representative concurrent load and reserve capacity for the other applications before increasing it. The current pipeline still deploys only the existing single Atelier process. Provisioning, ingress cutover, per-atelier backup/restore and authenticated live acceptance remain activation gates.
