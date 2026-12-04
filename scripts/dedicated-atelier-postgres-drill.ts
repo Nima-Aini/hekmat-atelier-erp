@@ -21,7 +21,7 @@ async function workspace(id: string) {
 async function nativeTool(name: "pg_dump" | "pg_restore", args: string[], connection: URL) {
   await exec(join(tools, name), args, {
     env: {
-      PATH: process.env.PATH,
+      NODE_ENV: "test", PATH: process.env.PATH,
       PGHOST: connection.hostname, PGPORT: connection.port, PGUSER: connection.username,
       PGPASSWORD: connection.password, PGDATABASE: connection.pathname.slice(1),
     },

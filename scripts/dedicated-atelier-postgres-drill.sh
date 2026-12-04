@@ -15,4 +15,9 @@ provision() { node --import tsx scripts/atelier-provision.ts "$@"; }
 provision drill-alpha 'آتلیه آزمایشی اول' 3131
 provision drill-beta 'آتلیه آزمایشی دوم' 3132
 provision drill-alpha 'آتلیه آزمایشی اول' 3131
+# Model an interrupted worker after migrations but before publishing its completion marker.
+mv -- "$scratch/drill-beta/provisioned.json" "$scratch/drill-beta/intent.json"
+provision drill-beta 'آتلیه آزمایشی دوم' 3132
+test -f "$scratch/drill-beta/provisioned.json"
+test ! -e "$scratch/drill-beta/intent.json"
 node --import tsx scripts/dedicated-atelier-postgres-drill.ts

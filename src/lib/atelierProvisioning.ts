@@ -1,5 +1,5 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
-import { mkdir, lstat, open, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, lstat, mkdtemp, open, realpath, rename, rm } from "node:fs/promises";
 import { constants } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { WORKSPACE_ID } from "./workspaceBinding";
@@ -95,8 +95,35 @@ export async function createWorkspaceState(path: string) {
   await mkdir(join(path, "backups"), { mode: 0o700 });
 }
 
+async function syncDirectory(path: string) {
+  const descriptor = await open(path, constants.O_RDONLY);
+  try { await descriptor.sync(); } finally { await descriptor.close(); }
+}
+
+export async function createWorkspaceIntent(root: string, manifest: WorkspaceManifest) {
+  const staging = await mkdtemp(join(root, ".intent-"));
+  try {
+    await mkdir(join(staging, "backups"), { mode: 0o700 });
+    const descriptor = await open(join(staging, "intent.json"), "wx", 0o600);
+    try {
+      await descriptor.writeFile(JSON.stringify(manifest) + "\n");
+      await descriptor.sync();
+    } finally { await descriptor.close(); }
+    await syncDirectory(staging);
+    await rename(staging, join(root, manifest.id));
+    await syncDirectory(root);
+  } finally { await rm(staging, { recursive: true, force: true }); }
+}
+
 export async function writeWorkspaceManifest(path: string, data: WorkspaceManifest) {
-  const temporary = join(path, ".provisioned.tmp");
-  await writeFile(temporary, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-  await rename(temporary, join(path, "provisioned.json"));
+  const temporary = join(path, ".provisioned-" + randomBytes(16).toString("hex"));
+  try {
+    const descriptor = await open(temporary, "wx", 0o600);
+    try {
+      await descriptor.writeFile(JSON.stringify(data, null, 2) + "\n");
+      await descriptor.sync();
+    } finally { await descriptor.close(); }
+    await rename(temporary, join(path, "provisioned.json"));
+    await syncDirectory(path);
+  } finally { await rm(temporary, { force: true }); }
 }
