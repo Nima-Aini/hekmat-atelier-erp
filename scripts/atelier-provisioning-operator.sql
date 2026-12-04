@@ -26,7 +26,19 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=operator_name) THEN
     RAISE EXCEPTION 'Operator already exists; no privileges or password will be modified';
   END IF;
+  IF to_regclass('public.hekmat_atelier_provisioning_anchor') IS NOT NULL THEN
+    RAISE EXCEPTION 'Dedicated cluster marker already exists';
+  END IF;
   EXECUTE format('CREATE ROLE %I LOGIN CREATEDB CREATEROLE NOSUPERUSER NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT 4', operator_name);
+  CREATE TABLE public.hekmat_atelier_provisioning_anchor (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    cluster_anchor name NOT NULL,
+    operator_role name NOT NULL
+  );
+  INSERT INTO public.hekmat_atelier_provisioning_anchor(cluster_anchor,operator_role) VALUES (anchor,operator_name);
+  EXECUTE format('GRANT SELECT ON public.hekmat_atelier_provisioning_anchor TO %I', operator_name);
+  EXECUTE format('GRANT CONNECT ON DATABASE postgres TO %I', operator_name);
+  REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
 END
 $operator$;
 COMMIT;
