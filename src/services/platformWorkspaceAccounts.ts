@@ -129,3 +129,11 @@ export function initializeWorkspaceAdmin(cfg: PlatformConfig, workspaceId: strin
     return { id: account.id, username: input.username, name: input.name, status: "active", role: "admin", lastLoginAt: null };
   }));
 }
+
+export function workspaceManagerReady(cfg: PlatformConfig, workspaceId: string) {
+  return usingWorkspace(cfg, workspaceId, async client => {
+    const { rows } = await client.query(`SELECT EXISTS(SELECT 1 ${accountJoin}
+      WHERE a.status='active' AND e.status='active' AND e.offboarding_stage='active' AND r.code='admin') AS ready`);
+    return rows[0]?.ready === true;
+  });
+}

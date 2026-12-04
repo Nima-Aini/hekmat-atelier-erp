@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { readLocalCatalog } from "./atelierLocalCatalog";
+import { liveProvisionEnabled } from "./atelierLiveProvision";
 
 export const PLATFORM_COOKIE = "hekmat_platform_session";
 export const PLATFORM_SESSION_SECONDS = 20 * 60;
@@ -43,10 +44,14 @@ export function readPlatformConfig(env: Readonly<Record<string, string | undefin
     const ssl = env.PLATFORM_DB_TLS !== "local-only";
     if (!admin || admin.length > 200 || !/^[0-9a-f]{32}:[0-9a-f]{128}$/.test(passwordHash) || !/^[0-9a-f]{64}$/.test(sessionSecret)
       || (env.AUTH_SECRET || env.AUTH_SALT) === sessionSecret) throw new Error("Invalid administrator configuration.");
-    if (!ssl && env.NODE_ENV === "production") throw new Error("The control plane requires PostgreSQL TLS in production.");
+    const live = liveProvisionEnabled(env);
     const primary = connection(env.DATABASE_URL);
+    if (!ssl && env.NODE_ENV === "production" && (!live ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(new URL(env.DATABASE_URL!).hostname))) {
+      throw new Error("Production platform PostgreSQL requires TLS unless the isolated live broker is enabled with loopback legacy PostgreSQL.");
+    }
     const staticEntries: unknown = JSON.parse(env.PLATFORM_ATELIERS_JSON || "[]");
-    if (!Array.isArray(staticEntries)) throw new Error("Invalid workspace registry.");
+    if (!Array.isArray(staticEntries) || (live && staticEntries.length !== 0)) throw new Error("Invalid workspace registry.");
     const entries = [...staticEntries, ...readLocalCatalog(env)];
     if (entries.length > 30) throw new Error("Invalid workspace registry.");
     const databases = new Set([primary.database]), roles = new Set([primary.role]), ids = new Set<string>();

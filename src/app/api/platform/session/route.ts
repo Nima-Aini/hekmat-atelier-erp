@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { liveProvisionEnabled } from "@/lib/atelierLiveProvision";
 import { localProvisionQueueRoot } from "@/lib/atelierProvisionQueue";
 import { PLATFORM_COOKIE, PLATFORM_SESSION_SECONDS, PlatformError, issuePlatformSession, rejectCrossOrigin, validPlatformLogin } from "@/lib/platformAccounts";
 import { platformBody, platformFailure, platformJson, requirePlatformConfig, requirePlatformSession } from "@/lib/platformHttp";
@@ -27,7 +28,7 @@ export async function POST(req: NextRequest) {
 export function GET(req: NextRequest) {
   try {
     const cfg = requirePlatformSession(req);
-    return platformJson({ workspaces: cfg.workspaces.map(({ id, label, legacy }) => ({ id, label, ...(legacy ? {legacy} : {}) })), localProvisionEnabled: localProvisionQueueRoot() !== null });
+    return platformJson({ workspaces: cfg.workspaces.map(({ id, label, legacy }) => ({ id, label, ...(legacy ? {legacy} : {}) })), localProvisionEnabled: localProvisionQueueRoot() !== null, liveProvisionEnabled: liveProvisionEnabled() });
   } catch (error) { return platformFailure(error); }
 }
 
