@@ -35,6 +35,11 @@ for i in 1 2; do
   mv -- "/var/lib/hekmat-atelier-slot-$i" "$archive/slot-$i"
 done
 install -d -o "$operator" -g "$operator" -m 0700 "$state" "$state/instances"
-systemctl start hekmat-atelier-operator.socket hekmat-atelier-runtime@1.service hekmat-atelier-runtime@2.service
+systemctl start hekmat-atelier-operator.socket hekmat-atelier-runtime@1.service hekmat-atelier-runtime@2.service hekmat-atelier-platform.service
 curl -fsS --max-time 8 https://atlier.akmaofficial.ir/api/readiness -o /dev/null
+for (( attempt=0; attempt<12; attempt++ )); do
+  curl -fsS --max-time 4 https://atlier.akmaofficial.ir/platform -o /dev/null 2>/dev/null && break
+  sleep 1
+done
+curl -fsS --max-time 8 https://atlier.akmaofficial.ir/platform -o /dev/null
 printf 'staging_acceptance: signed in, created and archived two isolated fixture ateliers\n'
