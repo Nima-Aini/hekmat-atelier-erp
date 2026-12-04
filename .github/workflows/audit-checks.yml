@@ -96,6 +96,8 @@ jobs:
           DATABASE_URL: ""
           TEST_DATABASE_URL: ""
         run: npx vitest run tests/backup-recovery.test.ts -t "rejects backup creation on a non-PostgreSQL test driver"
+      - name: Verify the reviewed Atelier CONNECT policy in disposable databases
+        run: bash scripts/atelier-connect-drill.sh
       - name: Validate maintenance mode through real HTTP
         run: npm run maintenance:http-drill
 
