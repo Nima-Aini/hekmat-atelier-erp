@@ -1,6 +1,7 @@
 name: Verify and deploy staging
 run-name: Verify exact head SHA ${{ github.event.pull_request.head.sha || github.sha }}
 on:
+  workflow_call:
   pull_request:
     branches: [main, codex/phase2-hardening]
   push:
@@ -164,7 +165,7 @@ jobs:
           bash scripts/atelier-live-service-drill.sh
 
   deploy-staging:
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/phase2-hardening'
     needs: [verify, restore-drill, dedicated-atelier-drill, atelier-live-services]
     runs-on: ubuntu-latest
     environment: staging
