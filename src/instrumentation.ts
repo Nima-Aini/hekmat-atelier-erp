@@ -10,9 +10,9 @@ export async function register() {
     const { getRuntimeInfo } = await import("./services/runtimeInfo");
     const { requiredMigrationIds } = await import("./db/migrations");
     try {
-      await migrateDatabase();
-      await seedDatabase();
-      await ensureDefaultAdminAccount();
+      const { isolatedWorkspace } = await migrateDatabase();
+      if (!isolatedWorkspace) await seedDatabase();
+      await ensureDefaultAdminAccount({ existingOnly: isolatedWorkspace });
       console.log("Database migrations, seed, and bootstrap completed successfully.");
       console.info("application.startup", { ...getRuntimeInfo(), schemaVersion: requiredMigrationIds.at(-1) || "baseline" });
     } catch (error) {
