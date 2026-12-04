@@ -7,9 +7,10 @@ export { WORKSPACE_ID as PLATFORM_ID } from "./workspaceBinding";
 import { WORKSPACE_ID } from "./workspaceBinding";
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type Workspace = { id: string; label: string; databaseUrl: string; database: string; role: string };
+export type Workspace = { id: string; label: string; databaseUrl: string; database: string; role: string; legacy?: true };
 export type PlatformConfig = { admin: string; passwordHash: string; sessionSecret: string; workspaces: Workspace[]; ssl: boolean };
-export type AccountPatch = { username?: string; status?: "active" | "inactive"; password?: string };
+export type ManagedRole = "admin" | "atelier_personnel";
+export type AccountPatch = { username?: string; status?: "active" | "inactive"; password?: string; role?: ManagedRole };
 
 export class PlatformError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -52,13 +53,16 @@ export function readPlatformConfig(env: Readonly<Record<string, string | undefin
     const workspaces = entries.map((entry): Workspace => {
       const row = object(entry);
       const { id, label, databaseUrl } = row;
-      if (typeof id !== "string" || !WORKSPACE_ID.test(id) || typeof label !== "string" || !label.trim() || label.length > 100 || typeof databaseUrl !== "string") throw new Error("Invalid workspace.");
+      if (typeof id !== "string" || !WORKSPACE_ID.test(id) || id === "legacy" || id === "platform" || typeof label !== "string" || !label.trim() || label.length > 100 || typeof databaseUrl !== "string") throw new Error("Invalid workspace.");
       const { database, role } = connection(databaseUrl);
       if (roles.has(role) || databases.has(database) || ids.has(id)) throw new Error("Duplicate or legacy database identity.");
       if (!ssl && !["localhost", "127.0.0.1", "[::1]"].includes(new URL(databaseUrl).hostname)) throw new Error("Local non-TLS workspace connections must use loopback.");
       roles.add(role); databases.add(database); ids.add(id);
       return { id, label: label.trim(), databaseUrl, database, role };
     });
+    if (env.PLATFORM_ADOPT_LEGACY === "true") {
+      workspaces.unshift({ id: "legacy", label: "حکمت آتلیه", databaseUrl: env.DATABASE_URL!, ...primary, legacy: true });
+    }
     return { admin, passwordHash, sessionSecret, workspaces, ssl };
   } catch {
     // Constructor errors can contain the malformed URL itself; never propagate secrets.
@@ -103,14 +107,18 @@ export function validPlatformSession(cfg: PlatformConfig, token: string | undefi
 
 export function parseAccountPatch(value: unknown): AccountPatch {
   const obj = object(value), patch: AccountPatch = {};
-  if (!Object.keys(obj).length || Object.keys(obj).some((key) => !["username", "status", "password"].includes(key))) throw new PlatformError(400, "فیلدهای ویرایش حساب معتبر نیست.");
+  if (!Object.keys(obj).length || Object.keys(obj).some((key) => !["username", "status", "password", "role"].includes(key))) throw new PlatformError(400, "فیلدهای ویرایش حساب معتبر نیست.");
   if ("username" in obj) {
-    if (typeof obj.username !== "string" || obj.username.trim().length < 1 || obj.username.trim().length > 120 || /[\s\x00-\x1f\x7f]/.test(obj.username.trim())) throw new PlatformError(400, "نام کاربری نامعتبر است.");
+    if (typeof obj.username !== "string" || obj.username.trim().length < 1 || obj.username.trim().length > 120 || /[:\s\x00-\x1f\x7f]/.test(obj.username.trim())) throw new PlatformError(400, "نام کاربری نامعتبر است.");
     patch.username = obj.username.trim();
   }
   if ("status" in obj) {
     if (obj.status !== "active" && obj.status !== "inactive") throw new PlatformError(400, "وضعیت حساب نامعتبر است.");
     patch.status = obj.status;
+  }
+  if ("role" in obj) {
+    if (obj.role !== "admin" && obj.role !== "atelier_personnel") throw new PlatformError(400, "نقش حساب نامعتبر است.");
+    patch.role = obj.role;
   }
   if ("password" in obj) {
     if (typeof obj.password !== "string" || obj.password.length < 12 || obj.password.length > 1024) throw new PlatformError(400, "رمز جدید باید دست‌کم ۱۲ نویسه داشته باشد.");

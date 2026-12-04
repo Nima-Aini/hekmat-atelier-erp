@@ -4,6 +4,15 @@ import { hashWorkspacePassword, PlatformError, UUID, type AccountPatch, type Pla
 
 type AccountView = { id: string; username: string; name: string; status: string; role: string | null; lastLoginAt: string | null };
 async function verifyWorkspace(client: PoolClient, workspace: Workspace) {
+  if (workspace.legacy) {
+    const { rows } = await client.query(`SELECT current_database() AS database, current_user AS role,
+      to_regclass('public.platform_workspace_binding') IS NULL AS unbound,
+      NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls) AS restricted
+      FROM pg_catalog.pg_roles r WHERE r.rolname=current_user`);
+    if (rows.length === 1 && rows[0].database === workspace.database && rows[0].role === workspace.role &&
+        rows[0].unbound === true && rows[0].restricted === true) return;
+    throw new PlatformError(503, "هویت پایگاه دادهٔ حکمت قابل تأیید نیست.");
+  }
   const { rows } = await client.query(WORKSPACE_IDENTITY_SQL);
   if (!matchesWorkspaceIdentity(rows, workspace)) throw new PlatformError(503, "جداسازی پایگاه دادهٔ این آتلیه قابل تأیید نیست.");
 }
@@ -61,22 +70,31 @@ async function audit(client: PoolClient, cfg: PlatformConfig, action: string, id
 export function editWorkspaceAccount(cfg: PlatformConfig, workspaceId: string, accountId: string, patch: AccountPatch) {
   if (!UUID.test(accountId)) throw new PlatformError(400, "شناسهٔ حساب نامعتبر است.");
   const hash = patch.password ? hashWorkspacePassword(patch.password) : null;
-  return usingWorkspace(cfg, workspaceId, (client) => mutateWorkspace(client, async () => {
+  return usingWorkspace(cfg, workspaceId, (client, workspace) => mutateWorkspace(client, async () => {
     const current = (await client.query<AccountView>(`SELECT ${selectedColumns} ${accountJoin} WHERE a.id=$1`, [accountId])).rows[0];
     if (!current) throw new PlatformError(404, "حساب کاربری در این آتلیه یافت نشد.");
-    if (current.role === "admin" && current.status === "active" && patch.status === "inactive") {
+    const roleChanged = patch.role !== undefined && patch.role !== current.role;
+    if (workspace.legacy && roleChanged) throw new PlatformError(409, "تغییر نقش حساب‌های قدیمی از پنل پرسنل انجام می‌شود.");
+    if (current.role === "admin" && current.status === "active" && (patch.status === "inactive" || (roleChanged && patch.role !== "admin"))) {
       const replacement = (await client.query(`SELECT 1 ${accountJoin}
         WHERE a.id<>$1 AND a.status='active' AND e.status='active' AND e.offboarding_stage='active' AND r.code='admin' LIMIT 1`, [accountId])).rows[0];
       if (!replacement) throw new PlatformError(409, "آخرین مدیر فعال آتلیه را نمی‌توان غیرفعال کرد.");
     }
     const usernameChanged = patch.username !== undefined && patch.username !== current.username;
     const statusChanged = patch.status !== undefined && patch.status !== current.status;
-    if (!usernameChanged && !statusChanged && !hash) return current;
+    if (!usernameChanged && !statusChanged && !hash && !roleChanged) return current;
+    let roleId: string | null = null;
+    if (roleChanged) {
+      const { rows } = await client.query<{ id: string }>("SELECT id FROM public.roles WHERE code=$1", [patch.role]);
+      if (rows.length !== 1) throw new PlatformError(503, "نقش انتخاب‌شده در این آتلیه آماده نیست.");
+      roleId = rows[0].id;
+    }
     await client.query(`UPDATE public.employee_accounts SET
       username=COALESCE($2,username), status=COALESCE($3,status),
-      password_hash=COALESCE($4,password_hash), session_invalid_before=clock_timestamp(), updated_at=clock_timestamp()
-      WHERE id=$1`, [accountId, patch.username ?? null, patch.status ?? null, hash]);
-    await audit(client, cfg, "PLATFORM_ACCOUNT_UPDATED", accountId, { usernameChanged, statusChanged, credentialReset: Boolean(hash) });
+      password_hash=COALESCE($4,password_hash), role_id=COALESCE($5::uuid,role_id), session_invalid_before=clock_timestamp(), updated_at=clock_timestamp()
+      WHERE id=$1`, [accountId, patch.username ?? null, patch.status ?? null, hash, roleId]);
+    if (roleChanged) await client.query("UPDATE public.employees SET role=$2 WHERE id=(SELECT employee_id FROM public.employee_accounts WHERE id=$1)", [accountId, patch.role]);
+    await audit(client, cfg, "PLATFORM_ACCOUNT_UPDATED", accountId, { usernameChanged, statusChanged, roleChanged, credentialReset: Boolean(hash) });
     return (await client.query<AccountView>(`SELECT ${selectedColumns} ${accountJoin} WHERE a.id=$1`, [accountId])).rows[0]!;
   }));
 }
@@ -84,6 +102,7 @@ export function editWorkspaceAccount(cfg: PlatformConfig, workspaceId: string, a
 export function initializeWorkspaceAdmin(cfg: PlatformConfig, workspaceId: string, input: { name: string; mobile: string; username: string; password: string; }) {
   const hash = hashWorkspacePassword(input.password);
   return usingWorkspace(cfg, workspaceId, (client, workspace) => mutateWorkspace(client, async () => {
+    if (workspace.legacy) throw new PlatformError(409, "ایجاد مدیر اولیه برای آتلیهٔ قدیمی مجاز نیست.");
     // A prepared database is empty of real and sample business data. Never adopt a preexisting data set here.
     await client.query(`LOCK TABLE public.customers, public.studio_customers, public.projects, public.studio_projects,
       public.studio_contracts, public.studio_personnel, public.invoices, public.accounts, public.payments, public.expenses IN SHARE MODE`);

@@ -148,8 +148,14 @@ describe("platform account controls", () => {
     expect(sql.rows[0].session_invalid_before).toBeTruthy();
     expect(JSON.stringify((await stores.alpha.query("SELECT details FROM audit_logs")).rows)).not.toContain("rotated-strong-fixture");
     expect((await accounts.PATCH(req(`accounts?atelier=alpha&account=${first.id}`, "PATCH", { status: "inactive" }))).status).toBe(409);
+    expect((await accounts.PATCH(req(`accounts?atelier=alpha&account=${first.id}`, "PATCH", { role: "atelier_personnel" }))).status).toBe(409);
 
     const beta = fixtures.entries.get("beta")!;
+    const promoted = await accounts.PATCH(req(`accounts?atelier=alpha&account=${staff.id}`, "PATCH", { role: "admin" }));
+    expect(promoted.status).toBe(200);
+    expect((await promoted.json()).account).toMatchObject({role:"admin", status:"inactive"});
+    expect(() => parseAccountPatch({role: "platform_admin"})).toThrow();
+    expect(readPlatformConfig({...base, PLATFORM_ADOPT_LEGACY:"true"})?.workspaces[0]).toMatchObject({id:"legacy", legacy:true, database:"legacy", role:"legacy_role"});
     beta.identity = { database: "legacy", role: "legacy_role", workspace: "beta", restricted: false };
     expect((await accounts.GET(req("accounts?atelier=beta"))).status).toBe(503);
   });

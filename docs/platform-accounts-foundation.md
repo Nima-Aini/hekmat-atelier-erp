@@ -31,3 +31,20 @@ The separate Persian console is at `/platform` on the existing hostname. It is n
 - The HTTP proof rendered the actual Next.js `/platform` route and exercised its session and account APIs against two disposable native PostgreSQL 16.16 databases. Both initial manager accounts were created with the same control-plane APIs; a cross-workspace account edit and cross-database connection were refused. Reset responses did not disclose credentials.
 - Repeating migrations left customer and financial-account row counts at zero. The normal employee login handler accepted the reset credential in its own tenant database. A staff account created through the unchanged atelier personnel workflow appeared only in the matching central account list.
 - No environment outside the disposable local test was changed. The same-host gateway, automatic infrastructure provisioning, persistent login throttling, and cross-atelier isolation of backup/restore and object storage remain release gates. An actual production deployment or browser-wide acceptance is not implied by this verification.
+
+## Administrator credentials and guarded Hakmat account management
+
+Use a private, operator-owned directory (mode 0700) outside the checkout. The command creates a new mode-0600 file and refuses to replace an existing credential file. Run this from the Atelier checkout in Bash with the username and private output path chosen by the operator.
+
+```bash
+read -r -s -p 'Platform password: ' platform_password
+printf '\n' >&2
+printf '%s\n' "$platform_password" | node --import tsx scripts/atelier-platform-admin-config.ts "$platform_username" "$platform_credentials_file"
+unset platform_password
+```
+
+The generated file holds a salted hash and independent session secret. Keep it private and load it only into the control-plane process at activation. The command leaves the enable flag unset. Never place the provisioning operator connection in this file or the application's environment.
+
+For a reviewed adoption, explicitly set `PLATFORM_ADOPT_LEGACY=true` on the control plane. The `legacy` entry is derived solely from the current Atelier DB connection. The account service checks that the connection matches that database and restricted role and that it is not bound to a tenant before accessing accounts. This exposes the original unprefixed login names to the authenticated platform administrator. Initial-manager creation and role changes for the legacy workspace are rejected. No migration, copy, seed, or reassignment of the legacy database is performed.
+
+On separately bound workspaces, the central administrator may change the account role to manager or Atelier personnel. Changes invalidate existing sessions and are audited. Deactivating or demoting the last active manager is rejected. Local staff creation continues through the personnel panel.

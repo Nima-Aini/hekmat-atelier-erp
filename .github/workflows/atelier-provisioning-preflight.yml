@@ -14,6 +14,7 @@ jobs:
     env:
       DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH }}
       PM2_APP_NAME: ${{ vars.STAGING_PM2_APP_NAME }}
+      APP_PORT: ${{ vars.STAGING_APP_PORT }}
     steps:
       - name: Read staging capacity and existing Atelier configuration
         uses: appleboy/ssh-action@v1.2.2
@@ -23,7 +24,7 @@ jobs:
           key: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
           port: ${{ secrets.STAGING_SSH_PORT }}
           command_timeout: 2m
-          envs: DEPLOY_PATH,PM2_APP_NAME
+          envs: DEPLOY_PATH,PM2_APP_NAME,APP_PORT
           script: |
             set -eu
             test -n "$DEPLOY_PATH"
@@ -36,7 +37,34 @@ jobs:
             df -Pk "$PWD" | awk 'NR==2 {print "atelier_disk_free_kib=" $4}'
             printf 'ssh_is_root=%s\n' "$(test "$(id -u)" -eq 0 && echo yes || echo no)"
             printf 'nginx_config_writable=%s\n' "$(test -w /etc/nginx && echo yes || echo no)"
-            pm2 jlist | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{const p=JSON.parse(s).find(x=>x.name===process.env.PM2_APP_NAME);console.log(JSON.stringify({atelier_runtime_found:!!p,atelier_rss_bytes:p?.monit?.memory??null,atelier_cpu_percent:p?.monit?.cpu??null}));});'
+            node <<'JS'
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const port = process.env.APP_PORT;
+            if (!/^\d{1,5}$/.test(port || "")) throw new Error("Missing Atelier listener port");
+            const sockets = execFileSync("ss", ["-H", "-ltnp", "sport", "=", ":" + port], { encoding: "utf8" });
+            const pids = [...new Set([...sockets.matchAll(/pid=(\d+)/g)].map(match => Number(match[1])))];
+            const ticks = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim());
+            function sample(pid) {
+              const status = fs.readFileSync("/proc/" + pid + "/status", "utf8");
+              const stat = fs.readFileSync("/proc/" + pid + "/stat", "utf8");
+              const tail = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+              return { rss: Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1] || 0), ticks: Number(tail[11]) + Number(tail[12]) };
+            }
+            const before = pids.map(sample);
+            const start = performance.now();
+            setTimeout(() => {
+              try {
+                const after = pids.map(sample);
+                const elapsed = (performance.now() - start) / 1000;
+                const rss = after.reduce((sum, item) => sum + item.rss, 0);
+                const cpu = after.reduce((sum, item, i) => sum + item.ticks - before[i].ticks, 0) / ticks / elapsed * 100;
+                console.log(JSON.stringify({atelier_listener_count:pids.length, atelier_rss_kib:pids.length ? rss : null, atelier_cpu_percent_of_one_core:pids.length ? Math.round(cpu * 10) / 10 : null}));
+              } catch {
+                console.log("Atelier listener changed during sampling.");
+              }
+            }, 1000);
+            JS
             node <<'JS'
             const fs = require("node:fs");
             const dotenv = require("dotenv");

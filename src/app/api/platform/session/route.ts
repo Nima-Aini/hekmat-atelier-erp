@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
 export function GET(req: NextRequest) {
   try {
     const cfg = requirePlatformSession(req);
-    return platformJson({ workspaces: cfg.workspaces.map(({ id, label }) => ({ id, label })), localProvisionEnabled: localProvisionQueueRoot() !== null });
+    return platformJson({ workspaces: cfg.workspaces.map(({ id, label, legacy }) => ({ id, label, ...(legacy ? {legacy} : {}) })), localProvisionEnabled: localProvisionQueueRoot() !== null });
   } catch (error) { return platformFailure(error); }
 }
 

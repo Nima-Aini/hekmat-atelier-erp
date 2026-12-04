@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-type Workspace = { id: string; label: string };
+type Workspace = { id: string; label: string; legacy?: true };
 type Account = { id: string; username: string; name: string; status: string; role: string | null; lastLoginAt: string | null };
 
 async function request(path: string, method = "GET", data?: object) {
@@ -42,6 +42,7 @@ export default function PlatformConsole() {
     return () => { mounted = false; };
   }, []);
 
+  const legacy = workspaces?.find(item => item.id === workspace)?.legacy === true;
   const url = (id: string) => "accounts?atelier=" + encodeURIComponent(id);
 
   async function load(id: string) {
@@ -67,7 +68,7 @@ export default function PlatformConsole() {
     finally { setBusy(false); }
   }
 
-  return <main className="mx-auto max-w-5xl space-y-5 p-4 sm:p-8">
+  return <main dir="rtl" className="mx-auto max-w-5xl space-y-5 p-4 sm:p-8">
     <h1 className="text-xl font-black">مدیریت مرکزی آتلیه‌ها</h1>
     {alert && <p role="alert" className="atelier-panel p-3">{alert}</p>}
     {notice && <p role="status" className="atelier-panel p-3">{notice}</p>}
@@ -113,10 +114,10 @@ export default function PlatformConsole() {
         {more && <p>۵۰۰ حساب اول نمایش داده شده‌اند.</p>}
         {accounts.length ? <ul className="divide-y divide-zinc-700">
           {accounts.map((a) => <li className="flex flex-wrap items-center justify-between gap-2 py-2" key={a.id}>
-            <span>{a.name} · <bdi dir="ltr">{workspace}:{a.username}</bdi> · {a.role === "admin" ? "مدیر" : a.role || "بدون نقش"} · {a.status === "active" ? "فعال" : "غیرفعال"}</span>
+            <span>{a.name} · <bdi dir="ltr">{legacy ? a.username : workspace + ":" + a.username}</bdi> · {a.role === "admin" ? "مدیر" : a.role || "بدون نقش"} · {a.status === "active" ? "فعال" : "غیرفعال"}</span>
             <button type="button" disabled={busy} className="atelier-button-secondary" onClick={() => { setEditing(a); setAlert(""); setNotice(""); }}>ویرایش حساب</button>
           </li>)}
-        </ul> : <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => void action(e, async (d) => {
+        </ul> : legacy ? <p>حسابی برای نمایش وجود ندارد.</p> : <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => void action(e, async (d) => {
           await request(url(workspace), "POST", { name: input(d, "name"), mobile: input(d, "mobile"), username: input(d, "username"), password: input(d, "password") });
           await load(workspace); setNotice("حساب مدیر اولیه ثبت شد.");
         })}>
@@ -129,8 +130,8 @@ export default function PlatformConsole() {
         </form>}
       </section>}
       {workspace && editing && <form key={editing.id} className="atelier-panel grid gap-3 p-4 sm:grid-cols-2" onSubmit={(e) => void action(e, async (d) => {
-        const name = input(d, "username"), status = input(d, "status"), password = input(d, "password");
-        const patch = { ...(name !== editing.username ? { username: name } : {}), ...(status !== editing.status ? { status } : {}), ...(password ? { password } : {}) };
+        const name = input(d, "username"), status = input(d, "status"), role = input(d, "role"), password = input(d, "password");
+        const patch = { ...(name !== editing.username ? { username: name } : {}), ...(status !== editing.status ? { status } : {}), ...(role && role !== editing.role ? { role } : {}), ...(password ? { password } : {}) };
         if (!Object.keys(patch).length) { setEditing(null); return; }
         await request(url(workspace) + "&account=" + encodeURIComponent(editing.id), "PATCH", patch);
         setEditing(null); await load(workspace); setNotice("حساب به‌روز شد.");
@@ -138,6 +139,7 @@ export default function PlatformConsole() {
         <h3 className="font-bold sm:col-span-2">ویرایش حساب {editing.name}</h3>
         <label>نام کاربری<input name="username" defaultValue={editing.username} required maxLength={120} className={field} /></label>
         <label>وضعیت<select name="status" defaultValue={editing.status} className={field}><option value="active">فعال</option><option value="inactive">غیرفعال</option></select></label>
+        {!legacy && <label>نقش<select name="role" defaultValue={editing.role ?? ""} className={field}><option value="">نقش فعلی</option><option value="atelier_personnel">پرسنل آتلیه</option><option value="admin">مدیر</option></select></label>}
         <label>رمز جدید (اختیاری)<input name="password" type="password" autoComplete="new-password" minLength={12} className={field} /></label>
         <div className="flex gap-2"><button disabled={busy} className="atelier-button">ذخیره</button><button type="button" className="atelier-button-secondary" onClick={() => setEditing(null)}>انصراف</button></div>
       </form>}
