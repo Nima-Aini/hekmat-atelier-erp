@@ -80,80 +80,13 @@ async function provision() {
       if (info.database || info.role) throw new Error("An unmatched database or role exists; nothing adopted.");
       if (dedicated) {
         if (info.legacy) throw new Error("The legacy database must not exist on the dedicated cluster.");
-        const { rows } = await client.query(`SELECT a.cluster_anchor, a.operator_role,
+        const { rows } = await client.query(`SELECT a.cluster_anchor,
           r.rolcreatedb AND r.rolcreaterole AND NOT (r.rolsuper OR r.rolreplication OR r.rolbypassrls)
             AND c.relowner<>r.oid
             AND NOT has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') AS scoped,
           EXISTS (SELECT 1 FROM pg_database WHERE datname=a.cluster_anchor) AS anchor_exists,
           NOT EXISTS (SELECT 1 FROM pg_database d WHERE d.datallowconn AND NOT d.datistemplate
-            AND (d.datname <> 'postgres' AND d.datname !~ '^hekmat_atelier_[a-z0-9_]+
-        // Explicitly refuse clusters where new arbitrary roles inherit legacy CONNECT via PUBLIC.
-        const { rows: [acl] } = await client.query(`SELECT EXISTS (SELECT 1 FROM pg_database d, LATERAL
-        aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
-        WHERE d.datname=$1 AND a.grantee=0 AND a.privilege_type='CONNECT') AS public_connect`, [legacy]);
-        if (acl.public_connect !== false) throw new Error("Legacy database must not grant PUBLIC connect; no change was made.");
-      }
-      await createWorkspaceState(dir);
-      stage = "role";
-      const verifier = postgresScramVerifier(new URL(manifest.databaseUrl).password);
-      await client.query(`CREATE ROLE ${role} LOGIN PASSWORD '${verifier}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
-      stage = "database";
-      await client.query(`CREATE DATABASE ${db} TEMPLATE template0 ALLOW_CONNECTIONS false`);
-      await client.query(`REVOKE ALL ON DATABASE ${db} FROM PUBLIC`);
-      await client.query(`GRANT CONNECT, TEMPORARY ON DATABASE ${db} TO ${role}`);
-      await client.query(`ALTER DATABASE ${db} ALLOW_CONNECTIONS true`);
-    } finally { await client.end().catch(() => undefined); }
-    stage = "isolated binding";
-    const boundUrl = new URL(operator);
-    boundUrl.pathname = "/" + manifest.database;
-    const owner = new Client({ connectionString: boundUrl.toString(), connectionTimeoutMillis: 2500, statement_timeout: 8000 });
-    try {
-      await owner.connect();
-      await owner.query("BEGIN");
-      await owner.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
-      await owner.query(`GRANT USAGE,CREATE ON SCHEMA public TO ${role}`);
-      await owner.query(`CREATE TABLE public.platform_workspace_binding (
-        singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-        workspace_id text NOT NULL CHECK (workspace_id ~ '^[a-z][a-z0-9-]{1,39}$')
-      )`);
-      await owner.query("INSERT INTO public.platform_workspace_binding(workspace_id) VALUES ($1)", [manifest.id]);
-      await owner.query(`GRANT SELECT ON public.platform_workspace_binding TO ${role}`);
-      // pgcrypto is optional in the app, but installing as owner avoids noise in migration.
-      await owner.query("CREATE EXTENSION IF NOT EXISTS pgcrypto");
-      await owner.query("COMMIT");
-    } finally { await owner.end().catch(() => undefined); }
-    stage = "schema migration";
-    await exec(process.execPath, ["--import", "tsx", "scripts/migrate.ts"], {
-      cwd: process.cwd(), env: { ...runChildEnv(), ...manifest.environment, NODE_ENV: "development" }, timeout: 90000,
-    });
-    stage = "verification";
-    await checkDatabase(manifest);
-    const verifier = new Client({ connectionString: manifest.databaseUrl, connectionTimeoutMillis: 2500 });
-    try {
-      await verifier.connect();
-      const { rows: [row] } = await verifier.query(`SELECT (NOT EXISTS (SELECT 1 FROM public.accounts)
-        AND NOT EXISTS (SELECT 1 FROM public.employee_accounts) AND NOT EXISTS (SELECT 1 FROM public.customers)
-        AND NOT EXISTS (SELECT 1 FROM public.studio_contracts)) AS clean`);
-      if (row.clean !== true) throw new Error("The new atelier did not remain empty.");
-    } finally { await verifier.end().catch(() => undefined); }
-    stage = "private manifest";
-    await writeWorkspaceManifest(dir, manifest);
-    console.log(JSON.stringify({ id: req.id, label: req.label, port: req.port, status: "prepared" }));
-  } catch (error) {
-    if (stage === "preflight" && error instanceof Error && !("code" in error)) throw error;
-    throw new Error("Provisioning stopped during " + stage + ". No application was activated; inspect the disposable workspace before recovery.");
-  } finally {
-    const { unlink } = await import("node:fs/promises");
-    // Only the lease created successfully by this invocation is removed.
-    if ((await lstat(lock).catch(() => null))?.isFile()) await unlink(lock);
-  }
-}
-
-void provision().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "Local atelier provisioning failed.");
-  process.exitCode = 1;
-});
-
+            AND (d.datname <> 'postgres' AND d.datname !~ '^hekmat_atelier_[a-z0-9_]+$'
               OR EXISTS (SELECT 1 FROM aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) acl
                 WHERE acl.grantee=0 AND acl.privilege_type='CONNECT'))) AS isolated
           FROM public.hekmat_atelier_provisioning_anchor a
@@ -166,11 +99,12 @@ void provision().catch((error: unknown) => {
         }
       } else {
         if (!info.legacy) throw new Error("The configured legacy database was not found.");
-      // Explicitly refuse clusters where new arbitrary roles inherit legacy CONNECT via PUBLIC.
-      const { rows: [acl] } = await client.query(`SELECT EXISTS (SELECT 1 FROM pg_database d, LATERAL
-        aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
-        WHERE d.datname=$1 AND a.grantee=0 AND a.privilege_type='CONNECT') AS public_connect`, [legacy]);
-      if (acl.public_connect !== false) throw new Error("Legacy database must not grant PUBLIC connect; no change was made.");
+        // Explicitly refuse clusters where new arbitrary roles inherit legacy CONNECT via PUBLIC.
+        const { rows: [acl] } = await client.query(`SELECT EXISTS (SELECT 1 FROM pg_database d, LATERAL
+          aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
+          WHERE d.datname=$1 AND a.grantee=0 AND a.privilege_type='CONNECT') AS public_connect`, [legacy]);
+        if (acl.public_connect !== false) throw new Error("Legacy database must not grant PUBLIC connect; no change was made.");
+      }
       await createWorkspaceState(dir);
       stage = "role";
       const verifier = postgresScramVerifier(new URL(manifest.databaseUrl).password);
