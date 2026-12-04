@@ -125,6 +125,14 @@ describe("Atelier packages, personnel access, and daily visit workforce", () => 
     expect((await employeePermissionSet(linked.employeeId!)).map((row) => row.code).sort()).toEqual(["studio.calendar.view", "studio.dashboard.view"]);
     const [account] = await db.select().from(employeeAccounts).where(eq(employeeAccounts.employeeId, linked.employeeId!));
     expect(account.passwordHash).not.toContain("Secure-Test-Password-29");
+    await expect(savePersonnelAccess(actor, person.id, {
+      username,
+      password: "short",
+      status: "active",
+      permissions: access.permissions,
+    })).rejects.toThrow("حداقل ۱۰ نویسه");
+    const [unchanged] = await db.select().from(employeeAccounts).where(eq(employeeAccounts.employeeId, linked.employeeId!));
+    expect(unchanged.passwordHash).toBe(account.passwordHash);
     const limited: EmployeeContext = { employeeId: linked.employeeId!, employeeName: person.fullName, permissions: new Set(access.permissions) };
     expect(await canAccessPermission(limited, "studio.contract.view")).toBe(false);
     expect(await canAccessPermission(limited, "studio.calendar.view")).toBe(true);

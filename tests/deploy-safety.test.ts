@@ -6,6 +6,7 @@ import path from "node:path";
 const script = path.join(process.cwd(), "scripts", "validate-deploy-config.sh");
 const deployScript = readFileSync(path.join(process.cwd(), "deploy.sh"), "utf8");
 const stagingWorkflow = readFileSync(path.join(process.cwd(), ".github", "workflows", "deploy-staging.yml"), "utf8");
+const verifiedDeployment = readFileSync(path.join(process.cwd(), ".github", "workflows", "audit-checks.yml"), "utf8");
 const nextEnvironment = readFileSync(path.join(process.cwd(), "next-env.d.ts"), "utf8");
 const valid = {
   DEPLOY_PATH: "/var/www/hekmat-atelier-staging",
@@ -37,12 +38,16 @@ describe("deployment target safety", () => {
     expect(validate(values).status).not.toBe(0);
   });
 
-  it("automatically deploys only the staging branch while preserving manual dispatch", () => {
-    expect(stagingWorkflow).toMatch(/push:\s*\n\s*branches:\s*\n\s*- codex\/phase2-hardening/);
+  it("uses a single gated automatic staging deployment and routes manual dispatch through the same checks", () => {
     expect(stagingWorkflow).toContain("workflow_dispatch:");
-    expect(stagingWorkflow).toContain("needs: [verify, restore-drill]");
-    expect(stagingWorkflow).toContain("cancel-in-progress: false");
-    expect(stagingWorkflow).toContain('bash /tmp/hekmat-atelier-staging-deploy.sh "${{ github.sha }}"');
+    expect(stagingWorkflow).not.toContain("  push:");
+    expect(stagingWorkflow).toContain("uses: ./.github/workflows/audit-checks.yml");
+    expect(stagingWorkflow).toContain("github.ref == 'refs/heads/codex/phase2-hardening'");
+    expect(verifiedDeployment).toMatch(/push:\s*\n\s*branches: \[codex\/phase2-hardening\]/);
+    expect(verifiedDeployment).toContain("github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/phase2-hardening'");
+    expect(verifiedDeployment).toContain("needs: [verify, restore-drill, dedicated-atelier-drill, atelier-live-services]");
+    expect(verifiedDeployment).toContain("cancel-in-progress: false");
+    expect(verifiedDeployment).toContain('bash /tmp/hekmat-atelier-staging-deploy.sh "${{ github.sha }}"');
   });
 
   it("creates a verified native backup before applying migrations", () => {

@@ -11,7 +11,7 @@ import { DELETE as deleteAccount } from "../src/app/api/accounts/route";
 import { GET as getCustomers, POST as createCustomer } from "../src/app/api/customers/route";
 import { GET as getEmployeeCustomers } from "../src/app/api/employees/[id]/customers/route";
 const state = vi.hoisted(() => ({ db: null as unknown, permission: "allow", actorId: "c9000000-0000-4000-8000-000000000001" }));
-vi.mock("@/db", () => ({ get db() { return state.db; }, pool: {} }));
+vi.mock("@/db", () => ({ get db() { return state.db; }, pool: {}, activeDatabaseDriver: "pglite" }));
 vi.mock("@/services/access", async () => {
   const { ApiError } = await import("../src/lib/apiError");
   const context = () => ({ employeeId: state.actorId, employeeName: "مدیر تست محصولات", roleCode: "admin", permissions: new Set(["*"]) });

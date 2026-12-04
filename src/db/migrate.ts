@@ -1,4 +1,5 @@
-import { db, pool } from "./index";
+import { activeDatabaseDriver, db, pool } from "./index";
+import { requiresWorkspaceBootstrap } from "@/lib/workspaceBinding";
 import { sql } from "drizzle-orm";
 import { runVersionedMigrations } from "./migrations";
 
@@ -14,6 +15,7 @@ export async function migrateDatabase() {
       await migrationClient.query("SELECT pg_advisory_lock(hashtext($1))", ["hekmat_atelier_schema_migrations"]);
       lockAcquired = true;
     }
+    const isolatedWorkspace = await requiresWorkspaceBootstrap(migrationClient, activeDatabaseDriver);
     console.log("Running database migration...");
 
   try {
@@ -1220,6 +1222,7 @@ export async function migrateDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_products_code ON products(code);
 
+    ${isolatedWorkspace ? sql`` : sql`
     -- Default Accounts Seeding
     INSERT INTO accounts (code, name, type, bank_name, account_number, balance, is_default)
     VALUES
@@ -1227,6 +1230,7 @@ export async function migrateDatabase() {
       ('ACC-1002', 'حساب جاری بانک ملت', 'bank', 'بانک ملت', '6104337890123456', 150000000, false),
       ('ACC-1003', 'دستگاه کارتخوان (POS)', 'pos', 'بانک ملی', '6037991823456789', 25000000, false)
     ON CONFLICT (code) DO NOTHING;
+    `}
 
     -- ==========================================
     -- HEKMAT ATELIER (حکمت آتلیه) MIGRATIONS
@@ -1608,6 +1612,7 @@ export async function migrateDatabase() {
 
   await runVersionedMigrations();
   console.log("Migration completed successfully!");
+  return { isolatedWorkspace };
   } finally {
     if (lockAcquired) await migrationClient.query("SELECT pg_advisory_unlock(hashtext($1))", ["hekmat_atelier_schema_migrations"]);
     migrationClient?.release();

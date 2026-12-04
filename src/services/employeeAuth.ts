@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { db } from "@/db";
 import { authLoginAttempts, employees, employeeAccounts, roles } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ApiError } from "@/lib/apiError";
 declare global {
   var __akmaDevAuthSecret: string | undefined;
@@ -91,7 +91,15 @@ export async function clearLoginFailures(key: string) {
   await db.delete(authLoginAttempts).where(eq(authLoginAttempts.key, key));
 }
 
-export async function ensureDefaultAdminAccount() {
+export async function ensureDefaultAdminAccount({ existingOnly = false }: { existingOnly?: boolean } = {}) {
+  if (existingOnly) {
+    const [active] = await db.select({ id: employeeAccounts.id }).from(employeeAccounts)
+      .innerJoin(roles, eq(employeeAccounts.roleId, roles.id))
+      .innerJoin(employees, eq(employeeAccounts.employeeId, employees.id))
+      .where(and(eq(roles.code, "admin"), eq(employeeAccounts.status, "active"), eq(employees.status, "active"), eq(employees.offboardingStage, "active"))).limit(1);
+    if (!active) throw new Error("Initialize an active manager in the bound empty atelier before starting its application.");
+    return;
+  }
   const production = process.env.NODE_ENV === "production";
   const allowDevBootstrap = process.env.ALLOW_DEV_ADMIN_BOOTSTRAP === "true";
   const username = process.env.INITIAL_ADMIN_USERNAME?.trim();

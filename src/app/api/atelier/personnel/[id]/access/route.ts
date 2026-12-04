@@ -2,13 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { apiError } from "@/lib/apiError";
 import { requirePermission } from "@/services/access";
 import { getPersonnelAccess, savePersonnelAccess } from "@/services/studio/personnelAccess";
+import { WORKSPACE_ID } from "@/lib/workspaceBinding";
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     await requirePermission("studio.personnel.manage");
     const result = await getPersonnelAccess((await params).id);
+    const workspace = process.env.ATELIER_WORKSPACE_ID?.trim() || "";
     return NextResponse.json({
       success: true,
+      loginWorkspace: WORKSPACE_ID.test(workspace) ? workspace : undefined,
       access: { ...result.account, permissions: result.permissions },
       availablePermissions: result.available.map((item) => ({ permission: item.code, label: item.name })),
     });

@@ -539,6 +539,7 @@ function PersonnelAccessForm({ person, onClose }: { person: any; onClose: () => 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [hasAccount, setHasAccount] = useState(false);
+  const [loginWorkspace, setLoginWorkspace] = useState("");
   const [available, setAvailable] = useState<Array<{ permission: string; label: string }>>([]);
   const [form, setForm] = useState({ username: "", password: "", status: "active", permissions: [] as string[] });
   useEffect(() => {
@@ -548,6 +549,7 @@ function PersonnelAccessForm({ person, onClose }: { person: any; onClose: () => 
         if (!data.success) throw new Error(data.error || "دریافت دسترسی ممکن نشد.");
         setAvailable(data.availablePermissions || []);
         setHasAccount(Boolean(data.access?.username));
+        setLoginWorkspace(typeof data.loginWorkspace === "string" ? data.loginWorkspace : "");
         setForm({
           username: data.access?.username || "",
           password: "",
@@ -584,9 +586,10 @@ function PersonnelAccessForm({ person, onClose }: { person: any; onClose: () => 
         }} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <Text label="نام کاربری" value={form.username} set={(username) => setForm((current) => ({ ...current, username }))} required dir="ltr" />
-            <Text label={hasAccount ? "رمز عبور جدید (اختیاری)" : "رمز عبور اولیه"} value={form.password} set={(password) => setForm((current) => ({ ...current, password }))} required={!hasAccount} dir="ltr" />
+            <Text label={hasAccount ? "رمز عبور جدید (اختیاری)" : "رمز عبور اولیه"} value={form.password} set={(password) => setForm((current) => ({ ...current, password }))} required={!hasAccount} dir="ltr" type="password" autoComplete="new-password" />
             <Select label="وضعیت حساب" value={form.status} set={(status) => setForm((current) => ({ ...current, status }))} options={{ active: "فعال", inactive: "غیرفعال" }} />
           </div>
+          {loginWorkspace && form.username.trim() && <p className="text-sm">نام کاربری برای ورود: <bdi dir="ltr">{loginWorkspace}:{form.username.trim()}</bdi></p>}
           <fieldset>
             <legend className="atelier-label">دسترسی پیشرفته — عملیات مجاز</legend>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -723,12 +726,16 @@ function Text({
   set,
   required,
   dir,
+  type,
+  autoComplete,
 }: {
   label: string;
   value: string;
   set: (value: string) => void;
   required?: boolean;
   dir?: "ltr" | "rtl";
+  type?: "text" | "password";
+  autoComplete?: string;
 }) {
   return (
     <label>
@@ -741,6 +748,8 @@ function Text({
         value={value}
         onChange={(event) => set(event.target.value)}
         dir={dir}
+        type={type}
+        autoComplete={autoComplete}
         className="atelier-input w-full py-2.5"
       />
     </label>

@@ -18,3 +18,16 @@ export async function enterMaintenanceMode(backupId: string) {
 export async function exitMaintenanceMode() {
   await pool.query("UPDATE application_runtime_state SET maintenance_mode=false, operation=NULL, backup_id=NULL, started_at=NULL, updated_at=NOW() WHERE id='global'");
 }
+
+export async function recoverInterruptedWorkspaceMaintenance() {
+  const connection = await pool.connect();
+  try {
+    const { rows } = await connection.query("SELECT pg_try_advisory_lock(761512, 1) AS acquired");
+    if (rows[0]?.acquired !== true) return;
+    try {
+      await connection.query(`UPDATE public.application_runtime_state
+        SET maintenance_mode=false, operation=NULL, backup_id=NULL, started_at=NULL, updated_at=NOW()
+        WHERE id='global' AND maintenance_mode=true AND operation='restore'`);
+    } finally { await connection.query("SELECT pg_advisory_unlock(761512, 1)"); }
+  } finally { connection.release(); }
+}
