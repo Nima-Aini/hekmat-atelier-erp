@@ -1,0 +1,31 @@
+name: Diagnose the isolated Atelier readiness failure
+on:
+  push:
+    branches: [codex/atelier-isolated-onboarding]
+    paths: [.github/workflows/atelier-live-diagnostics-once.yml]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: github.repository == 'Nima-Aini/hekmat-atelier-erp'
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 5
+    steps:
+      - uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.STAGING_SSH_HOST }}
+          username: ${{ secrets.STAGING_SSH_USER }}
+          key: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          port: ${{ secrets.STAGING_SSH_PORT }}
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            curl -fsS --max-time 8 https://atlier.akmaofficial.ir/api/readiness
+            journalctl -u hekmat-atelier-platform.service -u hekmat-atelier-gateway.service -u hekmat-atelier-operator.service --since '-25 minutes' --no-pager -o cat |
+              sed -E 's#(postgres(ql)?|https?)://[^[:space:]"]+#\1://[REDACTED]#g;s#[0-9a-f]{48,}#[REDACTED]#g' |
+              grep -E 'Cannot find module|MODULE_NOT_FOUND|EACCES|EADDRINUSE|ENOENT|Main process exited|Failed with result|Listening|Error:|code:|start operation|Permission denied|SyntaxError|not found|memory|Atelier' |
+              tail -n 80
+            for service in hekmat-atelier-platform.service hekmat-atelier-gateway.service hekmat-atelier-operator.socket; do
+              systemctl show "$service" -p Id -p ActiveState -p Result -p ExecMainStatus
+            done
