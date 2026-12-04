@@ -158,7 +158,9 @@ jobs:
           fi
       - name: Exercise separate systemd services through the same-host gateway
         run: |
-          bash -n scripts/install-atelier-services.sh scripts/atelier-live-service-drill.sh
+          for script in scripts/install-atelier-services.sh scripts/atelier-live-service-drill.sh scripts/configure-atelier-platform.sh scripts/switch-atelier-legacy-service.sh scripts/atelier-ingress.sh scripts/atelier-staging-acceptance.sh deploy.sh; do
+            bash -n "$script"
+          done
           bash scripts/atelier-live-service-drill.sh
 
   deploy-staging:

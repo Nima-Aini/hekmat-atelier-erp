@@ -122,9 +122,13 @@ if (staging) {
   const current = [signedCookie(await login("drill-alpha:manager-renamed", patch.password), "__Host-hekmat_atelier_route"),
     signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route")];
   const before = Date.now();
-  await Promise.all(current.flatMap(cookie => ["/api/studio/personnel", "/api/backups"].map(async path => {
-    await success(await request(path, "GET", undefined, cookie), "Concurrent authenticated workspace read");
-  })));
+  for (let round = 0; round < 3; round++) {
+    await Promise.all(current.flatMap(cookie => [
+      "/api/atelier/contracts", "/api/atelier/customers", "/api/atelier/finance", "/api/atelier/reservations",
+    ].map(async path => {
+      await success(await request(path, "GET", undefined, cookie), "Concurrent authenticated workspace read");
+    })));
+  }
   console.log("concurrent workspace read duration ms=" + (Date.now() - before));
   systemctl(["show", "hekmat-atelier-runtime@1.service", "hekmat-atelier-runtime@2.service", "-p", "CPUUsageNSec", "-p", "MemoryCurrent"], "inherit");
 }
