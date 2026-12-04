@@ -37,7 +37,19 @@ jobs:
             case "$pid" in *[!0-9]*|"") exit 1 ;; esac
             printf 'legacy_port=%s legacy_runtime_uid=%s legacy_release=%s\n' "$APP_PORT" "$(ps -o uid= -p "$pid" | xargs)" "$(git rev-parse HEAD)"
             printf 'memory_available_kib=%s cores=%s\n' "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" "$(nproc)"
-            for executable in nginx python3 rsync node; do command -v "$executable" >/dev/null || echo "missing_tool=$executable"; done
+            for executable in nginx python3 rsync node setfacl getfacl; do command -v "$executable" >/dev/null || echo "missing_tool=$executable"; done
+            node - <<'JS'
+            const f=require('fs');
+            const env=require('dotenv').parse(f.readFileSync('.env'));
+            for (const key of ['BACKUP_LOCAL_PATH','ATELIER_OFFICIAL_TEMPLATE_DIR']) {
+              const dir=env[key];
+              if (!dir || !dir.startsWith('/')) { console.log(key+'=not_absolute_or_unset'); continue; }
+              const info=f.lstatSync(dir,{throwIfNoEntry:false});
+              console.log(key+'='+dir+' owner='+info?.uid+' mode='+(info?.mode & 511).toString(8)+' directory='+info?.isDirectory());
+            }
+            console.log('legacy_restore_enabled='+(env.RESTORE_ALLOW_ACTIVATION==='true'));
+            console.log('legacy_database_loopback='+['127.0.0.1','localhost','[::1]'].includes(new URL(env.DATABASE_URL).hostname));
+            JS
             export APP_PORT
             python3 - <<'PY'
             import os, re, subprocess

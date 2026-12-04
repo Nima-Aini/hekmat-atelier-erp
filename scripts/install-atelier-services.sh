@@ -95,7 +95,7 @@ if [[ ! -d $release ]]; then
   chmod 0755 "$scratch"
   mkdir -p "$scratch/.next/standalone/.next"
   rsync -rlpt --chmod=D755,Fugo+r,Fu+w,Fgo-w \
-    --exclude='.env*' --exclude='backups/' --exclude='uploads/' --exclude='private-print-fixtures/' \
+    --exclude='.env*' --exclude='/backups/' --exclude='/public/uploads/' --exclude='/private-print-fixtures/' \
     "$project/.next/standalone/" "$scratch/.next/standalone/"
   rsync -rlpt --chmod=D755,Fugo+r,Fu+w,Fgo-w "$project/.next/static/" "$scratch/.next/standalone/.next/static/"
   rsync -rlpt --chmod=D755,Fugo+r,Fu+w,Fgo-w --exclude='uploads/' --exclude='*.env*' "$project/public/" "$scratch/.next/standalone/public/"
