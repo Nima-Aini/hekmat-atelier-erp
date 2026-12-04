@@ -101,9 +101,34 @@ jobs:
       - name: Validate maintenance mode through real HTTP
         run: npm run maintenance:http-drill
 
+  dedicated-atelier-drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      VALIDATED_GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VALIDATED_GIT_SHA }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - name: Ensure PostgreSQL 16 binaries are available on the disposable runner
+        run: |
+          if ! test -x /usr/lib/postgresql/16/bin/initdb; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+      - name: Bootstrap and verify the dedicated service twice
+        run: |
+          sudo bash scripts/bootstrap-atelier-postgres.sh --apply
+          sudo bash scripts/bootstrap-atelier-postgres.sh --apply
+      - name: Migrate two ateliers and verify isolated native backup destinations
+        run: bash scripts/dedicated-atelier-postgres-drill.sh
+
   deploy-staging:
     if: github.event_name == 'push'
-    needs: [verify, restore-drill]
+    needs: [verify, restore-drill, dedicated-atelier-drill]
     runs-on: ubuntu-latest
     environment: staging
     timeout-minutes: 30
