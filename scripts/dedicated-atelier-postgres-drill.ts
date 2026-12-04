@@ -46,8 +46,8 @@ async function nativeBackupDrill(manifest: WorkspaceManifest, client: Client) {
   target.pathname = "/" + destination;
   await client.query("CREATE TABLE public.drill_recovery (workspace text PRIMARY KEY)");
   await client.query("INSERT INTO public.drill_recovery VALUES ($1)", [manifest.id]);
-  // Use the fixture table to verify native recovery without transferring the operator-owned identity.
-  await nativeTool("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "--table=public.drill_recovery", "--file", archive], source);
+  // Bind the new destination separately. The backup must never replace its identity.
+  await nativeTool("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "--exclude-table=public.platform_workspace_binding", "--file", archive], source);
   assert.equal((await readFile(archive)).subarray(0, 5).toString(), "PGDMP");
 
   const operator = new Client({ connectionString: process.env.ATELIER_PROVISION_OPERATOR_URL });
@@ -66,13 +66,24 @@ async function nativeBackupDrill(manifest: WorkspaceManifest, client: Client) {
     try {
       await owner.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
       await owner.query(`GRANT USAGE,CREATE ON SCHEMA public TO ${manifest.role}`);
+      await owner.query("CREATE EXTENSION IF NOT EXISTS pgcrypto");
+      await owner.query(`CREATE TABLE public.platform_workspace_binding (
+        singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton), workspace_id text NOT NULL
+      )`);
+      await owner.query("INSERT INTO public.platform_workspace_binding(workspace_id) VALUES ($1)", [manifest.id]);
+      await owner.query(`GRANT SELECT ON public.platform_workspace_binding TO ${manifest.role}`);
     } finally { await owner.end(); }
   } finally { await operator.end(); }
-  await nativeTool("pg_restore", ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", "-d", destination, archive], target);
+  await nativeTool("pg_restore", [
+    "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", "--no-comments", "-d", destination, archive,
+  ], target);
   const restored = new Client({ connectionString: target.toString() });
   await restored.connect();
   try {
+    assert(matchesWorkspaceIdentity((await restored.query(WORKSPACE_IDENTITY_SQL)).rows, { ...manifest, database: destination }));
     assert.deepEqual((await restored.query("SELECT workspace FROM public.drill_recovery")).rows, [{ workspace: manifest.id }]);
+    assert.deepEqual((await restored.query("SELECT id FROM public.app_migrations ORDER BY id")).rows,
+      (await client.query("SELECT id FROM public.app_migrations ORDER BY id")).rows);
   } finally { await restored.end(); }
   return { ...manifest, database: destination };
 }
@@ -90,7 +101,7 @@ async function run() {
     }
     const [restoreAlpha, restoreBeta] = await Promise.all([nativeBackupDrill(alpha.manifest, alpha.client), nativeBackupDrill(beta.manifest, beta.client)]);
     await Promise.all([crossTenantConnection(alpha.manifest, restoreBeta), crossTenantConnection(beta.manifest, restoreAlpha)]);
-    console.log("Two empty migrated workspaces, idempotent provisioning, native fixture recovery, and cross-workspace database grants verified.");
+    console.log("Two empty migrated workspaces, idempotent provisioning, native database recovery, and cross-workspace database grants verified.");
   } finally { await Promise.all([alpha.client.end(), beta.client.end()]); }
 }
 

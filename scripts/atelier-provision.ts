@@ -56,7 +56,7 @@ async function provision() {
         connection.host !== operator.host || connection.username !== expected.role ||
         connection.pathname !== "/" + expected.database || connection.search || connection.hash ||
         prior.environment.DATABASE_URL !== prior.databaseUrl ||
-        prior.environment.ATELIER_WORKSPACE_ID !== req.id || prior.environment.PORT !== port ||
+        prior.environment.ATELIER_WORKSPACE_ID !== req.id || prior.environment.PORT !== String(req.port) ||
         prior.environment.BACKUP_LOCAL_PATH !== expected.environment.BACKUP_LOCAL_PATH) {
       throw new Error("Workspace already exists with different settings.");
     }
