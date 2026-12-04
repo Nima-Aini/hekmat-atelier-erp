@@ -216,7 +216,18 @@ jobs:
             git cat-file -e "${{ github.sha }}^{commit}"
             git show "${{ github.sha }}:deploy.sh" > /tmp/hekmat-atelier-staging-deploy.sh
             chmod 700 /tmp/hekmat-atelier-staging-deploy.sh
+            previous_sha=$(git rev-parse HEAD)
             PROJECT_DIR="$DEPLOY_PATH" APP_NAME="$PM2_APP_NAME" PORT="$APP_PORT" READINESS_URL="$READINESS_URL" APP_ENV="$APP_ENV" EXPECTED_REPOSITORY_URL="$EXPECTED_REPOSITORY_URL" bash /tmp/hekmat-atelier-staging-deploy.sh "${{ github.sha }}"
+            if test -f /etc/hekmat-atelier-live/acceptance-secret; then
+              if ! bash scripts/atelier-staging-acceptance.sh; then
+                bash scripts/atelier-ingress.sh --rollback
+                systemctl disable --now hekmat-atelier-legacy.service || true
+                mv -T /etc/hekmat-atelier-live/activate-staging /etc/hekmat-atelier-live/activation-held
+                PROJECT_DIR="$DEPLOY_PATH" APP_NAME="$PM2_APP_NAME" PORT="$APP_PORT" READINESS_URL="$READINESS_URL" APP_ENV="$APP_ENV" EXPECTED_REPOSITORY_URL="$EXPECTED_REPOSITORY_URL" bash /tmp/hekmat-atelier-staging-deploy.sh "$previous_sha"
+                exit 1
+              fi
+              mv -T /etc/hekmat-atelier-live/acceptance-secret /etc/hekmat-atelier-live/initial-platform-secret
+            fi
       - name: Verify readiness, authorization boundaries, and exact SHA
         run: npm run smoke:test
         env:

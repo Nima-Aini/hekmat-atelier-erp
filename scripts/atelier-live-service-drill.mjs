@@ -2,17 +2,22 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { setTimeout as sleep } from "node:timers/promises";
 
-assert.equal(process.env.CI, "true");
-assert.equal(process.env.GITHUB_ACTIONS, "true");
+const staging = process.env.ATELIER_STAGING_ACCEPTANCE === "true";
+if (staging) assert.equal(process.getuid?.(), 0);
+else {
+  assert.equal(process.env.CI, "true");
+  assert.equal(process.env.GITHUB_ACTIONS, "true");
+}
 const domain = "atlier.akmaofficial.ir";
-const local = "http://127.0.0.1:" + process.env.CI_GATEWAY_PORT;
+const baseUrl = staging ? "https://" + domain : "http://127.0.0.1:" + process.env.CI_GATEWAY_PORT;
 const request = (path, method = "GET", data, cookie) => new Promise((resolve, reject) => {
   const body = data ? JSON.stringify(data) : undefined;
   const headers = { host: domain, origin: "https://" + domain, ...(cookie ? { cookie } : {}),
     ...(body ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : {}) };
-  const req = httpRequest(local + path, { method, headers, signal: AbortSignal.timeout(125000) }, response => {
+  const req = (staging ? httpsRequest : httpRequest)(baseUrl + path, { method, headers, signal: AbortSignal.timeout(125000) }, response => {
     const chunks = [];
     response.on("data", chunk => chunks.push(chunk));
     response.on("error", reject);
@@ -34,7 +39,7 @@ async function success(response, operation) {
   assert(response.ok, operation + " failed with HTTP " + response.status);
   return response.json();
 }
-const admin = await request("/api/platform/session", "POST", { username: "fixture-platform", password: process.env.CI_PLATFORM_PASSWORD });
+const admin = await request("/api/platform/session", "POST", { username: staging ? "atelier-staging-acceptance" : "fixture-platform", password: process.env.CI_PLATFORM_PASSWORD });
 assert.equal(admin.status, 200);
 const platform = signedCookie(admin, "hekmat_platform_session");
 const base = "/api/platform/provision-requests";
@@ -67,7 +72,8 @@ const alpha = signedCookie(await login("drill-alpha:manager", password), "__Host
 const beta = signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route");
 assert.notEqual(alpha, beta);
 assert.equal((await login("no-workspace:manager", password)).status, 401);
-assert.equal((await login("fixture-legacy", process.env.CI_LEGACY_PASSWORD)).status, 200);
+if (staging) await success(await request("/api/platform/accounts?atelier=legacy", "GET", undefined, platform), "Read legacy account registry");
+else assert.equal((await login("fixture-legacy", process.env.CI_LEGACY_PASSWORD)).status, 200);
 const cookies = [alpha, beta];
 const staff = await Promise.all(ids.map(async (id, index) => {
   const person = (await success(await request("/api/studio/personnel", "POST",
@@ -106,8 +112,20 @@ await success(await request(base, "PATCH", { id: ids[1], action: "suspend" }, pl
 assert.equal((await login("drill-beta:manager", password)).status, 401);
 await success(await request(base, "PATCH", { id: ids[1], action: "activate" }, platform), "Resume workspace");
 await waitFor("ACTIVE", ids);
-execFileSync("sudo", ["systemctl", "restart", "hekmat-atelier-operator.service", "hekmat-atelier-runtime@2.service"], { stdio: "ignore" });
+const systemctl = (args, stdio = "ignore") => execFileSync(staging ? "systemctl" : "sudo", staging ? args : ["systemctl", ...args], { stdio });
+systemctl(["restart", "hekmat-atelier-operator.service", "hekmat-atelier-runtime@2.service"]);
 await waitFor("ACTIVE", ids);
 assert.equal((await login("drill-beta:manager", password)).status, 200);
 assert.equal((await login("drill-alpha:manager-renamed", patch.password)).status, 200);
+if (staging) {
+  // Probe representative authenticated read paths concurrently on the two services.
+  const current = [signedCookie(await login("drill-alpha:manager-renamed", patch.password), "__Host-hekmat_atelier_route"),
+    signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route")];
+  const before = Date.now();
+  await Promise.all(current.flatMap(cookie => ["/api/studio/personnel", "/api/backups"].map(async path => {
+    await success(await request(path, "GET", undefined, cookie), "Concurrent authenticated workspace read");
+  })));
+  console.log("concurrent workspace read duration ms=" + (Date.now() - before));
+  systemctl(["show", "hekmat-atelier-runtime@1.service", "hekmat-atelier-runtime@2.service", "-p", "CPUUsageNSec", "-p", "MemoryCurrent"], "inherit");
+}
 console.log("Central panel API, two isolated production runtimes, same-domain sign-in, personnel, backup/restore, edit, suspension and restart passed.");

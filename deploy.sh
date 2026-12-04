@@ -14,6 +14,7 @@ TARGET_SHA="${1:?An exact target SHA is required}"
 LOCK_FILE="${LOCK_FILE:-/tmp/${APP_NAME}.deploy.lock}"
 PREVIOUS_SHA=""
 ROLLING_BACK=0
+ATELIER_LIVE_DEPLOY=0
 
 validate_runtime_target() {
   [[ "$PROJECT_DIR" = /* ]] || { echo "PROJECT_DIR must be absolute." >&2; exit 1; }
@@ -92,6 +93,10 @@ rollback() {
 
   log "Deployment failed at line $line_number: $failed_command (exit $exit_code)"
   log "Starting application rollback"
+  if [[ $ATELIER_LIVE_DEPLOY == 1 ]]; then
+    bash "$PROJECT_DIR/scripts/atelier-ingress.sh" --rollback || log "Manual inspection of the Atelier ingress file is required."
+    systemctl disable --now hekmat-atelier-legacy.service >/dev/null 2>&1 || true
+  fi
   if [ -n "$PREVIOUS_SHA" ]; then
     cd "$PROJECT_DIR"
     git checkout --detach "$PREVIOUS_SHA"
@@ -241,8 +246,18 @@ npm run build
 log "Applying lock-safe additive migrations"
 npm run db:migrate
 
-log "Reloading PM2 application on port $PORT"
-start_application
+if [[ "$APP_ENV" == staging && -f /etc/hekmat-atelier-live/activate-staging ]]; then
+  [[ ! -L /etc/hekmat-atelier-live/activate-staging &&
+     $(stat -c '%u:%a' /etc/hekmat-atelier-live/activate-staging) == 0:600 ]]
+  ATELIER_LIVE_DEPLOY=1
+  log "Installing the isolated Atelier release and verifying the loopback services"
+  bash scripts/install-atelier-services.sh --install "$PROJECT_DIR" "$PORT"
+  bash scripts/switch-atelier-legacy-service.sh "$APP_NAME" "$PORT" "$TARGET_SHA"
+  bash scripts/atelier-ingress.sh --enable
+else
+  log "Reloading PM2 application on port $PORT"
+  start_application
+fi
 
 log "Checking application and database health"
 wait_until_healthy

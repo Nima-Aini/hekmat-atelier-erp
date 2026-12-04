@@ -2,9 +2,6 @@ name: Deploy to staging
 run-name: Staging exact SHA ${{ github.sha }}
 
 on:
-  push:
-    branches:
-      - codex/phase2-hardening
   workflow_dispatch:
 
 concurrency:
