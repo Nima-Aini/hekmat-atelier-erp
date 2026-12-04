@@ -126,9 +126,44 @@ jobs:
       - name: Migrate two ateliers and verify isolated native backup destinations
         run: bash scripts/dedicated-atelier-postgres-drill.sh
 
+  atelier-live-services:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: atelier_live_ci, POSTGRES_PASSWORD: atelier_live_ci, POSTGRES_DB: atelier_live_ci }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U atelier_live_ci -d atelier_live_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      VALIDATED_GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DB_DRIVER: postgres
+      DATABASE_URL: postgresql://atelier_live_ci:atelier_live_ci@127.0.0.1:5432/atelier_live_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VALIDATED_GIT_SHA }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+        env: { NODE_ENV: production, AUTH_SECRET: ci-build-only-secret }
+      - name: Verify native PostgreSQL tooling
+        run: |
+          if ! test -x /usr/lib/postgresql/16/bin/initdb; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+      - name: Exercise separate systemd services through the same-host gateway
+        run: |
+          bash -n scripts/install-atelier-services.sh scripts/atelier-live-service-drill.sh
+          bash scripts/atelier-live-service-drill.sh
+
   deploy-staging:
     if: github.event_name == 'push'
-    needs: [verify, restore-drill, dedicated-atelier-drill]
+    needs: [verify, restore-drill, dedicated-atelier-drill, atelier-live-services]
     runs-on: ubuntu-latest
     environment: staging
     timeout-minutes: 30

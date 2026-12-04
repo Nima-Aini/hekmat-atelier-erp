@@ -1,9 +1,9 @@
 /**
  * Next.js instrumentation hook - runs once on server startup.
- * Automatically migrates and seeds the database.
+ * Automatically migrates and seeds the database for application runtimes.
  */
 export async function register() {
-  if (process.env.NEXT_RUNTIME === "nodejs") {
+  if (process.env.NEXT_RUNTIME === "nodejs" && process.env.PLATFORM_CONTROL_ONLY !== "true") {
     const { migrateDatabase } = await import("./db/migrate");
     const { seedDatabase } = await import("./db/seed");
     const { ensureDefaultAdminAccount } = await import("./services/employeeAuth");
