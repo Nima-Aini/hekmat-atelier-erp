@@ -18,6 +18,7 @@ export type GatewayConfig = {
   platformPort: number;
   tenants: Readonly<Record<string, number>>;
   sealingKey: Buffer;
+  generations?: Readonly<Record<string, string>>;
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -85,7 +86,7 @@ export function routeCookieName(cfg: GatewayConfig) {
   return cfg.origin.protocol === "https:" ? HTTPS_ROUTE_COOKIE : LOCAL_ROUTE_COOKIE;
 }
 
-type WorkspaceSession = { tenant: string; port: number; employeeCookie: string; exp: number };
+type WorkspaceSession = { tenant: string; port: number; employeeCookie: string; exp: number; generation?: string };
 const aad = (cfg: GatewayConfig) => Buffer.from("hekmat-atelier-route/v1\0" + cfg.origin.origin);
 
 export function sealGatewaySession(cfg: GatewayConfig, tenant: string, employeeCookie: string, now = Date.now()) {
@@ -94,7 +95,7 @@ export function sealGatewaySession(cfg: GatewayConfig, tenant: string, employeeC
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", cfg.sealingKey, iv);
   cipher.setAAD(aad(cfg));
-  const body: WorkspaceSession = { tenant, port, employeeCookie, exp: now + TENANT_SESSION_SECONDS * 1000 };
+  const body: WorkspaceSession = { tenant, port, employeeCookie, generation: cfg.generations?.[tenant], exp: now + TENANT_SESSION_SECONDS * 1000 };
   const ciphertext = Buffer.concat([cipher.update(JSON.stringify(body)), cipher.final()]);
   return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString("base64url");
 }
@@ -109,8 +110,8 @@ export function unsealGatewaySession(cfg: GatewayConfig, ticket: string, now = D
     decipher.setAuthTag(bytes.subarray(12, 28));
     const data: unknown = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString("utf8"));
     if (!data || typeof data !== "object") return null;
-    const { tenant, port, employeeCookie, exp } = data as Partial<WorkspaceSession>;
-    if (typeof tenant !== "string" || typeof port !== "number" || tenantPort(cfg, tenant) !== port ||
+    const { tenant, port, employeeCookie, exp, generation } = data as Partial<WorkspaceSession>;
+    if (typeof tenant !== "string" || typeof port !== "number" || tenantPort(cfg, tenant) !== port || cfg.generations?.[tenant] !== generation ||
         typeof employeeCookie !== "string" || !SESSION_VALUE.test(employeeCookie) ||
         typeof exp !== "number" || !Number.isSafeInteger(exp) || exp <= now || exp > now + TENANT_SESSION_SECONDS * 1000) return null;
     return { tenant, port, employeeCookie, exp };

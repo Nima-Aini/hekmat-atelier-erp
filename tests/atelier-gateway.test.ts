@@ -5,6 +5,7 @@ import {
   canonicalTarget, CENTRAL_COOKIE, EMPLOYEE_COOKIE, gatewayRouteCookie, HTTPS_ROUTE_COOKIE, inputCookies, LOCAL_ROUTE_COOKIE,
   readGatewayConfig, routeLoginName, sealGatewaySession, TENANT_SESSION_SECONDS, unsealGatewaySession, type GatewayConfig,
 } from "@/lib/atelierGateway";
+import { parseActiveRoutes } from "@/lib/atelierTrustedRoutes";
 import { createAtelierGateway } from "@/lib/atelierGatewayHttp";
 
 const publicEnv = {
@@ -39,6 +40,20 @@ describe("atelier gateway policy", () => {
     for (const target of ["//external.test/", "/%70latform", "/a/%2e%2e/platform", "/a/../platform", "/a/%2fplatform", "/a/%5Cplatform", "/a//platform"])
       expect(canonicalTarget(target)).toBeNull();
     expect(inputCookies("employee_session=a; EMPLOYEE_SESSION=b")).toBeNull();
+  });
+
+  it("rejects conflicting or over-capacity routes and invalidates tickets when a port is reused", () => {
+    const route = { id: "alpha", port: 38883, generation: "ab".repeat(16) };
+    expect(parseActiveRoutes([route], publicConfig, 1)).toEqual([route]);
+    expect(() => parseActiveRoutes([route, {...route, id:"beta", port:38884}], publicConfig, 1)).toThrow();
+    expect(() => parseActiveRoutes([route, {...route, id:"beta"}], publicConfig, 2)).toThrow();
+    expect(() => parseActiveRoutes([{...route, port:38881}], publicConfig, 1)).toThrow();
+    expect(() => parseActiveRoutes([{...route, id:"legacy"}], publicConfig, 1)).toThrow();
+    const before = {...publicConfig, generations:{alpha:route.generation}};
+    const ticket = sealGatewaySession(before, "alpha", "tenant.session");
+    expect(unsealGatewaySession(before, ticket)).toMatchObject({tenant:"alpha"});
+    expect(unsealGatewaySession({...before, generations:{alpha:"cd".repeat(16)}}, ticket)).toBeNull();
+    expect(unsealGatewaySession({...before, tenants:{}, generations:{}}, ticket)).toBeNull();
   });
 
   it("conceals the upstream session and rejects altered, expired or wrongly scoped tickets", () => {

@@ -238,9 +238,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, cfg: GatewayCon
   forward(req, res, cfg, raw, cookies, { port: cfg.legacyPort, mode: "legacy", employeeCookie: cookies.get(EMPLOYEE_COOKIE) });
 }
 
-export function createAtelierGateway(cfg: GatewayConfig) {
+export function createAtelierGateway(cfg: GatewayConfig, loadRoutes?: () => Promise<GatewayConfig>) {
   return createServer({ headersTimeout: 10_000, requestTimeout: 30_000, maxHeaderSize: 16_384 }, (req, res) => {
-    void handle(req, res, cfg).catch((error: unknown) => {
+    void (loadRoutes ? loadRoutes() : Promise.resolve(cfg)).then(active => handle(req, res, active)).catch((error: unknown) => {
       if (error instanceof RequestProblem) sendProblem(res, error.status, error.message);
       else sendProblem(res, 502, "درخواست به سرویس آتلیه انجام نشد.");
     });
