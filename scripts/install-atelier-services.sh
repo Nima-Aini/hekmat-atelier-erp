@@ -93,7 +93,7 @@ release=$prefix/releases/$sha
 if [[ ! -d $release ]]; then
   scratch=$(mktemp -d "$prefix/releases/.release.XXXXXXXX")
   chmod 0755 "$scratch"
-  mkdir -p "$scratch/.next/standalone/.next"
+  install -d -o root -g root -m 0755 "$scratch/.next" "$scratch/.next/standalone" "$scratch/.next/standalone/.next"
   rsync -rlpt --chmod=D755,Fugo+r,Fu+w,Fgo-w \
     --exclude='.env*' --exclude='/backups/' --exclude='/public/uploads/' --exclude='/private-print-fixtures/' \
     "$project/.next/standalone/" "$scratch/.next/standalone/"
@@ -105,6 +105,10 @@ if [[ ! -d $release ]]; then
   mv -T -- "$scratch" "$release"
 fi
 [[ ! -L $release && $(stat -c '%U' "$release") == root && $(cat "$release/RELEASE_SHA") == "$sha" ]] || fail "Untrusted release directory."
+for service_account in "$web" "$slot1" "$slot2"; do
+  runuser -u "$service_account" -- test -r "$release/.next/standalone/server.js" ||
+    fail "The isolated service cannot read the immutable release entry point."
+done
 
 atomic_link() {
   ln -s "$1" "$prefix/.current-$$"
