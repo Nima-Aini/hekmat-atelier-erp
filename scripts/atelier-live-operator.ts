@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { freemem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { provisionRestoreDestination } from "./atelier-restore-destination";
 import { liveWorkspaceId, readControlBody, type LiveAtelier, type LiveStatus } from "../src/lib/atelierLiveProvision";
 import { assertPrivateDirectory, checkedOperatorUrl, readPrivateManifest } from "../src/lib/atelierProvisioning";
 import { parseQueuedAtelier } from "../src/lib/atelierProvisionQueue";
@@ -100,7 +101,8 @@ async function checkReady(job: Job) {
     const identity = await fetch(origin + "/api/internal/workspace-identity", options);
     if (!identity.ok || !identity.headers.get("content-type")?.startsWith("text/plain") || await identity.text() !== job.id) return false;
     const ready = await fetch(origin + "/api/readiness", options);
-    return ready.ok && (await ready.json()).status === "ready";
+    const health = await ready.json();
+    return (ready.ok && health.status === "ready") || (job.status === "ACTIVE" && ready.status === 503 && health.reason === "maintenance");
   } catch { return false; }
 }
 
@@ -125,8 +127,9 @@ async function advance(job: Job) {
     const provisioned = await readPrivateManifest(join(state, "instances", job.id, "provisioned.json"));
     const cfg = await configuration(job);
     if (freemem() < 192 * 1024 ** 2) throw new PlatformError(503, "حافظهٔ آزاد برای راه‌اندازی آتلیه کافی نیست.");
+    const restoreUrl = await provisionRestoreDestination(provisioned);
     await writeAtomic(slotSpec(job.slot), {
-      id: job.id, generation: job.generation, databaseUrl: cfg.workspaces[0].databaseUrl, authSecret: provisioned.environment.AUTH_SECRET,
+      id: job.id, generation: job.generation, databaseUrl: cfg.workspaces[0].databaseUrl, restoreUrl, authSecret: provisioned.environment.AUTH_SECRET,
     }, 0o640);
     booted.set(job.id, Date.now());
     await save(job, "STARTING");
@@ -194,6 +197,7 @@ async function create(body: Record<string, unknown>) {
   try {
     let input;
     try { input = parseQueuedAtelier(body); } catch { throw new PlatformError(400, "نام آتلیه یا شناسهٔ لاتین معتبر نیست."); }
+    if (!liveWorkspaceId(input.id)) throw new PlatformError(400, "این شناسه برای سامانه رزرو شده است.");
     const existing = jobs.get(input.id);
     if (existing) {
       if (existing.label === input.label) return { request: view(existing) };

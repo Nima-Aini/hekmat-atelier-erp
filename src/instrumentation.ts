@@ -13,6 +13,10 @@ export async function register() {
       const { isolatedWorkspace } = await migrateDatabase();
       if (!isolatedWorkspace) await seedDatabase();
       await ensureDefaultAdminAccount({ existingOnly: isolatedWorkspace });
+      if (isolatedWorkspace) {
+        const { recoverInterruptedWorkspaceMaintenance } = await import("./services/maintenance");
+        await recoverInterruptedWorkspaceMaintenance();
+      }
       console.log("Database migrations, seed, and bootstrap completed successfully.");
       console.info("application.startup", { ...getRuntimeInfo(), schemaVersion: requiredMigrationIds.at(-1) || "baseline" });
     } catch (error) {

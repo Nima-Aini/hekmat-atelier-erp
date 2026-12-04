@@ -15,7 +15,7 @@ export function liveProvisionEnabled(env: Readonly<Record<string, string | undef
 }
 
 export function liveWorkspaceId(id: string) {
-  return WORKSPACE_ID.test(id) && id !== "legacy" && id !== "platform";
+  return WORKSPACE_ID.test(id) && id !== "legacy" && id !== "platform" && !id.startsWith("restore-");
 }
 
 export async function readControlBody(message: IncomingMessage, limit = CONTROL_BODY_MAX) {

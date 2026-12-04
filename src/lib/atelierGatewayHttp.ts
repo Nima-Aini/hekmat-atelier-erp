@@ -138,7 +138,7 @@ function forward(req: IncomingMessage, res: ServerResponse, cfg: GatewayConfig, 
     headers["content-length"] = String(dst.loginBody.length);
   }
 
-  const upstream = request({ host: TARGET_HOST, port: dst.port, path: raw, method: req.method, headers, agent: false, timeout: 20_000 }, (reply) => {
+  const upstream = request({ host: TARGET_HOST, port: dst.port, path: raw, method: req.method, headers, agent: false, timeout: under(raw.split("?", 1)[0], "/api/backups") ? 120_000 : 20_000 }, (reply) => {
     const outbound = copyHeaders(reply.headers);
     delete outbound["set-cookie"];
     for (const name of Object.keys(outbound)) if (name.startsWith("x-middleware-") || name.startsWith("x-nextjs-")) delete outbound[name];
@@ -227,8 +227,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, cfg: GatewayCon
     if (!ticket) { sendProblem(res, 401, "نشست آتلیه معتبر نیست؛ دوباره وارد شوید."); return; }
     const port = tenantPort(cfg, ticket.tenant);
     if (!port) { sendProblem(res, 503, "سرویس آتلیه در دسترس نیست."); return; }
-    // Block workspace backups until file/restore isolation is verified.
-    if (under(path, "/api/backups")) { sendProblem(res, 403, "پشتیبان‌گیری در این حالت آزمایشی غیرفعال است."); return; }
+    if (!cfg.tenantBackups && under(path, "/api/backups")) { sendProblem(res, 403, "پشتیبان‌گیری در این حالت آزمایشی غیرفعال است."); return; }
     if (!await verifyLocalWorkspace(port, ticket.tenant)) { sendProblem(res, 502, "هویت سرویس آتلیه قابل تأیید نیست."); return; }
     forward(req, res, cfg, raw, cookies, { port, mode: "tenant", tenant: ticket.tenant, employeeCookie: ticket.employeeCookie,
       logout: path === EMPLOYEE_LOGOUT_PATH && method === "POST" });

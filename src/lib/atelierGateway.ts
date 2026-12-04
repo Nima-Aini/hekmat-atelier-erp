@@ -19,6 +19,7 @@ export type GatewayConfig = {
   tenants: Readonly<Record<string, number>>;
   sealingKey: Buffer;
   generations?: Readonly<Record<string, string>>;
+  tenantBackups?: boolean;
 };
 
 type Env = Readonly<Record<string, string | undefined>>;

@@ -230,7 +230,7 @@ User=$gw
 Group=$gw
 EnvironmentFile=$config/ports.env
 EnvironmentFile=$config/gateway.env
-Environment=ATELIER_GATEWAY_ENABLED=true ATELIER_GATEWAY_PUBLIC_ORIGIN=https://atlier.akmaofficial.ir ATELIER_GATEWAY_LEGACY_NAMESPACE_CHECKED=true ATELIER_GATEWAY_TENANT_PORTS=[] ATELIER_GATEWAY_MAX_ACTIVE=2
+Environment=ATELIER_GATEWAY_ENABLED=true ATELIER_GATEWAY_PUBLIC_ORIGIN=https://atlier.akmaofficial.ir ATELIER_GATEWAY_LEGACY_NAMESPACE_CHECKED=true ATELIER_GATEWAY_TENANT_PORTS=[] ATELIER_GATEWAY_MAX_ACTIVE=2 ATELIER_TENANT_BACKUPS_ENABLED=true
 Environment=ATELIER_GATEWAY_TRUSTED_ROUTES=$root/routes/active.json ATELIER_GATEWAY_REGISTRY_UID=$(id -u "$op")
 ExecStart=$prefix/node --import tsx scripts/atelier-gateway.ts
 MemoryHigh=105M

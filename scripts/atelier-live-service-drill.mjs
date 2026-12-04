@@ -1,17 +1,30 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 
 assert.equal(process.env.CI, "true");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const domain = "atlier.akmaofficial.ir";
 const local = "http://127.0.0.1:" + process.env.CI_GATEWAY_PORT;
-const request = async (path, method = "GET", data, cookie) => {
+const request = (path, method = "GET", data, cookie) => new Promise((resolve, reject) => {
+  const body = data ? JSON.stringify(data) : undefined;
   const headers = { host: domain, origin: "https://" + domain, ...(cookie ? { cookie } : {}),
-    ...(data ? { "content-type": "application/json" } : {}) };
-  return fetch(local + path, { method, headers, body: data ? JSON.stringify(data) : undefined, redirect: "manual", signal: AbortSignal.timeout(18000) });
-};
+    ...(body ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : {}) };
+  const req = httpRequest(local + path, { method, headers, signal: AbortSignal.timeout(125000) }, response => {
+    const chunks = [];
+    response.on("data", chunk => chunks.push(chunk));
+    response.on("error", reject);
+    response.on("end", () => {
+      const collected = new Headers();
+      for (let i = 0; i < response.rawHeaders.length; i += 2) collected.append(response.rawHeaders[i], response.rawHeaders[i + 1]);
+      resolve(new Response(Buffer.concat(chunks), { status: response.statusCode, headers: collected }));
+    });
+  });
+  req.on("error", reject);
+  req.end(body);
+});
 const signedCookie = (response, name) => {
   const entry = response.headers.getSetCookie().find(value => value.startsWith(name + "="));
   assert(entry?.includes("Secure") && entry.includes("HttpOnly"), "Expected the scoped secure session cookie.");
@@ -55,14 +68,39 @@ const beta = signedCookie(await login("drill-beta:manager", password), "__Host-h
 assert.notEqual(alpha, beta);
 assert.equal((await login("no-workspace:manager", password)).status, 401);
 assert.equal((await login("fixture-legacy", process.env.CI_LEGACY_PASSWORD)).status, 200);
+const cookies = [alpha, beta];
+const staff = await Promise.all(ids.map(async (id, index) => {
+  const person = (await success(await request("/api/studio/personnel", "POST",
+    { fullName: "منشی آزمایشی", mobile: "09000000222", primaryRole: "secretary" }, cookies[index]), "Create tenant secretary")).personnel;
+  await success(await request("/api/atelier/personnel/" + person.id + "/access", "PUT",
+    { username: "secretary-" + id, password, permissions: [] }, cookies[index]), "Create secretary login");
+  return person;
+}));
+assert.equal((await request("/api/atelier/personnel/" + staff[1].id + "/access", "GET", undefined, alpha)).status, 404);
+const backups = await Promise.all(cookies.map(async (cookie) => {
+  const created = await success(await request("/api/backups", "POST", { notes: "synthetic release drill" }, cookie), "Create scoped backup");
+  const validation = await success(await request("/api/backups/" + created.backup.id + "/restore/validate", "POST", {}, cookie), "Validate scoped backup");
+  assert(validation.validation.backupValid);
+  return created.backup;
+}));
+assert.equal((await request("/api/backups/" + backups[0].id + "/download", "GET", undefined, beta)).status, 404);
+assert.equal((await request("/api/backups/" + backups[0].id + "/restore", "POST", { confirmation: "RESTORE" }, beta)).status, 404);
+for (let index = 0; index < cookies.length; index++) {
+  const restored = await success(await request("/api/backups/" + backups[index].id + "/restore", "POST",
+    { confirmation: "RESTORE" }, cookies[index]), "Restore backup to the bound candidate");
+  assert.equal(restored.result.targetVerified, true);
+  assert.equal(restored.result.switched, false);
+}
 const lists = await Promise.all(ids.map(async id => success(await request(accountPath(id), "GET", undefined, platform), "List scoped workspace accounts")));
-assert.equal(lists[0].accounts.length, 1);
-assert.equal(lists[1].accounts.length, 1);
-const account = lists[0].accounts[0].id;
+for (let index = 0; index < lists.length; index++) {
+  assert.deepEqual(lists[index].accounts.map(account => account.username).sort(), ["manager", "secretary-" + ids[index]]);
+}
+const account = lists[0].accounts.find(account => account.username === "manager").id;
 const patch = { username: "manager-renamed", password: randomBytes(22).toString("hex") };
 assert.equal((await request(accountPath(ids[1]) + "&account=" + account, "PATCH", patch, platform)).status, 404);
 await success(await request(accountPath(ids[0]) + "&account=" + account, "PATCH", patch, platform), "Edit workspace account");
 assert.equal((await login("drill-alpha:manager", password)).status, 401);
+assert([401, 403].includes((await request("/api/backups", "GET", undefined, alpha)).status));
 assert.equal((await login("drill-alpha:manager-renamed", patch.password)).status, 200);
 await success(await request(base, "PATCH", { id: ids[1], action: "suspend" }, platform), "Suspend workspace");
 assert.equal((await login("drill-beta:manager", password)).status, 401);
@@ -72,4 +110,4 @@ execFileSync("sudo", ["systemctl", "restart", "hekmat-atelier-operator.service",
 await waitFor("ACTIVE", ids);
 assert.equal((await login("drill-beta:manager", password)).status, 200);
 assert.equal((await login("drill-alpha:manager-renamed", patch.password)).status, 200);
-console.log("Central panel API, two isolated production runtimes, same-domain sign-in, edit, suspension and restart passed.");
+console.log("Central panel API, two isolated production runtimes, same-domain sign-in, personnel, backup/restore, edit, suspension and restart passed.");

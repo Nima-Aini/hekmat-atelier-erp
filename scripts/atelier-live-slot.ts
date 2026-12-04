@@ -4,7 +4,7 @@ import { lstat, mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import { liveWorkspaceId } from "../src/lib/atelierLiveProvision";
 
-type Spec = { id: string; generation: string; databaseUrl: string; authSecret: string };
+type Spec = { id: string; generation: string; databaseUrl: string; restoreUrl: string; authSecret: string };
 let active: ChildProcess | undefined;
 let current: string | undefined;
 let nextStart = 0;
@@ -24,10 +24,13 @@ async function specification() {
       (stat.mode & 0o777) !== 0o640 || stat.size > 4096) throw new Error("Untrusted runtime specification.");
     const spec = JSON.parse(await fd.readFile("utf8")) as Spec;
     const url = new URL(spec.databaseUrl);
+    const target = new URL(spec.restoreUrl);
     const part = spec.id.replaceAll("-", "_");
     if (!liveWorkspaceId(spec.id) || !/^[a-f0-9]{32}$/.test(spec.generation) || !/^[a-f0-9]{64}$/.test(spec.authSecret) ||
         url.protocol !== "postgresql:" || url.host !== "127.0.0.1:55432" || url.pathname !== "/hekmat_atelier_" + part ||
-        url.username !== "hekmat_role_" + part || !/^[a-f0-9]{64}$/.test(url.password) || url.hash || url.search) {
+        url.username !== "hekmat_role_" + part || !/^[a-f0-9]{64}$/.test(url.password) || url.hash || url.search ||
+        target.protocol !== url.protocol || target.host !== url.host || target.pathname !== "/hekmat_atelier_restore_" + part ||
+        target.username !== "hekmat_restore_" + part || !/^[a-f0-9]{64}$/.test(target.password) || target.hash || target.search) {
       throw new Error("Runtime specification does not identify this dedicated cluster.");
     }
     return spec;
@@ -73,7 +76,7 @@ async function apply() {
         ATELIER_WORKSPACE_ID: spec.id, DB_DRIVER: "postgres", DATABASE_URL: spec.databaseUrl,
         SECURE_COOKIES: "true", PLATFORM_ACCOUNTS_ENABLED: "false",
         BACKUP_STORAGE_DRIVER: "local", BACKUP_LOCAL_PATH: backups, ATELIER_OFFICIAL_TEMPLATE_DIR: templates,
-        RESTORE_ALLOW_ACTIVATION: "false", ALLOW_DEV_ADMIN_BOOTSTRAP: "false",
+        RESTORE_TARGET_DATABASE_URL: spec.restoreUrl, RESTORE_ALLOW_ACTIVATION: "false", ALLOW_DEV_ADMIN_BOOTSTRAP: "false",
         PG_DUMP_BIN: "/usr/lib/postgresql/16/bin/pg_dump",
         PG_RESTORE_BIN: "/usr/lib/postgresql/16/bin/pg_restore",
       },

@@ -9,7 +9,8 @@ if (!cfg) {
   process.exitCode = 1;
 } else {
   const registry = readRegistrySettings(process.env, cfg);
-  const server = createAtelierGateway(cfg, registry ? () => activeGatewayConfig(cfg, registry) : undefined);
+  const live = { ...cfg, tenantBackups: Boolean(registry) && process.env.ATELIER_TENANT_BACKUPS_ENABLED === "true" };
+  const server = createAtelierGateway(live, registry ? () => activeGatewayConfig(live, registry) : undefined);
   server.on("error", () => { console.error("Atelier gateway could not listen on its configured loopback port."); process.exitCode = 1; });
   server.listen(cfg.listenPort, "127.0.0.1", () => console.log("Atelier gateway is listening on loopback."));
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
