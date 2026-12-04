@@ -50,9 +50,23 @@ if count != 1:
 sys.stdout.write(candidate)
 PY
 write_site "$activated"
-if ! reload_site ||
-   ! curl -fsS --max-time 8 --resolve atlier.akmaofficial.ir:443:127.0.0.1 https://atlier.akmaofficial.ir/api/readiness -o /dev/null ||
-   ! curl -fsS --max-time 8 --resolve atlier.akmaofficial.ir:443:127.0.0.1 https://atlier.akmaofficial.ir/platform -o /dev/null; then
+verified=0
+if reload_site; then
+  # The Nginx reload returns before every old worker has released its listener.
+  # Confirm the real HTTPS virtual host after the new configuration has taken effect.
+  for (( attempt=0; attempt<20; attempt++ )); do
+    if curl -fsS --max-time 4 https://atlier.akmaofficial.ir/api/readiness -o /dev/null 2>/dev/null &&
+       curl -fsS --max-time 4 https://atlier.akmaofficial.ir/platform -o /dev/null 2>/dev/null; then
+      verified=1
+      break
+    fi
+    sleep 1
+  done
+fi
+if [[ $verified != 1 ]]; then
+  readiness_status=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' https://atlier.akmaofficial.ir/api/readiness || true)
+  platform_status=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' https://atlier.akmaofficial.ir/platform || true)
+  printf 'Atelier HTTPS check did not converge: readiness=%s platform=%s\n' "$readiness_status" "$platform_status" >&2
   write_site "$snapshot"
   reload_site
   echo "Atelier ingress was restored after the HTTPS check failed." >&2
