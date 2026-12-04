@@ -1,0 +1,52 @@
+name: Check Atelier staging service ingress
+on:
+  push:
+    branches: [codex/atelier-isolated-onboarding]
+    paths: [.github/workflows/atelier-ingress-check-once.yml]
+permissions:
+  contents: read
+jobs:
+  ingress:
+    if: github.repository == 'Nima-Aini/hekmat-atelier-erp'
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 5
+    env:
+      DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH }}
+      APP_PORT: ${{ vars.STAGING_APP_PORT }}
+      PM2_APP_NAME: ${{ vars.STAGING_PM2_APP_NAME }}
+    steps:
+      - uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.STAGING_SSH_HOST }}
+          username: ${{ secrets.STAGING_SSH_USER }}
+          key: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          port: ${{ secrets.STAGING_SSH_PORT }}
+          envs: DEPLOY_PATH,PM2_APP_NAME,APP_PORT
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            export NVM_DIR="${NVM_DIR:-/root/.nvm}"
+            test ! -s "$NVM_DIR/nvm.sh" || . "$NVM_DIR/nvm.sh"
+            cd "$DEPLOY_PATH"
+            test "$(id -u)" -eq 0
+            test -n "$PM2_APP_NAME"
+            systemctl is-active --quiet hekmat-atelier-postgres.service
+            curl -fsS --max-time 6 "http://127.0.0.1:$APP_PORT/api/readiness" -o /dev/null
+            pid=$(pm2 pid "$PM2_APP_NAME")
+            case "$pid" in *[!0-9]*|"") exit 1 ;; esac
+            printf 'legacy_port=%s legacy_runtime_uid=%s legacy_release=%s\n' "$APP_PORT" "$(ps -o uid= -p "$pid" | xargs)" "$(git rev-parse HEAD)"
+            printf 'memory_available_kib=%s cores=%s\n' "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" "$(nproc)"
+            for executable in nginx python3 rsync node; do command -v "$executable" >/dev/null || echo "missing_tool=$executable"; done
+            export APP_PORT
+            python3 - <<'PY'
+            import os, re, subprocess
+            files = re.split(r'^# configuration file (.*):\s*$', subprocess.check_output(['nginx','-T'], stderr=subprocess.DEVNULL, text=True), flags=re.M)
+            for path, content in zip(files[1::2], files[2::2]):
+                if not re.search(r'^\s*server_name\s+atlier\.akmaofficial\.ir\s*;', content, re.M):
+                    continue
+                names = re.findall(r'^\s*server_name\s+([^;]+);', content, re.M)
+                proxy = re.findall(r'^\s*proxy_pass\s+http://(?:127\.0\.0\.1|localhost):' + re.escape(os.environ['APP_PORT']) + r'/??\s*;', content, re.M)
+                limits = re.findall(r'^\s*client_max_body_size\s+([0-9]+[kKmMgG]?);', content, re.M)
+                print(f'atelier_ingress={os.path.realpath(path)} same_domain_only={all(n.strip()=="atlier.akmaofficial.ir" for n in names)} legacy_upstreams={len(proxy)} request_limits={",".join(limits)}')
+            PY
