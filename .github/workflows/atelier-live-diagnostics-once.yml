@@ -22,6 +22,20 @@ jobs:
           script: |
             set -euo pipefail
             curl -fsS --max-time 8 https://atlier.akmaofficial.ir/api/readiness
+            release='/opt/hekmat-atelier-live/releases/b5814c6a446e6dd18c4aa92562e07df4fab64f5c'
+            test "$(realpath -- "$release")" = "$release"
+            test "$(cat "$release/RELEASE_SHA")" = 'b5814c6a446e6dd18c4aa92562e07df4fab64f5c'
+            namei -l "$release/.next/standalone/server.js"
+            for item in "$release/.next" "$release/.next/standalone" "$release/.next/standalone/server.js"; do
+              test ! -L "$item"
+              test "$(stat -c '%u' "$item")" -eq 0
+            done
+            if ! runuser -u hekmat-at-web -- test -r "$release/.next/standalone/server.js"; then
+              chmod 0755 "$release/.next" "$release/.next/standalone"
+              chmod 0644 "$release/.next/standalone/server.js"
+              runuser -u hekmat-at-web -- test -r "$release/.next/standalone/server.js"
+              printf 'The verified release entry point is now readable by the isolated platform identity.\n'
+            fi
             journalctl -u hekmat-atelier-platform.service -u hekmat-atelier-gateway.service -u hekmat-atelier-operator.service --since '-25 minutes' --no-pager -o cat |
               sed -E 's#(postgres(ql)?|https?)://[^[:space:]"]+#\1://[REDACTED]#g;s#[0-9a-f]{48,}#[REDACTED]#g' |
               grep -E 'Cannot find module|MODULE_NOT_FOUND|EACCES|EADDRINUSE|ENOENT|Main process exited|Failed with result|Listening|Error:|code:|start operation|Permission denied|SyntaxError|not found|memory|Atelier' |
