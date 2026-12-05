@@ -1,16 +1,18 @@
-name: Confirm Atelier and neighboring services after cutover
+name: Verify Atelier console independence after PR 35
 on:
   push:
     branches: [codex/atelier-isolated-onboarding]
     paths: [.github/workflows/atelier-post-deploy-check-once.yml]
 permissions:
   contents: read
+concurrency:
+  group: hekmat-atelier-staging
+  cancel-in-progress: false
 jobs:
   verify:
-    if: github.repository == 'Nima-Aini/hekmat-atelier-erp'
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: appleboy/ssh-action@v1.2.2
         with:
@@ -18,24 +20,52 @@ jobs:
           username: ${{ secrets.STAGING_SSH_USER }}
           key: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
           port: ${{ secrets.STAGING_SSH_PORT }}
-          command_timeout: 3m
+          command_timeout: 4m
           script: |
             set -euo pipefail
             export NVM_DIR="${NVM_DIR:-/root/.nvm}"
             test ! -s "$NVM_DIR/nvm.sh" || . "$NVM_DIR/nvm.sh"
-            systemctl is-active --quiet hekmat-atelier-operator.socket
-            systemctl start hekmat-atelier-platform.service
-            for attempt in 1 2 3 4 5 6 7 8 9 10; do
-              curl -fsS --max-time 4 https://atlier.akmaofficial.ir/platform -o /dev/null 2>/dev/null && break
-              sleep 1
+            base=https://atlier.akmaofficial.ir
+            ready=$(curl -fsS --max-time 8 "$base/api/readiness")
+            printf '%s' "$ready" | node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8"));if(x.status!=="ready"||x.gitSha!==process.argv[1])process.exit(1);console.log(JSON.stringify({status:x.status,gitSha:x.gitSha,schemaVersion:x.schemaVersion}));' 'f82214a2b90c16288b311b0aa9a5365a449d0b9c'
+            systemctl is-active --quiet hekmat-atelier-legacy.service
+            curl -fsS --max-time 8 "$base/employee-login" -o /dev/null
+            root=/var/lib/hekmat-atelier-live
+            slots_used=$(find "$root/state" -maxdepth 1 -name '*.json' -type f | wc -l)
+            test "$slots_used" -eq 0
+            test ! -e "$root/slots/1/workspace.json"
+            test ! -e "$root/slots/2/workspace.json"
+            for slot in 1 2; do systemctl is-active --quiet "hekmat-atelier-runtime@$slot.service"; done
+            for archive in "$root"/.acceptance-*; do
+              test -d "$archive" || continue
+              test "$(stat -c '%u:%a' "$archive")" = 0:700
+              if test -f "$archive/state/drill-alpha.json" && test -f "$archive/state/drill-beta.json" &&
+                 test -d "$archive/slot-1" && test -d "$archive/slot-2" &&
+                 test -f "$archive/workspace-1.json" && test -f "$archive/workspace-2.json"; then
+                archive_verified=yes
+              fi
             done
-            curl -fsS --max-time 8 https://atlier.akmaofficial.ir/platform -o /dev/null
-            printf 'platform_status=200\n'
-            curl -fsS --max-time 8 https://atlier.akmaofficial.ir/api/readiness
-            printf '\n'
-            pm2 jlist | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{const p=JSON.parse(s);for(const n of ["akmaofficial","akma-accounting"]){const app=p.find(x=>x.name===n);console.log(n+"="+(app?.pm2_env?.status||"absent"));}})'
+            test "${archive_verified:-}" = yes
+            databases=$(runuser -u hekmat-pg -- /usr/lib/postgresql/16/bin/psql -X -qAt -h /run/hekmat-atelier-postgres -p 55432 -U hekmat-pg -d postgres -c "SELECT count(*) FROM pg_database WHERE datname IN ('hekmat_atelier_drill_alpha','hekmat_atelier_drill_beta','hekmat_atelier_restore_drill_alpha','hekmat_atelier_restore_drill_beta')")
+            test "$databases" -eq 4
+            printf 'archive_verified=yes preserved_fixture_databases=%s free_runtime_slots=2\n' "$databases"
+            systemctl is-active --quiet hekmat-atelier-platform.service
+            pid=$(systemctl show -p MainPID --value hekmat-atelier-platform.service)
+            test "$pid" -gt 0
+            restore_socket() { systemctl start hekmat-atelier-operator.socket; }
+            trap restore_socket EXIT
+            systemctl stop hekmat-atelier-operator.socket hekmat-atelier-operator.service
+            ! systemctl is-active --quiet hekmat-atelier-operator.service
+            curl -fsS --max-time 8 "$base/platform" -o /dev/null
+            test "$pid" = "$(systemctl show -p MainPID --value hekmat-atelier-platform.service)"
+            restore_socket
+            systemctl restart hekmat-atelier-operator.service
+            curl -fsS --max-time 8 "$base/platform" -o /dev/null
+            test "$pid" = "$(systemctl show -p MainPID --value hekmat-atelier-platform.service)"
+            runuser -u hekmat-at-web -- curl -fsS --max-time 8 --unix-socket /run/hekmat-atelier/control.sock -H 'Content-Type: application/json' --data '{}' http://localhost/list |
+              node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8"));if(!Array.isArray(x.requests)||x.requests.length!==0)process.exit(1);'
+            printf 'console_https=200 platform_pid_unchanged=yes operator_restarted=yes broker_queue_empty=yes\n'
             for url in https://akmaofficial.ir https://pakhshpanel.ir; do
-              code=$(curl -sSL --max-time 10 -o /dev/null -w '%{http_code}' "$url" || true)
+              code=$(curl -fsSL --max-time 10 -o /dev/null -w '%{http_code}' "$url")
               printf 'public_service url=%s status=%s\n' "$url" "$code"
             done
-            printf 'initialized_workspace_jobs=%s\n' "$(find /var/lib/hekmat-atelier-live/state -maxdepth 1 -name '*.json' -type f | wc -l)"
