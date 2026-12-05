@@ -207,7 +207,7 @@ cat <<EOF
 [Unit]
 Description=Hakmat Atelier central platform
 After=network.target hekmat-atelier-operator.socket
-Requires=hekmat-atelier-operator.socket
+Wants=hekmat-atelier-operator.socket
 [Service]
 User=$web
 Group=$web

@@ -132,4 +132,10 @@ if (staging) {
   console.log("concurrent workspace read duration ms=" + (Date.now() - before));
   systemctl(["show", "hekmat-atelier-runtime@1.service", "hekmat-atelier-runtime@2.service", "-p", "CPUUsageNSec", "-p", "MemoryCurrent"], "inherit");
 }
+if (!staging) {
+  systemctl(["stop", "hekmat-atelier-operator.socket", "hekmat-atelier-operator.service"]);
+  try {
+    assert.equal((await request("/platform")).status, 200);
+  } finally { systemctl(["start", "hekmat-atelier-operator.socket"]); }
+}
 console.log("Central panel API, two isolated production runtimes, same-domain sign-in, personnel, backup/restore, edit, suspension and restart passed.");
