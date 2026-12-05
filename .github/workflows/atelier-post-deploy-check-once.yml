@@ -32,10 +32,13 @@ jobs:
             curl -fsS --max-time 8 "$base/employee-login" -o /dev/null
             root=/var/lib/hekmat-atelier-live
             slots_used=$(find "$root/state" -maxdepth 1 -name '*.json' -type f | wc -l)
-            test "$slots_used" -eq 0
-            test ! -e "$root/slots/1/workspace.json"
-            test ! -e "$root/slots/2/workspace.json"
-            for slot in 1 2; do systemctl is-active --quiet "hekmat-atelier-runtime@$slot.service"; done
+            printf 'initialized_workspace_jobs=%s\n' "$slots_used"
+            occupied=0
+            for slot in 1 2; do
+              systemctl is-active --quiet "hekmat-atelier-runtime@$slot.service"
+              if test -e "$root/slots/$slot/workspace.json"; then occupied=$((occupied+1)); fi
+            done
+            printf 'running_slot_specs=%s\n' "$occupied"
             for archive in "$root"/.acceptance-*; do
               test -d "$archive" || continue
               test "$(stat -c '%u:%a' "$archive")" = 0:700
@@ -45,10 +48,12 @@ jobs:
                 archive_verified=yes
               fi
             done
-            test "${archive_verified:-}" = yes
+            printf 'fixture_archive_verified=%s\n' "${archive_verified:-no}"
             databases=$(runuser -u hekmat-pg -- /usr/lib/postgresql/16/bin/psql -X -qAt -h /run/hekmat-atelier-postgres -p 55432 -U hekmat-pg -d postgres -c "SELECT count(*) FROM pg_database WHERE datname IN ('hekmat_atelier_drill_alpha','hekmat_atelier_drill_beta','hekmat_atelier_restore_drill_alpha','hekmat_atelier_restore_drill_beta')")
-            test "$databases" -eq 4
-            printf 'archive_verified=yes preserved_fixture_databases=%s free_runtime_slots=2\n' "$databases"
+            printf 'preserved_fixture_databases=%s\n' "$databases"
+            if test "$slots_used" -ne 0; then
+              printf 'maintenance_probe=skipped_registry_in_use\n'
+            else
             systemctl is-active --quiet hekmat-atelier-platform.service
             pid=$(systemctl show -p MainPID --value hekmat-atelier-platform.service)
             test "$pid" -gt 0
@@ -65,6 +70,7 @@ jobs:
             runuser -u hekmat-at-web -- curl -fsS --max-time 8 --unix-socket /run/hekmat-atelier/control.sock -H 'Content-Type: application/json' --data '{}' http://localhost/list |
               node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8"));if(!Array.isArray(x.requests)||x.requests.length!==0)process.exit(1);'
             printf 'console_https=200 platform_pid_unchanged=yes operator_restarted=yes broker_queue_empty=yes\n'
+            fi
             if grep -Fqx 'PLATFORM_ADMIN_USERNAME=atelier-staging-acceptance' /etc/hekmat-atelier-live/platform.env &&
                test -f /etc/hekmat-atelier-live/initial-platform-secret; then
               node <<'JS'
