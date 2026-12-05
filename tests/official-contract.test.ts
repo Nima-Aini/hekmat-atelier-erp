@@ -33,7 +33,7 @@ describe("official Fardis contracts",()=>{
     await db.insert(employees).values({id:actor.employeeId,code:"OFFICIAL-CONTRACT-TEST",name:actor.employeeName,mobile:"09000000063",status:"active"}).onConflictDoNothing();
     const [type]=await db.select({id:studioProjectTypes.id}).from(studioProjectTypes).where(eq(studioProjectTypes.code,"wedding"));
     projectTypeId=type.id;
-    await saveAtelierConfig(actor,{...original, identity:{name:"آتلیه آزمایشی",officialManager:"مدیر نمونه",officialLicense:"۱۲۳۴۵",address:"فردیس، خیابان نمونه",phone:"02634111111"},contract:{officialStart:"۰۰۱۷",officialEnd:"۰۰۱۹"}});
+    await saveAtelierConfig(actor,{...original, identity:{name:"آتلیه آزمایشی",officialManager:"مدیر نمونه",address:"فردیس، خیابان نمونه",phone:"02634111111"},contract:{officialStart:"۰۰۱۷",officialEnd:"۰۰۱۹"}});
   });
   afterAll(async()=>{
     if(original) await saveAtelierConfig(actor,original);
@@ -62,6 +62,7 @@ describe("official Fardis contracts",()=>{
     process.env.ATELIER_OFFICIAL_TEMPLATE_DIR=fixtureDir;
     const [aa,bb]=await Promise.all([approveContract(actor,a.id),approveContract(actor,b.id)]);
     expect([aa.officialSerial,bb.officialSerial].sort()).toEqual(["0017","0018"]);
+    expect(aa.officialSnapshot?.license).toBe("");
     expect(aa.officialSnapshot).toMatchObject({studioName:"آتلیه آزمایشی",totalNumber:"۱۰۰٬۰۰۰٬۰۰۰",photoNumber:"۶۰٬۰۰۰٬۰۰۰",customerAddress:""});
     expect((await approveContract(actor,aa.id)).officialSerial).toBe(aa.officialSerial);
     const correction = {revision:aa.updatedAt.toISOString(), confirmed:true, reason:"اصلاح نگارشی",fields:{eventVenue:"تالار جدید",totalNumber:"۱"}};
