@@ -55,7 +55,7 @@ jobs:
             restore_socket() { systemctl start hekmat-atelier-operator.socket; }
             trap restore_socket EXIT
             systemctl stop hekmat-atelier-operator.socket hekmat-atelier-operator.service
-            ! systemctl is-active --quiet hekmat-atelier-operator.service
+            if systemctl is-active --quiet hekmat-atelier-operator.service; then exit 1; fi
             curl -fsS --max-time 8 "$base/platform" -o /dev/null
             test "$pid" = "$(systemctl show -p MainPID --value hekmat-atelier-platform.service)"
             restore_socket
@@ -65,6 +65,28 @@ jobs:
             runuser -u hekmat-at-web -- curl -fsS --max-time 8 --unix-socket /run/hekmat-atelier/control.sock -H 'Content-Type: application/json' --data '{}' http://localhost/list |
               node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8"));if(!Array.isArray(x.requests)||x.requests.length!==0)process.exit(1);'
             printf 'console_https=200 platform_pid_unchanged=yes operator_restarted=yes broker_queue_empty=yes\n'
+            if grep -Fqx 'PLATFORM_ADMIN_USERNAME=atelier-staging-acceptance' /etc/hekmat-atelier-live/platform.env &&
+               test -f /etc/hekmat-atelier-live/initial-platform-secret; then
+              node <<'JS'
+            const fs = require('node:fs');
+            const host = "https://atlier.akmaofficial.ir";
+            async function check() {
+              const password = fs.readFileSync("/etc/hekmat-atelier-live/initial-platform-secret", "utf8").trim();
+              const session = await fetch(host + "/api/platform/session", {method:"POST",headers:{origin:host,"content-type":"application/json"},body:JSON.stringify({username:"atelier-staging-acceptance",password}),signal:AbortSignal.timeout(8000)});
+              if (!session.ok) throw Error();
+              const cookie = session.headers.getSetCookie().find(value=>value.startsWith("hekmat_platform_session="))?.split(";")[0];
+              if (!cookie) throw Error();
+              const response = await fetch(host + "/api/platform/accounts?atelier=legacy", {headers:{cookie},signal:AbortSignal.timeout(8000)});
+              if (!response.ok) throw Error();
+              const {accounts} = await response.json();
+              if (!Array.isArray(accounts) || !accounts.some(account=>account.role==="admin"&&account.status==="active")) throw Error();
+              console.log("legacy_registry=accessible active_admin_found=yes accounts_listed="+accounts.length);
+            }
+            check().catch(()=>{console.error("Legacy account registry verification failed.");process.exitCode=1;});
+            JS
+            else
+              printf 'legacy_registry=not_retested_owner_configuration_in_use\n'
+            fi
             for url in https://akmaofficial.ir https://pakhshpanel.ir; do
               code=$(curl -fsSL --max-time 10 -o /dev/null -w '%{http_code}' "$url")
               printf 'public_service url=%s status=%s\n' "$url" "$code"
