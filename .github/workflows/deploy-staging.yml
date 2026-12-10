@@ -1,0 +1,10 @@
+name: Deploy to staging
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  staging:
+    if: github.ref == 'refs/heads/codex/phase2-hardening'
+    uses: ./.github/workflows/audit-checks.yml
+    secrets: inherit
