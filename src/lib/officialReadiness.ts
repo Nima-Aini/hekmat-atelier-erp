@@ -15,7 +15,7 @@ export type OfficialReadiness = {
 
 export function describeOfficialReadiness(config: unknown, pages: OfficialReadiness["pages"], available: number | null): OfficialReadiness {
   const identity = recordOf(recordOf(config).identity);
-  const missingIdentity = Object.entries({ name: "نام آتلیه", address: "آدرس", phone: "تلفن", officialManager: "نام مدیر", officialLicense: "شماره پروانه کسب" })
+  const missingIdentity = Object.entries({ name: "نام آتلیه", address: "آدرس", phone: "تلفن", officialManager: "نام مدیر" })
     .filter(([key]) => typeof identity[key] !== "string" || !identity[key].trim())
     .map(([,label]) => label);
   const problems: string[] = [];

@@ -15,7 +15,7 @@ describe("official print setup verification",()=>{
     });
     expect(describeOfficialReadiness(config,{one:true,two:true},0)).toMatchObject({ready:false,available:0});
     expect(describeOfficialReadiness({...config,contract:{}},{one:true,two:true},null)).toMatchObject({ready:false,range:null});
-    expect(describeOfficialReadiness({...config,identity:{name:"آتلیه"}},{one:true,two:true},3)).toMatchObject({ready:true,missingIdentity:["آدرس","تلفن","نام مدیر","شماره پروانه کسب"]});
+    expect(describeOfficialReadiness({...config,identity:{name:"آتلیه"}},{one:true,two:true},3)).toMatchObject({ready:true,missingIdentity:["آدرس","تلفن","نام مدیر"]});
   });
   it("explains gateway HTML errors and auth failures instead of showing silence or a JSON parse error",async()=>{
     await expect(readOfficialResponse(new Response("<html>nginx</html>",{status:413}))).rejects.toThrow("حجم این عکس");

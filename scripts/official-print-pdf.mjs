@@ -21,10 +21,25 @@ try {
     return bytes.toString("base64");
   })) : [image, image];
   if (privateDir) assert.ok(process.env.OFFICIAL_PRINT_PDF_PATH, "Specify a private output file for the original-template PDF.");
-  await page.setContent(renderOfficialContract({
-    customerName: "مشتری آزمایشی", contractDate: "۱۴۰۵/۰۹/۱۲",
+  const snapshot = {
+    customerName: "مشتری آزمایشی", contractDate: "۱۴۰۵/۰۹/۱۲", eventDate: "۱۴۰۵/۰۹/۱۴", weddingDate: "۱۴۰۵/۰۹/۲۱",
     printWarnings: "برنامه پرداخت این قرارداد با شرایط پیش‌چاپ‌شده قالب رسمی متفاوت است.",
-  }, "0017", images, "test-contract"));
+  };
+  await page.setContent(renderOfficialContract({...snapshot, license:"12345"}, "0017", images, "test-contract"));
+  const license = page.locator('[data-field="license"]');
+  const serial = page.locator('[data-field="serial"]');
+  assert.equal(await license.textContent(), "۱۲۳۴۵");
+  const headerLayout = () => page.locator('[data-field="serial"],[data-field="license"],[data-field="contractDate"]')
+    .evaluateAll(slots => slots.map(slot => [slot.style.getPropertyValue("--x"), slot.style.getPropertyValue("--y"), slot.style.getPropertyValue("--w")]));
+  const populatedHeader = await headerLayout();
+  assert.ok(populatedHeader.every(([x,,width]) => Number(x) + Number(width) < 285));
+  assert.equal(await serial.evaluate(slot => getComputedStyle(slot).color), "rgb(176, 0, 32)");
+  assert.equal(await license.evaluate(slot => getComputedStyle(slot).color), "rgb(17, 35, 72)");
+  assert.deepEqual(await page.locator('[data-field="eventDate"] .date-part').allTextContents(), ["۰۵", "۰۹", "۱۴"]);
+  assert.equal(await page.locator(".date-mask").count(), 0);
+  await page.setContent(renderOfficialContract(snapshot, "0017", images, "test-contract"));
+  assert.equal(await license.textContent(), "");
+  assert.deepEqual(await headerLayout(), populatedHeader);
   await page.locator("body").waitFor();
   assert.equal(await page.locator(".paper").count(), 2);
   assert.equal(await page.locator('[data-field="serial"]').textContent(), "۰۰۱۷");

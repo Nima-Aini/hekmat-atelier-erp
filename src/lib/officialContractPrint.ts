@@ -3,24 +3,25 @@ import { officialInputs, persianDigits, type OfficialValues } from "./officialCo
 // Measured against the original 1451×2048 two-page template, not redrawn terms.
 type Slot = readonly [key: string, left: number, top: number, width: number, lines?: number];
 const page1: Slot[] = [
-  ["serial",430,152,145], ["license",430,191,145], ["contractDate",430,229,145],
-  ["studioName",848,559,225], ["studioManager",547,559,210], ["studioContact",87,559,328],
-  ["customerName",594,604,329], ["customerAddress",87,604,426], ["customerMobile",838,645,444],
-  ["eventDay",929,766,187], ["eventDate",781,766,142], ["eventType",551,766,145], ["eventStart",354,766,129], ["eventEnd",207,766,94],
-  ["weddingDay",929,808,163], ["weddingDate",781,808,142], ["weddingType",551,808,145], ["weddingStart",354,808,129], ["weddingEnd",207,808,94],
-  ["eventVenue",88,851,985], ["relativeAddress",704,895,423], ["relativeLandline",375,895,256], ["relativeMobile",89,895,201],
-  ["videoEvent",91,941,790], ["cameraFormat",821,1009,367], ["cameraCount",488,1009,196], ["outputFormat",89,1009,291],
-  ["extras",89,1050,1095,3], ["videoNumber",151,1182,261],
-  ["photoOrder",88,1242,721], ["photoDetails",89,1294,1249,2], ["photoNumber",151,1354,275],
-  ["videoWords",484,1403,282], ["videoNumber",154,1403,257], ["photoWords",484,1451,282], ["photoNumber",154,1451,257],
-  ["totalWords",484,1500,574], ["totalNumber",154,1500,257],
-  ["firstWords",665,1583,220], ["firstNumber",487,1583,101], ["firstMethod",243,1583,135], ["firstDate",89,1589,115],
-  ["secondWords",646,1634,210], ["secondNumber",470,1634,97], ["secondMethod",238,1634,125], ["secondDate",89,1638,115],
-  ["balanceWords",830,1689,283], ["balanceNumber",545,1689,190], ["balanceReference",236,1689,137], ["balanceDate",88,1689,108],
-  ["overtimeNumber",139,1791,1130],
+  ["serial",112,150,168], ["license",112,188,168], ["contractDate",112,228,168],
+  ["studioName",848,561,225], ["studioManager",547,561,210], ["studioContact",87,561,328],
+  ["customerName",594,604,329], ["customerAddress",87,604,426], ["customerMobile",838,648,444],
+  ["eventDay",929,774,187], ["eventDate",781,775,142], ["eventType",500,774,178], ["eventStart",354,774,129], ["eventEnd",207,774,94],
+  ["weddingDay",929,820,163], ["weddingDate",781,821,142], ["weddingType",500,820,178], ["weddingStart",354,820,129], ["weddingEnd",207,820,94],
+  ["eventVenue",88,862,993], ["relativeAddress",704,908,423], ["relativeLandline",375,908,240], ["relativeMobile",89,908,201],
+  ["videoEvent",91,957,790], ["cameraFormat",821,1013,367], ["cameraCount",466,1013,198], ["outputFormat",89,1013,291],
+  ["extras",89,1060,1095,3], ["videoNumber",151,1181,261],
+  ["photoOrder",88,1244,721], ["photoDetails",89,1291,1249,2], ["photoNumber",151,1348,275],
+  ["videoWords",484,1399,282], ["videoNumber",154,1399,257], ["photoWords",484,1462,282], ["photoNumber",154,1462,257],
+  ["totalWords",484,1517,574], ["totalNumber",154,1517,257],
+  ["firstWords",665,1587,220], ["firstNumber",487,1587,101], ["firstMethod",243,1587,135], ["firstDate",89,1587,115],
+  ["secondWords",646,1641,210], ["secondNumber",470,1641,97], ["secondMethod",238,1641,125], ["secondDate",89,1641,115],
+  ["balanceWords",830,1690,283], ["balanceNumber",545,1690,190], ["balanceReference",236,1690,137], ["balanceDate",88,1690,108],
+  ["overtimeNumber",139,1779,1130],
 ];
 const page2: Slot[] = [
-  ["contractDate2",600,1528,142], ["deliveryDate",994,1756,246], ["deliveryDetails",115,1802,1232,2],
+  // The original artwork prints ۱۳ and the dividers below this closing-date line.
+  ["contractDate2",607,1510,139], ["deliveryDate",994,1751,246], ["deliveryDetails",115,1797,1232,2],
 ];
 const ticks = [
   ["photo",1026,699], ["video",881,699],
@@ -65,11 +66,21 @@ export function renderOfficialContract(snapshot: OfficialValues, serial: string,
     videoWoman: snapshot.videoStaff === "خانم", videoMan: snapshot.videoStaff === "آقا",
     photoWoman: snapshot.photoStaff === "خانم", photoMan: snapshot.photoStaff === "آقا",
   };
+  // Page 1 already prints "14" and both dividers. Fill the three blank
+  // cells without covering any of the original artwork.
+  const ceremonyDate = (key: string, top: number, value: string) => {
+    const date = /^۱۴([۰-۹]{2})[/-]([۰-۹]{2})[/-]([۰-۹]{2})$/.exec(value);
+    if (!date) return null;
+    const cells = [[799, 36], [850, 35], [895, 43]] as const;
+    return `<span class="ceremony-date" data-field="${key}" aria-label="${safe(value)}">${cells.map(([left,width], index) =>
+      `<span class="slot date-part" aria-hidden="true" style="${box(left,top,width,36)}">${date[index+1]}</span>`
+    ).join("")}</span>`;
+  };
   const page = (i: 0|1, slots: Slot[]) => `<div class="frame"><section class="paper" aria-label="صفحه ${i+1}"><img src="data:image/jpeg;base64,${images[i]}" alt="" />
-${i===0 ? [["eventDate",778,782],["weddingDate",782,823]].filter(([key])=>values[String(key)]).map(([,x,y])=>'<span class="date-mask" style="'+box(Number(x),Number(y),163,24)+'"></span>').join("")+ticks.filter(([key])=>enabled[key]).map(([,x,y])=>`<span class="tick" style="${box(x,y,24,24)}">✓</span>`).join("") : '<span class="date-mask" style="'+box(600,1534,143,25)+'"></span>'}
-${slots.map(([key,x,y,w,lines=1])=>`<span data-field="${key}" ${/(Number|Words)$/.test(key) ? "data-money" : ""} aria-label="${safe(slotLabels[key] ?? slotLabels[key.replace(/Number$|Words$/, "")] ?? key)}" class="slot${lines>1?" multi":""}" ${editableOptionalSlots.has(key)&&values[key]?'contenteditable="plaintext-only" tabindex="0"':''} style="${box(x,y-5,w,lines===1?36:lines*39)}">${safe(persianDigits(values[key] ?? ""))}</span>`).join("")}</section></div>`;
+${i===0 ? ticks.filter(([key])=>enabled[key]).map(([,x,y])=>`<span class="tick" style="${box(x,y,24,24)}">✓</span>`).join("") : ""}
+${slots.map(([key,x,y,w,lines=1])=>((key==="eventDate"||key==="weddingDate") ? ceremonyDate(key,y,persianDigits(values[key] ?? "")) : null) ?? `<span data-field="${key}" ${/(Number|Words)$/.test(key) ? "data-money" : ""} aria-label="${safe(slotLabels[key] ?? slotLabels[key.replace(/Number$|Words$/, "")] ?? key)}" class="slot${lines>1?" multi":""}" ${editableOptionalSlots.has(key)&&values[key]?'contenteditable="plaintext-only" tabindex="0"':''} style="${box(x,(key==="eventDate"||key==="weddingDate") ? y-22 : y,w,lines===1?36:lines*39)}">${safe(persianDigits(values[key] ?? ""))}</span>`).join("")}</section></div>`;
   return `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>چاپ قرارداد رسمی ${safe(persianDigits(serial))}</title>
-<style>@page{size:A3 portrait;margin:0}*{box-sizing:border-box}body{margin:0;color:#141729;background:#e8ebee;font-family:Tahoma,'Noto Sans Arabic',Arial,sans-serif}.toolbar{background:#fff;margin:12px auto;padding:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;width:min(96vw,1000px)}button{cursor:pointer;padding:7px}.frame{position:relative;margin:12px auto}.paper{position:absolute;width:1451px;height:2048px;top:0;left:0;transform-origin:top left;overflow:hidden}.paper img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.slot{position:absolute;color:#112348;font-weight:600;white-space:nowrap;line-height:calc(36 * var(--u));overflow:hidden;text-align:right;padding-inline:calc(3 * var(--u));font-size:calc(var(--f,24) * var(--u))}.slot.multi{white-space:pre-wrap;overflow-wrap:anywhere;line-height:calc(39 * var(--u))}.slot[contenteditable]:focus{background:#eff7ff;outline:2px solid #536988}.slot.over{outline:2px solid #b71325}.paper{--u:1px;--v:1px}.slot,.date-mask,.tick{position:absolute;left:calc(var(--x)*var(--u));top:calc(var(--y)*var(--v));width:calc(var(--w)*var(--u));height:calc(var(--h)*var(--v))}.date-mask{background:#fff}.tick{font-size:calc(24 * var(--u));line-height:calc(24 * var(--v));text-align:center;color:#14264c}
+<style>@page{size:A3 portrait;margin:0}*{box-sizing:border-box}body{margin:0;color:#141729;background:#e8ebee;font-family:Tahoma,'Noto Sans Arabic',Arial,sans-serif}.toolbar{background:#fff;margin:12px auto;padding:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;width:min(96vw,1000px)}button{cursor:pointer;padding:7px}.frame{position:relative;margin:12px auto}.paper{position:absolute;width:1451px;height:2048px;top:0;left:0;transform-origin:top left;overflow:hidden}.paper img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.slot{position:absolute;color:#112348;font-weight:600;white-space:nowrap;line-height:calc(36 * var(--u));overflow:hidden;text-align:right;padding-inline:calc(3 * var(--u));font-size:calc(var(--f,24) * var(--u))}.slot.multi{white-space:pre-wrap;overflow-wrap:anywhere;line-height:calc(39 * var(--u))}.slot[contenteditable]:focus{background:#eff7ff;outline:2px solid #536988}.slot.over{outline:2px solid #b71325}.paper{--u:1px;--v:1px}.slot,.tick{position:absolute;left:calc(var(--x)*var(--u));top:calc(var(--y)*var(--v));width:calc(var(--w)*var(--u));height:calc(var(--h)*var(--v))}.slot[data-field="serial"]{color:#b00020}.slot.date-part{text-align:center}.slot[data-field="contractDate2"]{text-align:center}.tick{font-size:calc(24 * var(--u));line-height:calc(24 * var(--v));text-align:center;color:#14264c}
 @media print{body{background:white;-webkit-print-color-adjust:exact;print-color-adjust:exact}.toolbar{display:none!important}.frame{width:297mm!important;height:420mm!important;overflow:hidden;margin:0;break-inside:avoid;break-after:page}.frame:last-child{break-after:auto}.paper{transform:none!important;width:297mm;height:420mm;--u:calc(297mm / 1451);--v:calc(420mm / 2048)}.slot{outline:none!important}}
 </style><body data-filename="hekmat-contract-${safe(serial)}-editable.html"><div class="toolbar"><button id="print" type="button">چاپ قرارداد رسمی A3</button><button id="pdf" type="button">ذخیره PDF</button><span>برای PDF، گزینهٔ ذخیره به‌صورت PDF را در پنجرهٔ چاپ انتخاب کنید.</span><button id="download" type="button">ذخیرهٔ نسخهٔ قابل ویرایش</button><span>می‌توانید نشانی‌ها و توضیحات اختیاری را برای همین چاپ کوتاه یا خالی کنید.</span>${snapshot.printWarnings && contractId ? `<a href="/finance?contract=${encodeURIComponent(contractId)}" target="_blank" rel="noopener noreferrer">مشاهدهٔ برنامهٔ واقعی پرداخت</a>` : ""}${snapshot.printWarnings ? `<p role="status">${safe(snapshot.printWarnings).replace(/\n/g, "<br>")}</p>` : ""}<strong id="warning" role="alert"></strong></div>
 ${page(0,page1)}${page(1,page2)}<script>${fitScript}</script></body></html>`;
