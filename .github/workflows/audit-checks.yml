@@ -1,6 +1,7 @@
 name: Verify and deploy staging
 run-name: Verify exact head SHA ${{ github.event.pull_request.head.sha || github.sha }}
 on:
+  workflow_call:
   pull_request:
     branches: [main, codex/phase2-hardening]
   push:
@@ -96,12 +97,76 @@ jobs:
           DATABASE_URL: ""
           TEST_DATABASE_URL: ""
         run: npx vitest run tests/backup-recovery.test.ts -t "rejects backup creation on a non-PostgreSQL test driver"
+      - name: Verify the reviewed Atelier CONNECT policy in disposable databases
+        run: bash scripts/atelier-connect-drill.sh
       - name: Validate maintenance mode through real HTTP
         run: npm run maintenance:http-drill
 
+  dedicated-atelier-drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      VALIDATED_GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VALIDATED_GIT_SHA }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - name: Ensure PostgreSQL 16 binaries are available on the disposable runner
+        run: |
+          if ! test -x /usr/lib/postgresql/16/bin/initdb; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+      - name: Bootstrap and verify the dedicated service twice
+        run: |
+          sudo bash scripts/bootstrap-atelier-postgres.sh --apply
+          sudo bash scripts/bootstrap-atelier-postgres.sh --apply
+      - name: Migrate two ateliers and verify isolated native backup destinations
+        run: bash scripts/dedicated-atelier-postgres-drill.sh
+
+  atelier-live-services:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: atelier_live_ci, POSTGRES_PASSWORD: atelier_live_ci, POSTGRES_DB: atelier_live_ci }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U atelier_live_ci -d atelier_live_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      VALIDATED_GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DB_DRIVER: postgres
+      DATABASE_URL: postgresql://atelier_live_ci:atelier_live_ci@127.0.0.1:5432/atelier_live_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VALIDATED_GIT_SHA }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+        env: { NODE_ENV: production, AUTH_SECRET: ci-build-only-secret }
+      - name: Verify native PostgreSQL tooling
+        run: |
+          if ! test -x /usr/lib/postgresql/16/bin/initdb; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+      - name: Exercise separate systemd services through the same-host gateway
+        run: |
+          for script in scripts/install-atelier-services.sh scripts/atelier-live-service-drill.sh scripts/configure-atelier-platform.sh scripts/switch-atelier-legacy-service.sh scripts/atelier-ingress.sh scripts/atelier-staging-acceptance.sh deploy.sh; do
+            bash -n "$script"
+          done
+          bash scripts/atelier-live-service-drill.sh
+
   deploy-staging:
-    if: github.event_name == 'push'
-    needs: [verify, restore-drill]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/phase2-hardening'
+    needs: [verify, restore-drill, dedicated-atelier-drill, atelier-live-services]
     runs-on: ubuntu-latest
     environment: staging
     timeout-minutes: 30
@@ -154,7 +219,18 @@ jobs:
             git cat-file -e "${{ github.sha }}^{commit}"
             git show "${{ github.sha }}:deploy.sh" > /tmp/hekmat-atelier-staging-deploy.sh
             chmod 700 /tmp/hekmat-atelier-staging-deploy.sh
+            previous_sha=$(git rev-parse HEAD)
             PROJECT_DIR="$DEPLOY_PATH" APP_NAME="$PM2_APP_NAME" PORT="$APP_PORT" READINESS_URL="$READINESS_URL" APP_ENV="$APP_ENV" EXPECTED_REPOSITORY_URL="$EXPECTED_REPOSITORY_URL" bash /tmp/hekmat-atelier-staging-deploy.sh "${{ github.sha }}"
+            if test -f /etc/hekmat-atelier-live/acceptance-secret; then
+              if ! bash scripts/atelier-staging-acceptance.sh; then
+                bash scripts/atelier-ingress.sh --rollback
+                systemctl disable --now hekmat-atelier-legacy.service || true
+                mv -T /etc/hekmat-atelier-live/activate-staging /etc/hekmat-atelier-live/activation-held
+                PROJECT_DIR="$DEPLOY_PATH" APP_NAME="$PM2_APP_NAME" PORT="$APP_PORT" READINESS_URL="$READINESS_URL" APP_ENV="$APP_ENV" EXPECTED_REPOSITORY_URL="$EXPECTED_REPOSITORY_URL" bash /tmp/hekmat-atelier-staging-deploy.sh "$previous_sha"
+                exit 1
+              fi
+              mv -T /etc/hekmat-atelier-live/acceptance-secret /etc/hekmat-atelier-live/initial-platform-secret
+            fi
       - name: Verify readiness, authorization boundaries, and exact SHA
         run: npm run smoke:test
         env:

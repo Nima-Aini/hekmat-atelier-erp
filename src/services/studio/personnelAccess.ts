@@ -49,8 +49,13 @@ export async function savePersonnelAccess(actor: EmployeeContext, personnelId: s
     const [existing] = await tx.select().from(employeeAccounts).where(eq(employeeAccounts.employeeId, employeeId)).limit(1);
     const username = String(value.username || existing?.username || "").trim();
     if (!username) throw new ApiError(400, "نام کاربری الزامی است.");
+    if (process.env.ATELIER_WORKSPACE_ID && (username.length > 200 || /[\x00-\x1f\x7f]/.test(username))) {
+      throw new ApiError(400, "نام کاربری برای ورود به آتلیه معتبر نیست.");
+    }
     const password = typeof value.password === "string" ? value.password : "";
-    if (!existing && password.length < 10) throw new ApiError(400, "رمز عبور اولیه باید حداقل ۱۰ نویسه باشد.");
+    if ((!existing || password.length > 0) && password.length < 10) {
+      throw new ApiError(400, existing ? "رمز عبور جدید باید حداقل ۱۰ نویسه باشد." : "رمز عبور اولیه باید حداقل ۱۰ نویسه باشد.");
+    }
     if (existing) {
       const disabling = value.status === "inactive";
       await tx.update(employeeAccounts).set({ username, status: disabling ? "inactive" : "active", roleId: role.id, ...(password ? { passwordHash: hashPassword(password) } : {}), sessionInvalidBefore: new Date(), updatedAt: new Date() }).where(eq(employeeAccounts.id, existing.id));

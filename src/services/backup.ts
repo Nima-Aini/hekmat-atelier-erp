@@ -12,6 +12,7 @@ import { statements as intervalStatements, id as intervalMigrationId } from "@/d
 import { statements as upgradeStatements, id as upgradeMigrationId } from "@/db/migrations/015_appearance_reservation_managers";
 import { requiredMigrationIds } from "@/db/migrations";
 import { ApiError } from "@/lib/apiError";
+import { matchesWorkspaceIdentity, WORKSPACE_IDENTITY_SQL } from "@/lib/workspaceBinding";
 import { logAuditEvent, type AuditContext } from "@/services/audit";
 import { assertBackupId, getBackupStorage, type BackupStorage } from "@/services/backupStorage";
 import { enterMaintenanceMode, exitMaintenanceMode } from "@/services/maintenance";
@@ -28,7 +29,7 @@ export type BackupMetadata = {
   backupId: string; createdAt: string; applicationVersion: string; gitSha: string;
   schemaVersion: string; databaseDriver: "postgres"; format: typeof BACKUP_FORMAT;
   formatVersion: typeof BACKUP_FORMAT_VERSION; checksum: string; sizeBytes: number;
-  createdBy: string | null; notes: string | null;
+  createdBy: string | null; notes: string | null; workspaceId?: string;
 };
 
 export type RestoreValidation = {
@@ -80,6 +81,9 @@ async function sha256(file: string) {
   });
 }
 
+const workspaceId = () => process.env.ATELIER_WORKSPACE_ID?.trim() || null;
+const workspaceDumpArgs = () => workspaceId() ? ["--exclude-table=public.platform_workspace_binding"] : [];
+
 const currentSchemaVersion = () => requiredMigrationIds.at(-1) || "baseline";
 async function assertMigrationsCurrent() {
   const result = await pool.query("SELECT id FROM app_migrations");
@@ -105,13 +109,13 @@ export async function createSystemBackup(context: AuditContext, notes?: string, 
     await storage.preflight(requiredStorage);
     await db.update(backups).set({ status: "running" }).where(eq(backups.id, id));
     temporary = await storage.createTemporary(id);
-    await runTool("pg_dump", ["--format=custom", "--no-owner", "--no-acl"], databaseUrl(), temporary.handle.fd);
+    await runTool("pg_dump", ["--format=custom", "--no-owner", "--no-acl", ...workspaceDumpArgs()], databaseUrl(), temporary.handle.fd);
     await temporary.handle.sync(); await temporary.handle.close();
     const file = await storage.commit(id, temporary.path);
     const [checksum, fileInfo] = await Promise.all([sha256(file), stat(file)]);
     await db.update(backups).set({ status: "completed", checksum, sizeBytes: Math.min(fileInfo.size, 2147483647), sizeBytesBigint: fileInfo.size }).where(eq(backups.id, id));
     await runTool("pg_restore", ["--list", file]);
-    const metadata: BackupMetadata = { backupId: id, createdAt: createdAt.toISOString(), applicationVersion: runtime.applicationVersion, gitSha: runtime.gitSha, schemaVersion, databaseDriver: "postgres", format: BACKUP_FORMAT, formatVersion: BACKUP_FORMAT_VERSION, checksum, sizeBytes: fileInfo.size, createdBy: context.employeeId || null, notes: cleanNotes };
+    const metadata: BackupMetadata = { backupId: id, createdAt: createdAt.toISOString(), applicationVersion: runtime.applicationVersion, gitSha: runtime.gitSha, schemaVersion, databaseDriver: "postgres", format: BACKUP_FORMAT, formatVersion: BACKUP_FORMAT_VERSION, checksum, sizeBytes: fileInfo.size, createdBy: context.employeeId || null, notes: cleanNotes, ...(workspaceId() ? { workspaceId: workspaceId()! } : {}) };
     await storage.writeMetadata(id, metadata);
     const [updated] = await db.update(backups).set({ status: "verified", checksum, sizeBytes: Math.min(fileInfo.size, 2147483647), sizeBytesBigint: fileInfo.size, verifiedAt: new Date(), metadata }).where(eq(backups.id, id)).returning();
     await logAuditEvent("BACKUP_VERIFIED", "database_backup", id, { checksum, sizeBytes: fileInfo.size, schemaVersion, format: BACKUP_FORMAT }, context);
@@ -133,7 +137,8 @@ export async function getBackupById(id: string) { assertBackupId(id); const [row
 
 async function storedBackup(id: string) {
   assertBackupId(id); const [row] = await db.select().from(backups).where(eq(backups.id, id)).limit(1);
-  if (!row || row.storageDriver !== "local" || row.format !== BACKUP_FORMAT) throw new ApiError(404, "نسخه پشتیبان عملیاتی یافت نشد.", "BACKUP_NOT_FOUND");
+  if (!row || row.storageDriver !== "local" || row.format !== BACKUP_FORMAT ||
+    (workspaceId() && row.status === "verified" && (row.metadata as Partial<BackupMetadata>)?.workspaceId !== workspaceId())) throw new ApiError(404, "نسخه پشتیبان عملیاتی یافت نشد.", "BACKUP_NOT_FOUND");
   return row;
 }
 
@@ -156,7 +161,7 @@ export async function validateRestore(id: string, context?: AuditContext, storag
     try { const filesystem = await statfs(file); const available = Number(filesystem.bavail) * Number(filesystem.bsize); if (available < sizeBytes * 2) warnings.push("Local storage headroom is below twice the archive size."); } catch { warnings.push("Available local storage could not be determined."); }
     if (checksumValid) { await runTool("pg_restore", ["--list", file]); readable = true; }
     const metadata = await storage.readMetadata(id) as Partial<BackupMetadata>;
-    metadataValid = metadata.backupId === id && metadata.checksum === row.checksum && metadata.format === BACKUP_FORMAT && metadata.formatVersion === BACKUP_FORMAT_VERSION;
+    metadataValid = (!workspaceId() || (metadata.workspaceId === workspaceId() && (row.metadata as Partial<BackupMetadata>)?.workspaceId === workspaceId())) && metadata.backupId === id && metadata.checksum === row.checksum && metadata.format === BACKUP_FORMAT && metadata.formatVersion === BACKUP_FORMAT_VERSION;
   } catch { /* represented in report */ }
   const supported = currentSchemaVersion(); const formatSupported = row.format === BACKUP_FORMAT && row.formatVersion === BACKUP_FORMAT_VERSION;
   if (row.schemaVersion !== supported) warnings.push(`Backup schema ${row.schemaVersion || "unknown"} differs from supported schema ${supported}.`);
@@ -182,15 +187,26 @@ export async function restoreBackupToIsolatedDatabase(id: string, confirmation: 
   const report = await validateRestore(id, context, storage); if (!report.backupValid) throw new ApiError(422, "نسخه پشتیبان برای بازیابی معتبر نیست.", "RESTORE_VALIDATION_FAILED");
   const source = databaseUrl(); const target = databaseUrl("RESTORE_TARGET_DATABASE_URL");
   if (databaseIdentity(source) === databaseIdentity(target)) throw new ApiError(422, "بازیابی روی دیتابیس در حال اجرا ممنوع است.", "RESTORE_TARGET_MUST_BE_ISOLATED");
+  const scoped = workspaceId();
   const row = await storedBackup(id); const targetPool = new Pool({ connectionString: target.toString(), max: 1, options: "-c timezone=UTC" }); const startedAt = new Date();
   targetPool.on("error", (error: Error) => console.error("restore.target_connection_closed", { code: (error as NodeJS.ErrnoException).code || "CONNECTION_CLOSED" }));
   const lock = await pool.connect();
   const acquired = await lock.query("SELECT pg_try_advisory_lock(761512, 1) AS locked");
   if (!acquired.rows[0]?.locked) { lock.release(); await targetPool.end(); throw new ApiError(409, "یک بازیابی دیگر در حال اجراست.", "RESTORE_BUSY"); }
   let safetyBackupId: string | null = null;
+  let maintenance = false;
   try {
-  await logAuditEvent("RESTORE_STARTED", "database_backup", id, { backupChecksum: row.checksum, sourceSchemaVersion: row.schemaVersion, targetSchemaVersion: report.currentSupportedSchemaVersion, startedAt: startedAt.toISOString() }, context);
+    if (scoped) {
+      const part = scoped.replaceAll("-", "_");
+      const expected = { database: "hekmat_atelier_restore_" + part, role: "hekmat_restore_" + part, id: scoped };
+      if (target.host !== source.host || target.pathname !== "/" + expected.database || target.username !== expected.role ||
+          !matchesWorkspaceIdentity((await targetPool.query(WORKSPACE_IDENTITY_SQL)).rows, expected)) {
+        throw new ApiError(422, "مقصد بازیابی برای این آتلیه معتبر نیست.", "RESTORE_WORKSPACE_MISMATCH");
+      }
+    }
+    await logAuditEvent("RESTORE_STARTED", "database_backup", id, { backupChecksum: row.checksum, sourceSchemaVersion: row.schemaVersion, targetSchemaVersion: report.currentSupportedSchemaVersion, startedAt: startedAt.toISOString() }, context);
     await enterMaintenanceMode(id);
+    maintenance = true;
     const safety = await createSystemBackup(context, `pre-restore:${id}`, storage);
     await verifySystemBackup(safety.id, context, storage);
     await storage.resolve(safety.id);
@@ -199,10 +215,10 @@ export async function restoreBackupToIsolatedDatabase(id: string, confirmation: 
     const role = (await targetPool.query("SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication FROM pg_roles WHERE rolname=current_user")).rows[0];
     const disposableTest = process.env.NODE_ENV === "test" && process.env.ALLOW_TEST_DATABASE === "true" && process.env.TEST_DATABASE_URL === process.env.DATABASE_URL;
     if (!disposableTest && (role?.rolsuper || role?.rolcreatedb || role?.rolcreaterole || role?.rolreplication)) throw new ApiError(422, "حساب بازیابی فایل باید محدود و بدون دسترسی مدیریتی PostgreSQL باشد.", "RESTORE_RESTRICTED_ROLE_REQUIRED");
-    const tableCount = await targetPool.query("SELECT COUNT(*)::int AS count FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname !~ '^pg_toast'");
+    const tableCount = await targetPool.query("SELECT COUNT(*)::int AS count FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname !~ '^pg_toast' AND ($1::text IS NULL OR NOT (schemaname='public' AND tablename='platform_workspace_binding'))", [scoped]);
     if (Number(tableCount.rows[0]?.count || 0) !== 0) throw new ApiError(409, "دیتابیس مقصد باید خالی و مجزا باشد.", "RESTORE_TARGET_NOT_EMPTY");
     const file = await storage.resolve(id);
-    await runTool("pg_restore", ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", "--dbname", decodeURIComponent(target.pathname.slice(1)), file], target);
+    await runTool("pg_restore", ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", ...(scoped ? ["--no-comments"] : []), "--dbname", decodeURIComponent(target.pathname.slice(1)), file], target);
     if ([LEGACY_SCHEMA, upgradeMigrationId, intervalMigrationId, officialMigrationId].includes(row.schemaVersion ?? "")) {
       await targetPool.query("BEGIN");
       try {
@@ -227,7 +243,7 @@ export async function restoreBackupToIsolatedDatabase(id: string, confirmation: 
   } catch (error) {
     await logAuditEvent("RESTORE_FAILED", "database_backup", id, { backupChecksum: row.checksum, sourceSchemaVersion: row.schemaVersion, targetSchemaVersion: report.currentSupportedSchemaVersion, safetyBackupId, liveDatabaseChanged: false, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), result: "failed", failureCode: error instanceof ApiError ? error.code : "UNEXPECTED" }, context);
     console.error("restore.failed", { backupId: id, ...safeDiagnostic(error) }); throw error;
-  } finally { try { await targetPool.end(); await exitMaintenanceMode(); } finally { await lock.query("SELECT pg_advisory_unlock(761512, 1)"); lock.release(); } }
+  } finally { try { await targetPool.end(); if (maintenance) await exitMaintenanceMode(); } finally { await lock.query("SELECT pg_advisory_unlock(761512, 1)"); lock.release(); } }
 }
 
 export async function getBackupDownload(id: string, storage: BackupStorage = getBackupStorage()) {
@@ -251,6 +267,7 @@ export async function applyBackupRetention(context: AuditContext, storage: Backu
 
 export const MAX_BACKUP_UPLOAD = 128 * 1024 * 1024;
 export async function uploadSystemBackup(request: Request, context: AuditContext, storage: BackupStorage = getBackupStorage()) {
+  if (workspaceId()) throw new ApiError(422, "در آتلیهٔ مستقل فقط پشتیبان‌های ثبت‌شدهٔ همان آتلیه قابل بازیابی هستند.", "ATELIER_EXTERNAL_BACKUP_DISABLED");
   if (activeDatabaseDriver !== "postgres") throw new ApiError(422, "آپلود بکاپ عملیاتی فقط برای PostgreSQL پشتیبانی می‌شود.");
   const length = Number(request.headers.get("content-length"));
   if (!request.body || (Number.isFinite(length) && length > MAX_BACKUP_UPLOAD)) throw new ApiError(413, "حداکثر حجم نسخه پشتیبان ۱۲۸ مگابایت است.");

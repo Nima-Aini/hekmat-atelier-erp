@@ -25,6 +25,7 @@ if (databaseConfig.driver === "postgres") {
     globalForDb.__arenaPool ??
     new Pool({
       connectionString: databaseConfig.databaseUrl,
+      ...(process.env.ATELIER_WORKSPACE_ID?.trim() ? { max: 4 } : {}),
       ssl: databaseConfig.ssl,
       options: "-c timezone=UTC",
     });
