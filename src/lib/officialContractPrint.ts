@@ -20,7 +20,8 @@ const page1: Slot[] = [
   ["overtimeNumber",139,1779,1130],
 ];
 const page2: Slot[] = [
-  ["contractDate2",607,1513,139], ["deliveryDate",994,1751,246], ["deliveryDetails",115,1797,1232,2],
+  // The original artwork prints ۱۳ and the dividers below this closing-date line.
+  ["contractDate2",607,1510,139], ["deliveryDate",994,1751,246], ["deliveryDetails",115,1797,1232,2],
 ];
 const ticks = [
   ["photo",1026,699], ["video",881,699],
