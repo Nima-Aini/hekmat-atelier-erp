@@ -75,6 +75,42 @@ assert.equal((await login("no-workspace:manager", password)).status, 401);
 if (staging) await success(await request("/api/platform/accounts?atelier=legacy", "GET", undefined, platform), "Read legacy account registry");
 else assert.equal((await login("fixture-legacy", process.env.CI_LEGACY_PASSWORD)).status, 200);
 const cookies = [alpha, beta];
+if (!staging) {
+  const legacy = signedCookie(await login("fixture-legacy", process.env.CI_LEGACY_PASSWORD), "employee_session");
+  const settingsPath = "/api/atelier/settings";
+  const templatePath = settingsPath + "/official-template";
+  const contractPath = "/api/atelier/contracts";
+  const actors = [legacy, alpha, beta];
+  const serialStarts = ["0017", "0027", "0037"];
+  for (const [index, actorCookie] of actors.entries()) {
+    const { config } = await success(await request(settingsPath, "GET", undefined, actorCookie), "Read independent official settings");
+    await success(await request(settingsPath, "PUT", { config: {
+      ...config, contract: { ...config?.contract, officialStart: serialStarts[index], officialEnd: String(Number(serialStarts[index])+2).padStart(4, "0") },
+      identity: { ...config?.identity, officialLicense: "" },
+    } }, actorCookie), "Save independent official serial settings");
+  }
+  for (const [index, actorCookie] of actors.entries()) {
+    const readiness = await success(await request(templatePath, "GET", undefined, actorCookie), "Read tenant template readiness");
+    assert.equal(readiness.range?.start, serialStarts[index]);
+    assert.notEqual(readiness.ready, true, "No approved template was installed in this fixture.");
+  }
+  const { projectTypes } = await success(await request(settingsPath, "GET", undefined, alpha), "Read fixture project types");
+  const projectTypeId = projectTypes.find(type => type.code === "wedding")?.id;
+  assert.ok(projectTypeId);
+  const { contract } = await success(await request(contractPath, "POST", {
+    idempotencyKey: randomBytes(16).toString("hex"), projectTypeId, customerName: "مشتری آزمایشی مستقل", mobile: "09000000277",
+    contractDate: "2035-06-01T10:00:00Z", programDate: "2035-06-20T08:30:00Z",
+    executionLocation: "تالار نمونه", items: [{ title: "عکاسی", unitPrice: 10000000 }],
+  }, alpha), "Create draft in independent atelier");
+  const printPath = contractPath + "/" + contract.id + "/official";
+  assert.equal((await request(printPath, "GET", undefined, alpha)).status, 409);
+  for (const outsider of [legacy, beta]) {
+    assert.equal((await request(printPath, "GET", undefined, outsider)).status, 404);
+    assert.equal((await request(printPath, "PUT", { serial: "0028", reason: "آزمون جداسازی" }, outsider)).status, 404);
+  }
+  console.log("Official serial settings are isolated, drafts cannot print, and other workspaces cannot access or change their official documents.");
+}
+
 const staff = await Promise.all(ids.map(async (id, index) => {
   const person = (await success(await request("/api/studio/personnel", "POST",
     { fullName: "منشی آزمایشی", mobile: "09000000222", primaryRole: "secretary" }, cookies[index]), "Create tenant secretary")).personnel;
