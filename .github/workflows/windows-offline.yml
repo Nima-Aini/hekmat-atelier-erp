@@ -23,6 +23,9 @@ jobs:
       - run: npm test -- tests/offline-export.test.ts tests/atelier-permissions.test.ts tests/official-contract.test.ts
         env:
           DB_DRIVER: pglite
+          # The ERP template fixture must be outside public/ on the same drive.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - run: node --import tsx --test desktop/check.mjs
       - name: Build synthetic package set and scan app before packing
         shell: pwsh
