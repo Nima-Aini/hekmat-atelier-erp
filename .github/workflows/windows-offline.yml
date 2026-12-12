@@ -21,6 +21,8 @@ jobs:
       - run: npm --prefix desktop ci
       - run: npm run secrets:scan
       - run: npm test -- tests/offline-export.test.ts tests/atelier-permissions.test.ts tests/official-contract.test.ts
+        env:
+          DB_DRIVER: pglite
       - run: node --import tsx --test desktop/check.mjs
       - name: Build synthetic package set and scan app before packing
         shell: pwsh
@@ -29,6 +31,42 @@ jobs:
           if (!(Test-Path $env:MAKENSIS)) { choco install nsis --version=3.11 -y }
           if (!(Test-Path $env:MAKENSIS)) { throw "NSIS unavailable" }
           node --import tsx desktop/build.mjs "$env:RUNNER_TEMP/hekmat" --demo
+      - name: Exercise Windows protection and UI in disposable profile
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\hekmat"
+          $runtime = "$env:RUNNER_TEMP\ui-runtime"
+          $data = "$env:APPDATA\HEKMAT Atelier Desktop\offline"
+          if (Test-Path $data) { throw "Expected a clean runner" }
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          tar -xf "$out\electron.zip" -C $runtime
+          $env:ELECTRON_TEST_BINARY = "$runtime\electron.exe"
+          node --import tsx desktop/smoke.mjs $out
+      - name: Install, start, reinstall and silently uninstall on Server 2022
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\hekmat"
+          $installer = "$out\Hekmat-Atelier-Offline-Setup-x64.exe"
+          $appDir = "$env:LOCALAPPDATA\Programs\HEKMAT Atelier Desktop"
+          $snapshot = "$env:APPDATA\HEKMAT Atelier Desktop\offline\snapshot.v1"
+          $before = (Get-FileHash $snapshot).Hash
+          function Install-HekmatDemo {
+            $setup = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+            if ($setup.ExitCode -ne 0) { throw "Install failed" }
+            if ((Get-FileHash "$appDir\resources\app.asar").Hash -ne (Get-FileHash "$out\win\resources\app.asar").Hash) { throw "ASAR mismatch" }
+            if ((Get-FileHash $snapshot).Hash -ne $before) { throw "Snapshot changed" }
+          }
+          Install-HekmatDemo
+          $process = Start-Process "$appDir\Hekmat.exe" -PassThru
+          Start-Sleep -Seconds 8
+          $process.Refresh()
+          if ($process.HasExited) { throw "Premature exit" }
+          if (!$process.CloseMainWindow() -or !$process.WaitForExit(10000)) { Stop-Process -Id $process.Id -Force }
+          Install-HekmatDemo
+          Start-Process "$appDir\Uninstall.exe" -ArgumentList '/S' -Wait
+          for ($i=0; $i -lt 30 -and (Test-Path "$appDir\Hekmat.exe"); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path "$appDir\Hekmat.exe") { throw "Uninstall failed" }
+          if ((Get-FileHash $snapshot).Hash -ne $before) { throw "Silent uninstall removed the snapshot" }
       - name: Private repositories only
         if: github.event.repository.private == true
         uses: actions/upload-artifact@v4
