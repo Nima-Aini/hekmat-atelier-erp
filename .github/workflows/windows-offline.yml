@@ -1,0 +1,42 @@
+name: HEKMAT offline x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/windows-offline-desktop]
+    paths: ['desktop/**', 'src/**', 'tests/offline-export.test.ts', '.github/workflows/windows-offline.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm --prefix desktop ci
+      - run: npm run secrets:scan
+      - run: npm test -- tests/offline-export.test.ts tests/atelier-permissions.test.ts tests/official-contract.test.ts
+      - run: node --import tsx --test desktop/check.mjs
+      - name: Build synthetic package set and scan app before packing
+        shell: pwsh
+        run: |
+          $env:MAKENSIS = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $env:MAKENSIS)) { choco install nsis --version=3.11 -y }
+          if (!(Test-Path $env:MAKENSIS)) { throw "NSIS unavailable" }
+          node --import tsx desktop/build.mjs "$env:RUNNER_TEMP/hekmat" --demo
+      - name: Private repositories only
+        if: github.event.repository.private == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: hekmat-demo-x64
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/hekmat/*.exe
+            ${{ runner.temp }}/hekmat/SHA256SUMS.txt
+            ${{ runner.temp }}/hekmat/demo/*.hekmat

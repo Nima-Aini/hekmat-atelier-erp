@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import React, { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -324,6 +325,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               </button>
             );
           })}
+        {me?.offlineExport && <Link className="block rounded-xl px-3 py-2 text-sm" href="/offline-export">نسخه آفلاین ویندوز</Link>}
         </nav>
         <div className="mt-4 rounded-2xl border border-red-950/60 bg-gradient-to-br from-zinc-950 to-red-950/20 p-3">
           <p className="text-[10px] font-bold text-zinc-300">
