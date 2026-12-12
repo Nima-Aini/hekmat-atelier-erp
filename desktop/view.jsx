@@ -1,0 +1,843 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  Camera,
+  Gauge,
+  FileSignature,
+  Users,
+  CalendarDays,
+  WalletCards,
+  Clock,
+  LockKeyhole,
+  FileDown,
+  Settings,
+  Package,
+  ClipboardCheck,
+  Bell,
+  Briefcase,
+  CameraIcon,
+  ArrowRight,
+  ChevronLeft,
+  Printer,
+  FolderOpen,
+  ShieldCheck,
+  Sun,
+  Moon,
+  Search,
+} from "lucide-react";
+import { CalendarMonthGrid } from "@/components/atelier/CalendarMonthGrid";
+import {
+  OverviewCard,
+  MetricCard,
+  overviewMoney,
+} from "@/components/atelier/OverviewUi";
+import {
+  toJalaliDate,
+  toBusinessGregorianDateString,
+  gregorianToJalali,
+  parseReportDateParam,
+  toPersianDigits as fa,
+  toLatinDigits,
+} from "@/lib/dateUtils";
+import { atelierLabel } from "@/lib/atelierLabels";
+import { applyAppearance } from "@/lib/appearance";
+import { modules } from "@/lib/offlineFields";
+import { Document } from "./document.jsx";
+const api = window.viewer;
+const names = {
+  dashboard: "داشبورد",
+  ...modules,
+  finance: "مالی و گزارش‌ها",
+  settings: "تنظیمات دستگاه",
+  import: "ورود بستهٔ جدید",
+};
+const labels = {
+  title: "عنوان",
+  mobile: "شماره همراه",
+  phone: "تلفن",
+  address: "نشانی",
+  city: "شهر",
+  date: "تاریخ",
+  end: "پایان",
+  program: "زمان برنامه",
+  delivery: "تاریخ تحویل",
+  status: "وضعیت",
+  customer: "مشتری",
+  location: "محل",
+  person: "نام مشتری",
+  serial: "شماره رسمی",
+  services: "خدمات و پکیج",
+  notes: "یادداشت",
+  role: "سمت",
+  category: "دسته",
+  kind: "نوع",
+  amount: "مبلغ",
+  paid: "پرداخت‌شده",
+  balance: "مانده",
+  deposit: "بیعانه",
+  discount: "تخفیف",
+  method: "روش پرداخت",
+};
+const enumNames = {
+  draft: "پیش‌نویس",
+  signed: "تأییدشده",
+  scheduled: "برنامه‌ریزی‌شده",
+  active: "فعال",
+  issued: "صادرشده",
+  contract: "قرارداد",
+  invoice: "صورتحساب",
+  installment: "قسط",
+  payment: "دریافت",
+  outflow: "پرداخت",
+  expense: "هزینه",
+  due_soon: "نزدیک سررسید",
+  reserved: "رزرو شده",
+  shoot_reminder: "یادآوری عکاسی",
+  installment_due: "سررسید قسط",
+  photo_selection: "انتخاب عکس",
+  ready_for_pickup: "آمادهٔ تحویل",
+  equipment_alert: "هشدار تجهیزات",
+};
+const icons = {
+  dashboard: Gauge,
+  contracts: FileSignature,
+  customers: Users,
+  calendar: CalendarDays,
+  reservations: Clock,
+  finance: WalletCards,
+  personnel: Briefcase,
+  equipment: CameraIcon,
+  bookings: Package,
+  services: Package,
+  visits: ClipboardCheck,
+  reminders: Bell,
+  settings: Settings,
+  import: FileDown,
+};
+const warning =
+  "اطلاعات این برنامه مربوط به زمان آخرین خروجی از سایت است. تغییرات بعدی تا زمان وارد کردن بسته جدید نمایش داده نمی‌شوند.";
+const revoke =
+  "لغو دسترسی کاربر در سایت، اطلاعاتی را که قبلاً روی دستگاه آفلاین ذخیره شده‌اند از راه دور حذف نمی‌کند.";
+const colors = ["#b91c1c", "#245eab", "#16715e", "#81489e"];
+const when = (v) => toJalaliDate(v, { showTime: true });
+const normalize = (s) =>
+  toLatinDigits(String(s))
+    .replace(/ي/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[\s‌]/g, "")
+    .toLowerCase();
+function format(k, v) {
+  if (v == null || v === "") return "—";
+  if (["amount", "balance", "deposit", "discount", "paid"].includes(k))
+    return overviewMoney(v);
+  if (["date", "end", "program", "delivery"].includes(k)) return when(v);
+  if (["role", "status", "method", "category", "kind"].includes(k))
+    return enumNames[v] || atelierLabel(v);
+  return fa(v);
+}
+function Brand() {
+  return (
+    <div className="brand">
+      <span>
+        <Camera size={23} />
+      </span>
+      <div>
+        <strong>حکمت آتلیه</strong>
+        <small>مدیریت یکپارچه آتلیه</small>
+      </div>
+    </div>
+  );
+}
+function Gate({ mode, onDone, cancel }) {
+  const [file, setFile] = useState(""),
+    [error, setError] = useState(""),
+    [pending, setPending] = useState(false);
+  const importing = mode !== "unlock",
+    first = mode === "first";
+  async function submit(e) {
+    e.preventDefault();
+    const inputs = new FormData(e.currentTarget);
+    if (first && inputs.get("local") !== inputs.get("again")) {
+      setError("تکرار رمز محلی یکسان نیست.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    try {
+      const next = importing
+        ? await api.import(inputs.get("package"), inputs.get("local") || "")
+        : await api.unlock(inputs.get("local"));
+      if (next) onDone(next, importing);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPending(false);
+    }
+  }
+  function password(name, text) {
+    return (
+      <label>
+        {text}
+        <input
+          required
+          type="password"
+          dir="ltr"
+          autoComplete="new-password"
+          minLength={12}
+          maxLength={256}
+          name={name}
+        />
+      </label>
+    );
+  }
+  return (
+    <div className="gate">
+      <form onSubmit={submit} className="overview-card">
+        <Brand />
+        <h1>
+          {first
+            ? "خوش آمدید"
+            : importing
+              ? "به‌روزرسانی اطلاعات"
+              : "قفل برنامه"}
+        </h1>
+        <p>
+          {first
+            ? "برای مشاهدهٔ اطلاعات بدون اینترنت، از منوی «نسخه آفلاین ویندوز» در سایت، بستهٔ آتلیه را دریافت کنید."
+            : importing
+              ? "بستهٔ جدید جایگزین همهٔ اطلاعات فعلی همین آتلیه و کاربر می‌شود."
+              : "برای مشاهدهٔ اطلاعات ذخیره‌شده، رمز محلی این دستگاه را وارد کنید."}
+        </p>
+        {importing && (
+          <>
+            <button
+              type="button"
+              className="pick"
+              onClick={async () => {
+                try {
+                  setFile((await api.choose()) || "");
+                } catch (err) {
+                  setError(err.message);
+                }
+              }}
+            >
+              <FolderOpen size={19} />
+              {file || "انتخاب بستهٔ .hekmat"}
+            </button>
+            {password("package", "رمز بسته")}
+          </>
+        )}
+        {mode !== "replace" &&
+          password(
+            "local",
+            first ? "رمز محلی جدید، حداقل ۱۲ نویسه" : "رمز محلی",
+          )}
+        {first && password("again", "تکرار رمز محلی")}
+        {error && <p role="alert">{error}</p>}
+        <button
+          type="submit"
+          className="primary"
+          disabled={pending || (importing && !file)}
+        >
+          {pending
+            ? "در حال بررسی…"
+            : importing
+              ? "وارد کردن بسته"
+              : "باز کردن برنامه"}
+        </button>
+        {cancel && (
+          <button type="button" disabled={pending} onClick={cancel}>
+            بازگشت
+          </button>
+        )}
+        <small>
+          <ShieldCheck size={16} />
+          نسخه آفلاین — فقط مشاهده
+        </small>
+        <p className="hint">
+          {warning}
+          <br />
+          {revoke}
+        </p>
+      </form>
+    </div>
+  );
+}
+function Calendar({ rows, stamp, open, compact }) {
+  const [month, setMonth] = useState(() => gregorianToJalali(stamp)),
+    [chosen, setChosen] = useState(toBusinessGregorianDateString(stamp));
+  const days = useMemo(() => {
+    const map = new Map();
+    for (const row of rows) {
+      const date = toBusinessGregorianDateString(row.date);
+      if (!map.has(date)) map.set(date, { date, count: 0, contracts: [] });
+      const d = map.get(date);
+      d.count++;
+      d.contracts.push(row);
+    }
+    return [...map.values()];
+  }, [rows]);
+  const selected = days.find((d) => d.date === chosen);
+  return (
+    <div className="cal">
+      <CalendarMonthGrid
+        compact={compact}
+        view={month}
+        onViewChange={setMonth}
+        days={days}
+        selectedDate={chosen}
+        onSelect={(day) => setChosen(day.date)}
+      />
+      <div className="daylist">
+        <b>{toJalaliDate(chosen + "T12:00:00Z", { format: "words" })}</b>
+        {selected ? (
+          selected.contracts.map((row) => (
+            <button key={row.id} onClick={() => open(row)}>
+              {row.title} · {when(row.date)}
+            </button>
+          ))
+        ) : (
+          <small>برنامه‌ای در این روز ثبت نشده است.</small>
+        )}
+      </div>
+    </div>
+  );
+}
+function Totals({ rows }) {
+  const sum = (kind, field) =>
+    overviewMoney(
+      rows
+        .filter((r) => r.kind === kind)
+        .reduce((n, r) => n + Math.round(Number(r[field] || 0) * 100), 0) / 100,
+    );
+  return (
+    <div className="totals">
+      {[
+        ["payment", "amount", "دریافتی"],
+        ["outflow", "amount", "پرداختی"],
+        ["invoice", "balance", "ماندهٔ صورتحساب‌ها"],
+      ].map(([key, f, name]) => (
+        <div key={key}>
+          <small>{name}</small>
+          <b>{sum(key, f)}</b>
+        </div>
+      ))}
+    </div>
+  );
+}
+function Dashboard({ snapshot: s, go, details }) {
+  const d = s.data;
+  const upcoming = ["calendar", "reservations", "reminders"]
+    .flatMap((key) =>
+      (d[key] || [])
+        .filter(
+          (r) => r.date >= s.time && !["cancelled", "done"].includes(r.status),
+        )
+        .map((r) => ({ key, r })),
+    )
+    .sort((a, b) => a.r.date.localeCompare(b.r.date))
+    .slice(0, 7);
+  return (
+    <div className="overview-page space-y-5">
+      <div className="metrics">
+        {["customers", "contracts", "calendar", "reservations"]
+          .filter((k) => d[k])
+          .map((k, i) => (
+            <MetricCard
+              key={k}
+              title={names[k]}
+              icon={icons[k]}
+              tone={["blue", "purple", "green", "amber"][i]}
+              value={fa(d[k].length)}
+              context="در آخرین خروجی"
+              onClick={() => go(k)}
+            />
+          ))}
+      </div>
+      {d.finance && s.reports && (
+        <OverviewCard title="خلاصه مالی" icon={WalletCards}>
+          <Totals rows={d.finance} />
+        </OverviewCard>
+      )}
+      <div className={d.calendar ? "split" : ""}>
+        <OverviewCard title="برنامه‌ها و یادآورها" icon={Clock}>
+          {upcoming.length === 0 && (
+            <p>برنامه‌ای پس از زمان خروجی در بسته موجود نیست.</p>
+          )}
+          {upcoming.map(({ key, r }) => (
+            <button
+              className="line"
+              key={key + r.id}
+              onClick={() => details(key, r)}
+            >
+              <span>
+                <b>{enumNames[r.title] || r.title}</b>
+                <small>
+                  {names[key]} · {when(r.date)}
+                </small>
+              </span>
+              <ChevronLeft size={16} />
+            </button>
+          ))}
+        </OverviewCard>
+        {d.calendar && (
+          <Calendar
+            rows={d.calendar}
+            stamp={s.time}
+            compact
+            open={(r) => details("calendar", r)}
+          />
+        )}
+      </div>
+      <small>{warning}</small>
+    </div>
+  );
+}
+function Records({ section, rows, open, reports, customer }) {
+  const [q, setQ] = useState(""),
+    [from, setFrom] = useState(""),
+    [to, setTo] = useState(""),
+    [status, setStatus] = useState(""),
+    [kind, setKind] = useState(""),
+    [page, setPage] = useState(0);
+  const start = parseReportDateParam(from),
+    end = parseReportDateParam(to, true),
+    invalid = !!(
+      (from && !start) ||
+      (to && !end) ||
+      (start && end && start > end)
+    );
+  const decorated = useMemo(
+    () =>
+      rows
+        .map((r) => ({
+          ...r,
+          ...(r.customerId && customer.has(r.customerId)
+            ? { customer: customer.get(r.customerId) }
+            : {}),
+        }))
+        .sort((a, b) => (b.date || "").localeCompare(a.date || "")),
+    [rows, customer],
+  );
+  const filtered = useMemo(
+    () =>
+      decorated.filter(
+        (r) =>
+          !invalid &&
+          (!status || status === r.status) &&
+          (!kind || kind === r.kind) &&
+          (!start || Date.parse(r.date) >= +start) &&
+          (!end || Date.parse(r.date) <= +end) &&
+          (!q ||
+            Object.entries(r).some(
+              ([k, v]) =>
+                labels[k] && normalize(format(k, v)).includes(normalize(q)),
+            )),
+      ),
+    [decorated, q, from, to, status, kind],
+  );
+  const columns = [
+    "title",
+    "customer",
+    "person",
+    "mobile",
+    "city",
+    "date",
+    "serial",
+    "kind",
+    "amount",
+    "balance",
+    "category",
+    "role",
+    "status",
+  ].filter((k) => decorated.some((r) => r[k]));
+  const size = 40;
+  function options(key, value, change, all) {
+    const opts = [...new Set(rows.map((r) => r[key]).filter(Boolean))];
+    return (
+      opts.length > 0 && (
+        <select
+          aria-label={labels[key]}
+          value={value}
+          onChange={(e) => change(e.target.value)}
+        >
+          <option value="">{all}</option>
+          {opts.map((k) => (
+            <option key={k} value={k}>
+              {format(key, k)}
+            </option>
+          ))}
+        </select>
+      )
+    );
+  }
+  return (
+    <OverviewCard>
+      <div className="filters" onChange={() => setPage(0)}>
+        <label>
+          <Search size={17} />
+          <input
+            aria-label="جست‌وجو"
+            placeholder="جست‌وجو"
+            type="search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        </label>
+        {options("status", status, setStatus, "همه وضعیت‌ها")}
+        {options("kind", kind, setKind, "همه تراکنش‌ها")}
+        {columns.includes("date") && (
+          <>
+            <input
+              aria-label="از تاریخ"
+              placeholder="از ۱۴۰۵/۰۱/۰۱"
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+            />
+            <input
+              aria-label="تا تاریخ"
+              placeholder="تا ۱۴۰۵/۱۲/۲۹"
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+            />
+          </>
+        )}
+      </div>
+      {invalid && (
+        <p role="alert">بازهٔ تاریخ را به شکل سال/ماه/روز وارد کنید.</p>
+      )}
+      {section === "finance" && reports && <Totals rows={filtered} />}
+      <div className="tableWrap">
+        <table>
+          <thead>
+            <tr>
+              {columns.map((k) => (
+                <th key={k}>{labels[k]}</th>
+              ))}
+              <th>جزئیات</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.slice(page * size, (page + 1) * size).map((r) => (
+              <tr key={r.id} onClick={() => open(r)}>
+                {columns.map((k) => (
+                  <td key={k}>
+                    {k === "status" ? (
+                      <span className="status">{format(k, r[k])}</span>
+                    ) : (
+                      (k === "title" && enumNames[r[k]]) || format(k, r[k])
+                    )}
+                  </td>
+                ))}
+                <td>
+                  <button aria-label={"مشاهدهٔ " + r.title}>
+                    <ChevronLeft size={16} />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!filtered.length && <p className="empty">موردی پیدا نشد.</p>}
+      <div className="pagination">
+        <small>{fa(filtered.length)} مورد</small>
+        {filtered.length > size && (
+          <>
+            <button disabled={!page} onClick={() => setPage(page - 1)}>
+              قبلی
+            </button>
+            <span>{fa(page + 1)}</span>
+            <button
+              disabled={(page + 1) * size >= filtered.length}
+              onClick={() => setPage(page + 1)}
+            >
+              بعدی
+            </button>
+          </>
+        )}
+      </div>
+    </OverviewCard>
+  );
+}
+function Detail({ section: k, row: r, s, open, showPdf }) {
+  const contracts = (s.data.contracts || []).filter((c) =>
+    k === "customers" ? c.customerId === r.id : c.id === (r.contractId || r.id),
+  );
+  const related = (s.data.finance || []).filter(
+    (f) => k !== "finance" && contracts.some((c) => c.id === f.contractId),
+  );
+  const customer = s.data.customers?.find((x) => x.id === r.customerId);
+  const doc = s.pdfs.find(
+    (d) =>
+      d.id === r.id &&
+      ((k === "contracts" && d.kind === "official") ||
+        (k === "finance" && d.kind === "invoice")),
+  );
+  return (
+    <div className="space-y-4">
+      <OverviewCard title={fa(enumNames[r.title] || r.title)}>
+        <dl>
+          {Object.entries(r)
+            .filter(
+              ([key]) => labels[key] && key !== "title" && key !== "customer",
+            )
+            .map(([key, v]) => (
+              <div key={key}>
+                <dt>{labels[key]}</dt>
+                <dd>{format(key, v)}</dd>
+              </div>
+            ))}
+        </dl>
+        {customer && (
+          <button className="line" onClick={() => open("customers", customer)}>
+            مشتری · {customer.title}
+            <ChevronLeft size={16} />
+          </button>
+        )}
+        {doc ? (
+          <button className="primary" onClick={() => showPdf(doc)}>
+            <Printer size={16} />
+            مشاهده و چاپ سند
+          </button>
+        ) : (
+          k === "contracts" && (
+            <p className="hint">
+              فایل رسمی در این بسته موجود نیست. از سایت بسته‌ای شامل PDF صادرشدهٔ
+              این قرارداد دریافت کنید.
+            </p>
+          )
+        )}
+      </OverviewCard>
+      {k !== "contracts" && contracts.length > 0 && (
+        <OverviewCard title="قراردادهای مرتبط">
+          {contracts.map((c) => (
+            <button
+              key={c.id}
+              className="line"
+              onClick={() => open("contracts", c)}
+            >
+              {fa(c.title)} · {when(c.date)}
+              <ChevronLeft size={16} />
+            </button>
+          ))}
+        </OverviewCard>
+      )}
+      {related.length > 0 && (
+        <OverviewCard title="سوابق مالی و اقساط">
+          {related.map((f) => (
+            <button
+              className="line"
+              key={f.id}
+              onClick={() => open("finance", f)}
+            >
+              {format("kind", f.kind)} · {fa(f.title)} · {when(f.date)}
+              <b>{overviewMoney(f.amount)}</b>
+            </button>
+          ))}
+        </OverviewCard>
+      )}
+    </div>
+  );
+}
+function SettingsPanel({ p, change }) {
+  return (
+    <OverviewCard title="نمایش و حریم خصوصی">
+      <div className="settings">
+        <button
+          onClick={() =>
+            change({ ...p, theme: p.theme === "dark" ? "light" : "dark" })
+          }
+        >
+          {p.theme === "dark" ? <Sun /> : <Moon />}فعال‌سازی تم{" "}
+          {p.theme === "dark" ? "روشن" : "تیره"}
+        </button>
+        <div className="colors">
+          رنگ اصلی{" "}
+          {colors.map((accent, i) => (
+            <button
+              key={accent}
+              aria-label={["زرشکی", "آبی", "سبز", "بنفش"][i]}
+              aria-pressed={p.accent === accent}
+              style={{ background: accent }}
+              onClick={() => change({ ...p, accent })}
+            />
+          ))}
+        </div>
+        <label>
+          قفل خودکار پس از{" "}
+          <select
+            value={p.minutes}
+            onChange={(e) => change({ ...p, minutes: Number(e.target.value) })}
+          >
+            {[2, 5, 10, 15, 30].map((n) => (
+              <option key={n} value={n}>
+                {fa(n)} دقیقه
+              </option>
+            ))}
+          </select>{" "}
+          بی‌کاری
+        </label>
+        <p>{warning}</p>
+        <p>{revoke}</p>
+        <button className="danger" onClick={() => api.erase()}>
+          پاک کردن اطلاعات آفلاین این حساب
+        </button>
+      </div>
+    </OverviewCard>
+  );
+}
+function App() {
+  const [state, setState] = useState(null),
+    [error, setError] = useState(""),
+    [tab, setTab] = useState("dashboard"),
+    [stack, setStack] = useState([]),
+    [pdf, setPdf] = useState(null),
+    [notice, setNotice] = useState("");
+  const s = state?.snapshot;
+  const customer = useMemo(
+    () => new Map(s?.data.customers?.map((c) => [c.id, c.title])),
+    [s],
+  );
+  useEffect(() => {
+    api
+      .state()
+      .then(setState)
+      .catch((e) => setError(e.message));
+  }, []);
+  useEffect(() => {
+    if (state) applyAppearance(state.prefs);
+  }, [state]);
+  const go = (k) => {
+    setTab(k);
+    setStack([]);
+    setPdf(null);
+    setNotice("");
+    window.scrollTo(0, 0);
+  };
+  const done = (snapshot, imported) => {
+    setState({ ...state, snapshot, exists: true });
+    go("dashboard");
+    if (imported) setNotice("بسته با موفقیت وارد شد.");
+  };
+  if (!state) return <p role="status">{error || "در حال آماده‌سازی…"}</p>;
+  if (!s)
+    return <Gate mode={state.exists ? "unlock" : "first"} onDone={done} />;
+  const current = stack.at(-1),
+    k = current?.section || tab;
+  const details = (section, row) => {
+    setStack([...stack, { section, row }]);
+    window.scrollTo(0, 0);
+  };
+  const art =
+    {
+      contracts: "contracts-customers",
+      customers: "contracts-customers",
+      finance: "finance",
+      calendar: "calendar-planning",
+      reservations: "calendar-planning",
+      dashboard: "dashboard",
+      equipment: "equipment",
+      personnel: "personnel",
+      visits: "daily-visits",
+    }[k] || "studio-console";
+  const report = s.pdfs.find((x) => x.kind === "report");
+  return (
+    <div className="app-shell offline">
+      <aside>
+        <Brand />
+        <nav>
+          {["dashboard", ...s.scope, "import", "settings"].map((key) => {
+            const Icon = icons[key];
+            return (
+              <button
+                key={key}
+                aria-current={tab === key ? "page" : undefined}
+                onClick={() => go(key)}
+              >
+                <Icon size={17} />
+                {names[key]}
+              </button>
+            );
+          })}
+        </nav>
+        <button onClick={() => api.lock()}>
+          <LockKeyhole size={17} />
+          قفل برنامه
+        </button>
+      </aside>
+      <header className="top">
+        <div>
+          <b>{s.atelierName}</b>
+          <small>{s.userName}</small>
+        </div>
+        <span className="offlineBadge">
+          <ShieldCheck size={16} />
+          نسخه آفلاین — فقط مشاهده
+        </span>
+        <small>آخرین خروجی · {when(s.time)}</small>
+      </header>
+      <main
+        className="app-main"
+        style={{ "--atelier-section-art": 'url("./' + art + '.jpg")' }}
+      >
+        <div>
+          <div className="heading">
+            <h1>{names[k]}</h1>
+            {notice && <p role="status">{notice}</p>}
+            {current && (
+              <button onClick={() => setStack(stack.slice(0, -1))}>
+                <ArrowRight size={17} />
+                بازگشت
+              </button>
+            )}
+            {!current && tab === "finance" && report && (
+              <button onClick={() => setPdf(report)}>گزارش بایگانی‌شده</button>
+            )}
+          </div>
+          {current ? (
+            <Detail
+              section={k}
+              row={current.row}
+              s={s}
+              open={details}
+              showPdf={setPdf}
+            />
+          ) : tab === "dashboard" ? (
+            <Dashboard snapshot={s} go={go} details={details} />
+          ) : tab === "calendar" ? (
+            <Calendar
+              rows={s.data.calendar}
+              stamp={s.time}
+              open={(r) => details(tab, r)}
+            />
+          ) : tab === "settings" ? (
+            <SettingsPanel
+              p={state.prefs}
+              change={async (p) => {
+                try {
+                  setState({ ...state, prefs: await api.prefs(p) });
+                } catch (e) {
+                  setNotice(e.message);
+                }
+              }}
+            />
+          ) : tab === "import" ? (
+            <Gate mode="replace" onDone={done} cancel={() => go("dashboard")} />
+          ) : (
+            <Records
+              key={tab}
+              section={tab}
+              rows={s.data[tab]}
+              open={(r) => details(tab, r)}
+              customer={customer}
+              reports={s.reports}
+            />
+          )}
+        </div>
+      </main>
+      {pdf && <Document doc={pdf} close={() => setPdf(null)} />}
+    </div>
+  );
+}
+createRoot(document.getElementById("root")).render(<App />);

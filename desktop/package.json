@@ -1,0 +1,12 @@
+{
+  "dependencies": {
+    "@electron/asar": "4.3.4",
+    "@electron/fuses": "2.1.3",
+    "@fontsource/vazirmatn": "5.3.1",
+    "esbuild": "0.28.2",
+    "pdfjs-dist": "6.5.438",
+    "playwright-core": "1.66.0",
+    "prettier": "3.10.2",
+    "resedit": "3.1.1"
+  }
+}
