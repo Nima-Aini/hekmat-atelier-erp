@@ -1,5 +1,5 @@
-import { createPrivateKey, randomUUID } from "node:crypto";
-import { open, readFile, realpath } from "node:fs/promises";
+import { createPublicKey, createPrivateKey, randomUUID } from "node:crypto";
+import { stat, open, readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { PoolClient } from "pg";
@@ -25,7 +25,10 @@ import { seal, digest } from "@/lib/offlinePackage";
 const forbidden = () =>
   new ApiError(403, "دسترسی خروجی آفلاین برای این حساب فعال نیست.");
 const limit = () =>
-  new ApiError(413, "خروجی بزرگ است. بخش‌های کمتری انتخاب کنید.");
+  new ApiError(
+    413,
+    "ظرفیت بسته کافی نیست. بخش‌های کمتری انتخاب کنید، PDF را بردارید یا بازهٔ سریال کوچک‌تری بگیرید. هیچ رکوردی حذف نشد.",
+  );
 const grants: Partial<Record<Module, string>> = {
   customers: "studio.customers.view",
   contracts: "studio.contract.view",
@@ -42,10 +45,20 @@ export function allowed(actor: EmployeeContext) {
   );
 }
 export function parseExport(v: unknown) {
-  const req = v as { modules: Module[]; pdfs: boolean; password: string };
+  const req = v as {
+    modules: Module[];
+    serials?: string;
+    pdfs: boolean;
+    password: string;
+  };
   if (
     !req ||
-    Object.keys(req).sort().join() !== "modules,password,pdfs" ||
+    Object.keys(req).sort().join() !==
+      "modules,password,pdfs" + (req.serials !== undefined ? ",serials" : "") ||
+    (req.serials !== undefined &&
+      (typeof req.serials !== "string" ||
+        !/^\d{4}-\d{4}$/.test(req.serials) ||
+        req.serials.slice(0, 4) > req.serials.slice(5))) ||
     typeof req.password !== "string" ||
     req.password.length < 12 ||
     Buffer.byteLength(req.password) > 256 ||
@@ -57,6 +70,17 @@ export function parseExport(v: unknown) {
     req.modules.some((k) => typeof k !== "string" || !Object.hasOwn(modules, k))
   )
     throw new ApiError(400, "بخش‌های انتخابی یا رمز بسته معتبر نیست.");
+  if (
+    req.serials &&
+    (!req.modules.includes("contracts") ||
+      req.modules.some(
+        (k) => !["contracts", "customers", "finance"].includes(k),
+      ))
+  )
+    throw new ApiError(
+      400,
+      "برای بازهٔ سریال فقط قراردادها و در صورت نیاز مشتریان و مالی را انتخاب کنید.",
+    );
   return req;
 }
 const projects =
@@ -178,7 +202,12 @@ export function exportOptions() {
             "HEKMAT_APPROVED_LEGACY32",
           ][i]
         ];
-      if (!url || !/^https:\/\//.test(url)) return [];
+      if (
+        (i > 0 && process.env.HEKMAT_LEGACY_ACCEPTED !== "true") ||
+        !url ||
+        !/^https:\/\//.test(url)
+      )
+        return [];
       const parsed = new URL(url);
       if (
         parsed.username ||
@@ -219,7 +248,11 @@ async function archive(
   try {
     original = await realpath(indexPath);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return docs;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT")
+      throw new ApiError(
+        409,
+        "بایگانی هنوز آماده نیست. بعداً تلاش کنید یا بدون PDF خروجی بگیرید.",
+      );
     throw err;
   }
   if (original !== indexPath) throw forbidden();
@@ -263,22 +296,24 @@ async function archive(
         (doc.kind === "invoice" && invoices.has(doc.id)) ||
         (doc.kind === "report" && reports && doc.id === user)),
   );
-  if (candidates.length > 100) throw limit();
+  // Historical revisions do not consume the current package's document allowance.
+  if (issued.size > 100) throw limit();
+  const revisions = new Map<string, string>();
+  if (issued.size) {
+    const { rows } = await client.query(
+      "SELECT id,encode(sha256(convert_to(official_snapshot::text,'UTF8')),'hex') revision FROM studio_contracts WHERE id=ANY($1::uuid[]) AND status='signed'",
+      [[...issued.keys()]],
+    );
+    for (const row of rows) revisions.set(row.id, row.revision);
+  }
   for (const doc of candidates) {
     if (!/^[a-f0-9]{64}$/.test(doc.sha256)) throw forbidden();
-    if (doc.kind === "official") {
-      const [record] = (
-        await client.query(
-          "SELECT official_snapshot::text AS content FROM studio_contracts WHERE id=$1",
-          [doc.id],
-        )
-      ).rows;
-      if (
-        !record?.content ||
-        digest(Buffer.from(record.content)) !== doc.revision
-      )
-        continue;
-    }
+    if (
+      doc.kind === "official" &&
+      (!revisions.get(doc.id) || revisions.get(doc.id) !== doc.revision)
+    )
+      continue;
+    if (docs.length >= 100) throw limit();
     const path = resolve(dir, doc.sha256 + ".pdf");
     if ((await realpath(path)) !== path) throw forbidden();
     const b = await bounded(path, Math.min(8388608, Math.floor(budget * 0.75)));
@@ -287,6 +322,15 @@ async function archive(
     budget -= bytes.length;
     docs.push({ kind: doc.kind, id: doc.id, sha256: doc.sha256, bytes });
   }
+  if (
+    [...issued.keys()].some(
+      (id) => !docs.some((d) => d.kind === "official" && d.id === id),
+    )
+  )
+    throw new ApiError(
+      409,
+      "برخی نسخه‌های رسمی هنوز بایگانی نشده‌اند. بعداً دوباره تلاش کنید یا بدون PDF خروجی بگیرید.",
+    );
   return docs;
 }
 export async function collect(
@@ -294,6 +338,7 @@ export async function collect(
   actor: EmployeeContext,
   selected: Module[],
   time: string,
+  serials?: string,
 ) {
   if (selected.some((k) => !allowed(actor).includes(k))) throw forbidden();
   const admin = actor.permissions.has("*");
@@ -333,8 +378,42 @@ export async function collect(
           : queries[k].includes("$1")
             ? [ids]
             : [];
+    let sql = queries[k];
+    if (serials) {
+      // Apply the contract ACL independently of the grants on customer and finance rows.
+      const contractIds = admin
+        ? null
+        : assignments
+            .filter((a) =>
+              hasScopedAtelierPermission(
+                actor.permissions,
+                grants.contracts!,
+                a.permission_set || {},
+              ),
+            )
+            .map((a) => a.project_id);
+      const dossiers =
+        "SELECT c.id,sc.customer_id " +
+        projects +
+        " JOIN studio_customers sc ON sc.id=p.studio_customer_id WHERE c.status='signed' AND c.official_serial BETWEEN $2 AND $3 AND ($4::uuid[] IS NULL OR p.project_id=ANY($4))";
+      params.push(...serials.split("-"), contractIds);
+      if (k === "customers") sql += " AND c.id IN (SELECT id FROM dossier)";
+      const where =
+        k === "finance"
+          ? 'WHERE "contractId" IN (SELECT id FROM dossier)'
+          : k === "contracts"
+            ? "WHERE id IN (SELECT id FROM dossier)"
+            : "";
+      sql =
+        "WITH dossier AS (" +
+        dossiers +
+        ") SELECT * FROM (" +
+        sql +
+        ") scoped " +
+        where;
+    }
     await client.query(
-      "DECLARE offline_rows NO SCROLL CURSOR FOR " + queries[k],
+      "DECLARE offline_rows NO SCROLL CURSOR FOR " + sql,
       params,
     );
     const rows: Row[] = [];
@@ -372,7 +451,33 @@ export async function collect(
     }
     await client.query("CLOSE offline_rows");
   }
+  if (serials && !data.contracts?.length)
+    throw new ApiError(422, "قرارداد مجازی در این بازه پیدا نشد.");
   return { data, count, bytes };
+}
+export async function verifiedSigner(path: string) {
+  const invalid = () => new ApiError(503, "تنظیمات امضای عملیاتی تأیید نشد.");
+  const meta = await stat(path);
+  if (
+    !meta.isFile() ||
+    meta.size > 4096 ||
+    meta.mode & 0o077 ||
+    (await realpath(path)) !== path ||
+    path.startsWith(process.cwd() + "/")
+  )
+    throw invalid();
+  const key = createPrivateKey(await readFile(path));
+  const fingerprint = digest(
+    createPublicKey(key).export({ format: "der", type: "spki" }),
+  );
+  if (
+    key.asymmetricKeyType !== "ed25519" ||
+    fingerprint !== process.env.HEKMAT_OFFLINE_FINGERPRINT ||
+    fingerprint ===
+      "6dab5520d81e909d33ee17034b3ec56ea29107e6d4d46e39b30c9e6eff5ee604"
+  )
+    throw invalid();
+  return key;
 }
 let busy = false;
 export async function makeExport(input: ReturnType<typeof parseExport>) {
@@ -384,7 +489,13 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
       const time = (
         await client.query("SELECT transaction_timestamp() AS ts")
       ).rows[0].ts.toISOString();
-      const { data, bytes } = await collect(client, actor, input.modules, time);
+      const { data, bytes } = await collect(
+        client,
+        actor,
+        input.modules,
+        time,
+        input.serials,
+      );
       const reports =
         input.modules.includes("finance") &&
         hasAtelierPermission(actor.permissions, "studio.finance.reports");
@@ -394,7 +505,7 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
             atelier,
             actor.employeeId,
             data,
-            reports && actor.permissions.has("*"),
+            !input.serials && reports && actor.permissions.has("*"),
             20 * 1024 * 1024 - bytes,
           )
         : [];
@@ -407,6 +518,7 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
         user: actor.employeeId,
         userName: actor.employeeName,
         time,
+        ...(input.serials ? { serials: input.serials } : {}),
         scope: input.modules,
         reports,
         data,
@@ -415,11 +527,8 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
     });
     const keyFile = process.env.HEKMAT_OFFLINE_SIGNING_KEY_FILE;
     if (!keyFile) throw new ApiError(503, "کلید امضای خروجی تنظیم نشده است.");
-    const result = await seal(
-      snapshot,
-      input.password,
-      createPrivateKey(await readFile(keyFile)),
-    );
+    const signer = await verifiedSigner(keyFile);
+    const result = await seal(snapshot, input.password, signer);
     await pool.query(
       "INSERT INTO audit_logs(action,entity_type,entity_id,actor_employee_id,details) VALUES('OFFLINE_EXPORT','offline_package',$1,$2,$3::jsonb)",
       [

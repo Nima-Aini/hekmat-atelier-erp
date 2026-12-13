@@ -116,7 +116,7 @@ try {
   await shot("customer");
   await button("بازگشت").click();
   await button("قراردادها").click();
-  await page.locator("select").selectOption("signed");
+  await page.getByRole("button", { name: /^تأییدشده ·/ }).click();
   assert.equal(await page.locator("tbody tr").count(), 4);
   await shot("contracts");
   await page.getByText("۱۱۰۱", { exact: true }).click();

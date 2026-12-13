@@ -357,7 +357,12 @@ function Dashboard({ snapshot: s, go, details }) {
               icon={icons[k]}
               tone={["blue", "purple", "green", "amber"][i]}
               value={fa(d[k].length)}
-              context="در آخرین خروجی"
+              context={
+                k === "contracts"
+                  ? fa(d.contracts.filter((r) => r.status === "draft").length) +
+                    " پیش‌نویس"
+                  : "در آخرین خروجی"
+              }
               onClick={() => go(k)}
             />
           ))}
@@ -491,6 +496,23 @@ function Records({ section, rows, open, reports, customer }) {
   }
   return (
     <OverviewCard>
+      {section === "contracts" && (
+        <div className="contract-tabs" aria-label="وضعیت قرارداد">
+          {["", "draft", "signed"].map((v) => (
+            <button
+              key={v}
+              aria-pressed={status === v}
+              onClick={() => {
+                setStatus(v);
+                setPage(0);
+              }}
+            >
+              {v ? enumNames[v] : "همه قراردادها"} ·{" "}
+              {fa(v ? rows.filter((r) => r.status === v).length : rows.length)}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="filters" onChange={() => setPage(0)}>
         <label>
           <Search size={17} />
@@ -502,7 +524,8 @@ function Records({ section, rows, open, reports, customer }) {
             onChange={(e) => setQ(e.target.value)}
           />
         </label>
-        {options("status", status, setStatus, "همه وضعیت‌ها")}
+        {section !== "contracts" &&
+          options("status", status, setStatus, "همه وضعیت‌ها")}
         {options("kind", kind, setKind, "همه تراکنش‌ها")}
         {columns.includes("date") && (
           <>
@@ -837,6 +860,11 @@ function App() {
         <div>
           <b>{s.atelierName}</b>
           <small>{s.userName}</small>
+          {s.serials && (
+            <strong>
+              فقط سریال‌های <bdi dir="ltr">{fa(s.serials)}</bdi>
+            </strong>
+          )}
         </div>
         <span className="offlineBadge">
           <ShieldCheck size={16} />

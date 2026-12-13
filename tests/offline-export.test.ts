@@ -96,3 +96,44 @@ it("denies cross-origin and oversized bodies before processing", async () => {
   ).toBe(403);
   expect((await send(url, "x".repeat(4097))).status).toBe(413);
 });
+it("limits dossier requests to an explicit four-digit interval and related modules", () => {
+  const valid = {
+    ...input,
+    modules: ["customers", "finance", "contracts"],
+    serials: "1101-1104",
+  };
+  expect(parseExport(valid)).toEqual(valid);
+  for (const serials of [
+    "1104-1101",
+    "1-2",
+    "0001-0010'",
+    "۱۱۰۱-۱۱۰۲",
+    null,
+    [],
+  ])
+    expect(() => parseExport({ ...valid, serials })).toThrow();
+  expect(() =>
+    parseExport({ ...valid, modules: ["contracts", "visits"] }),
+  ).toThrow();
+  expect(() => parseExport({ ...valid, modules: ["customers"] })).toThrow();
+});
+it("binds both access lists before restricting serials", async () => {
+  const id = crypto.randomUUID();
+  const query = vi
+    .fn()
+    .mockResolvedValueOnce({ rows: [{ project_id: id, permission_set: {} }] })
+    .mockResolvedValue({ rows: [] });
+  await expect(
+    collect(
+      { query } as unknown as PoolClient,
+      actor,
+      ["contracts"],
+      new Date().toISOString(),
+      "1101-1104",
+    ),
+  ).rejects.toMatchObject({ status: 422 });
+  expect(query.mock.calls[1][0]).toContain(
+    "c.official_serial BETWEEN $2 AND $3",
+  );
+  expect(query.mock.calls[1][1]).toEqual([[id], "1101", "1104", [id]]);
+});

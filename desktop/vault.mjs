@@ -2,6 +2,7 @@ import { open, rename, rm, mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
+  digest,
   unseal,
   derive,
   encrypt,
@@ -33,7 +34,10 @@ export class Vault {
   #salt;
   #key;
   #generation = 0;
-  constructor(folder, protection, publicKey) {
+  constructor(folder, protection, publicKey, operational = false) {
+    this.pin = operational
+      ? digest(publicKey.export({ format: "der", type: "spki" }))
+      : null;
     this.path = join(folder, "snapshot.v1");
     this.temp = this.path + ".pending";
     this.folder = folder;
@@ -75,7 +79,9 @@ export class Vault {
     let plain;
     try {
       plain = decrypt(bytes.subarray(16), key);
-      const snapshot = checkSnapshot(JSON.parse(plain.toString("utf8")));
+      const value = JSON.parse(plain.toString("utf8"));
+      if (this.pin && value.signer !== this.pin) throw Error();
+      const snapshot = checkSnapshot(this.pin ? value.snapshot : value);
       if (this.#generation !== generation) throw Error("locked");
       this.#active = snapshot;
       this.#key = key;
@@ -110,7 +116,9 @@ export class Vault {
     }
     const salt = this.#salt || randomBytes(16),
       key = this.#key ? Buffer.from(this.#key) : await derive(local, salt);
-    const plain = Buffer.from(JSON.stringify(snapshot));
+    const plain = Buffer.from(
+      JSON.stringify(this.pin ? { signer: this.pin, snapshot } : snapshot),
+    );
     try {
       const encoded = Buffer.concat([salt, encrypt(plain, key)]).toString(
         "base64",

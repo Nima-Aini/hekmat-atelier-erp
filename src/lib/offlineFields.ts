@@ -23,6 +23,7 @@ export type Pdf = {
 export type Snapshot = {
   version: 1;
   reader: 1;
+  serials?: string;
   id: string;
   atelier: string;
   atelierName: string;

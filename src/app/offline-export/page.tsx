@@ -18,6 +18,7 @@ export default function OfflineExport() {
   const [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
     [name, setName] = useState("");
+  const [serials, setSerials] = useState("");
   const canInclude = archive && selected.includes("finance");
   useEffect(() => {
     const ctrl = new AbortController();
@@ -51,6 +52,7 @@ export default function OfflineExport() {
         body: JSON.stringify({
           modules: selected,
           password,
+          ...(serials ? { serials } : {}),
           pdfs: canInclude && pdfs,
         }),
       });
@@ -129,6 +131,31 @@ export default function OfflineExport() {
             void download();
           }}
         >
+          <label className="block">
+            بازهٔ سریال رسمی (اختیاری)
+            <input
+              dir="ltr"
+              className="block rounded border bg-transparent p-2"
+              placeholder="1101-1105"
+              pattern="[0-9]{4}[-][0-9]{4}"
+              value={serials}
+              disabled={busy}
+              onChange={(e) =>
+                setSerials(
+                  e.target.value.replace(/[۰-۹]/g, (c) =>
+                    String(c.charCodeAt(0) - 1776),
+                  ),
+                )
+              }
+            />
+          </label>
+          <p>
+            برای بستهٔ کوچک‌تر، بازه را با دو شمارهٔ چهاررقمی وارد کنید و فقط
+            قراردادها و در صورت نیاز مشتریان و مالی را انتخاب کنید. فقط
+            پرونده‌های رسمی مجاز همین بازه و اطلاعات وابسته صادر می‌شوند. هر
+            بسته جایگزین کامل قبلی است. برای دیدن دوبارهٔ بازهٔ قبلی خروجی تازه
+            بگیرید.
+          </p>
           <fieldset disabled={busy} className="grid grid-cols-2 gap-3">
             <legend className="mb-3">بخش‌های بسته</legend>
             {available.map((k) => (

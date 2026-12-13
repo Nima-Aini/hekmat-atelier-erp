@@ -78,10 +78,10 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   IfSilent keepData
   MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "اطلاعات آفلاین این حساب ویندوز نیز پاک شود؟" IDNO keepData
-  Delete "$APPDATA\HEKMAT Atelier Desktop\offline\snapshot.v1"
-  Delete "$APPDATA\HEKMAT Atelier Desktop\offline\snapshot.v1.pending"
-  Delete "$APPDATA\HEKMAT Atelier Desktop\offline\preferences.json"
-  Delete "$APPDATA\HEKMAT Atelier Desktop\offline\attempts.json"
-  RMDir "$APPDATA\HEKMAT Atelier Desktop\offline"
+  Delete "$APPDATA\HEKMAT Atelier Desktop\${PROFILE}\snapshot.v1"
+  Delete "$APPDATA\HEKMAT Atelier Desktop\${PROFILE}\snapshot.v1.pending"
+  Delete "$APPDATA\HEKMAT Atelier Desktop\${PROFILE}\preferences.json"
+  Delete "$APPDATA\HEKMAT Atelier Desktop\${PROFILE}\attempts.json"
+  RMDir "$APPDATA\HEKMAT Atelier Desktop\${PROFILE}"
   keepData:
 SectionEnd

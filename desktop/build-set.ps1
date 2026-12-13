@@ -10,7 +10,7 @@ try {
         $options = @()
         if ($edition -ne 'modern') { $options += '--win7' }
         if ($edition -eq 'legacy32') { $options += '--ia32' }
-        if ($Demo -and $edition -eq 'modern') { $options += '--demo' }
+        if ($Demo) { $options += '--demo' }
         node --import tsx desktop/build.mjs $folder @options
         if ($LASTEXITCODE -ne 0) { throw "Build failed for $edition" }
         if ($Demo) { $env:HEKMAT_PUBLIC_KEY = Join-Path $Destination 'modern/demo/trust.pem' }

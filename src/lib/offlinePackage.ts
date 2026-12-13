@@ -37,7 +37,8 @@ function validDate(v: string) {
 export function checkSnapshot(s: Snapshot) {
   exact(
     s,
-    "version reader id atelier atelierName user userName time scope reports data pdfs",
+    "version reader id atelier atelierName user userName time scope reports data pdfs" +
+      (s?.serials !== undefined ? " serials" : ""),
   );
   check(
     s.version === 1 &&
@@ -65,6 +66,15 @@ export function checkSnapshot(s: Snapshot) {
   check(
     s.scope.every((k) => typeof k === "string" && Object.hasOwn(modules, k)),
   );
+  if (s.serials !== undefined) {
+    check(
+      typeof s.serials === "string" &&
+        /^\d{4}-\d{4}$/.test(s.serials) &&
+        s.serials.slice(0, 4) <= s.serials.slice(5) &&
+        s.scope.includes("contracts") &&
+        s.scope.every((k) => ["contracts", "finance", "customers"].includes(k)),
+    );
+  }
   exact(s.data, s.scope.join(" "));
   let total = 0;
   for (const key of s.scope as Module[]) {
@@ -116,6 +126,28 @@ export function checkSnapshot(s: Snapshot) {
       Object.freeze(row);
     }
     Object.freeze(rows);
+  }
+  if (s.serials) {
+    const [from, to] = s.serials.split("-");
+    const rows = s.data.contracts!;
+    const ids = new Set(rows.map((r) => r.id));
+    const customers = new Set(rows.map((r) => r.customerId));
+    check(
+      rows.length > 0 &&
+        rows.every(
+          (r) =>
+            r.status === "signed" &&
+            !!r.serial &&
+            r.serial >= from &&
+            r.serial <= to,
+        ),
+    );
+    check(
+      (s.data.finance || []).every(
+        (r) => !!r.contractId && ids.has(r.contractId),
+      ),
+    );
+    check((s.data.customers || []).every((r) => customers.has(r.id)));
   }
   check(Array.isArray(s.pdfs) && s.pdfs.length <= 100);
   const found = new Set<string>();

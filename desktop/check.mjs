@@ -111,6 +111,22 @@ test("atomic local replacement, lock, upgrade, identity and access reduction", a
   await vault.unlock(local);
   assert.equal(vault.active.data.finance, undefined);
   assert.equal(vault.active.pdfs.length, 0);
+  const bound = new Vault(folder, protection, publicKey, true);
+  await assert.rejects(bound.unlock(local));
   await vault.erase();
+  await writeFile(file, packet);
+  await bound.importFile(file, password, local);
+  bound.lock();
+  await assert.rejects(
+    new Vault(
+      folder,
+      protection,
+      generateKeyPairSync("ed25519").publicKey,
+      true,
+    ).unlock(local),
+  );
+  await assert.rejects(vault.unlock(local));
+  await bound.unlock(local);
+  await bound.erase();
   assert(!(await vault.exists()));
 });

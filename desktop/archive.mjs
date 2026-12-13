@@ -66,14 +66,28 @@ export async function publish(browser) {
     const templates = (await readOfficialTemplate()).map((b) =>
       b.toString("base64"),
     );
+    // Keyset cursor across bounded passes. Do not fetch the whole archive into Node.
+    const cursor = join(dir, "scan.json");
+    let last = null;
+    try {
+      if (
+        (await realpath(cursor)) !== cursor ||
+        (await stat(cursor)).size > 200
+      )
+        throw Error();
+      last = JSON.parse(await readFile(cursor, "utf8"));
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+    }
+    await db.query("SET statement_timeout='5s'");
     const { rows } = await db.query(
-      "select id,official_serial serial,official_snapshot::text content from studio_contracts where status='signed' and approved_at >= $1 and official_snapshot is not null and official_serial is not null order by approved_at limit 2001",
-      [new Date(since)],
+      "SELECT id,official_serial serial,encode(sha256(convert_to(official_snapshot::text,'UTF8')),'hex') revision FROM studio_contracts WHERE status='signed' AND approved_at >= $1 AND official_snapshot IS NOT NULL AND official_serial IS NOT NULL AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 100",
+      [new Date(since), last],
     );
-    if (rows.length > 2000) throw Error();
-    let count = 0;
-    for (const { id, serial, content } of rows) {
-      const revision = digest(Buffer.from(content));
+    let count = 0,
+      next = null;
+    for (const { id, serial, revision } of rows) {
+      next = id;
       if (
         index.some(
           (d) =>
@@ -85,7 +99,15 @@ export async function publish(browser) {
       )
         continue;
       if (index.length >= 2000) throw Error();
-      const snapshot = JSON.parse(content);
+      const {
+        rows: [current],
+      } = await db.query(
+        "SELECT official_snapshot::text content FROM studio_contracts WHERE id=$1 AND status='signed' AND official_serial=$2 AND octet_length(official_snapshot::text)<=1048576",
+        [id, serial],
+      );
+      if (!current) throw Error();
+      if (digest(Buffer.from(current.content)) !== revision) continue;
+      const snapshot = JSON.parse(current.content);
       if (snapshot.templateVersion !== "fardis-v1") throw Error();
       const page = await browser.newPage({ serviceWorkers: "block" });
       try {
@@ -139,12 +161,25 @@ export async function publish(browser) {
         await page.close();
       }
     }
+    const pending = join(dir, randomUUID() + ".tmp");
+    await writeFile(
+      pending,
+      JSON.stringify(count < 5 && rows.length < 100 ? null : next),
+      { flag: "wx", mode: 0o600 },
+    );
+    await rename(pending, cursor);
     console.log("Archived", count);
   } finally {
     db.release(true);
   }
 }
 async function run() {
+  if (
+    process.env.HEKMAT_ARCHIVE_ENABLED !== "true" ||
+    !isAbsolute(process.env.HEKMAT_CHROMIUM || "") ||
+    process.env.HEKMAT_OFFLINE_SIGNING_KEY_FILE
+  )
+    throw Error();
   const browser = await chromium.launch({
     executablePath: process.env.HEKMAT_CHROMIUM,
     chromiumSandbox: true,

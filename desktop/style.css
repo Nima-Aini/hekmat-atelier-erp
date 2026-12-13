@@ -582,3 +582,19 @@ dt {
     border-color: var(--border-dark);
   }
 }
+.contract-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.contract-tabs button {
+  padding: 6px 15px;
+  border-radius: 20px;
+  border: 1px solid var(--border-dark);
+  font-weight: 600;
+}
+.contract-tabs button[aria-pressed="true"] {
+  background: var(--accent);
+  color: white;
+}

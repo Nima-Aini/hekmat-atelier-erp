@@ -63,6 +63,15 @@ if (!trust) {
     await generate(demo);
 }
 const pem = await readFile(trust, "utf8");
+const pin = sha(createPublicKey(pem).export({ format: "der", type: "spki" }));
+const demoBuild = process.argv.includes("--demo");
+if (
+  !demoBuild &&
+  (pin !== process.env.HEKMAT_OFFLINE_FINGERPRINT ||
+    pin === "6dab5520d81e909d33ee17034b3ec56ea29107e6d4d46e39b30c9e6eff5ee604")
+)
+  throw Error("Operational public key fingerprint mismatch");
+const profile = demoBuild ? "offline" : "offline-" + pin;
 if (
   !pem.startsWith("-----BEGIN PUBLIC KEY-----") ||
   createPublicKey(pem).asymmetricKeyType !== "ed25519"
@@ -90,6 +99,7 @@ const bundle = {
 };
 await build({
   ...bundle,
+  define: { HEKMAT_PROFILE: JSON.stringify(profile) },
   entryPoints: ["desktop/main.mjs"],
   outfile: join(app, "main.cjs"),
   platform: "node",
@@ -248,6 +258,7 @@ execFileSync(
   process.env.MAKENSIS || "makensis",
   [
     flag + "V2",
+    flag + "DPROFILE=" + profile,
     flag + "DOUT=" + out,
     flag + "DSETUP=" + setup,
     ...(legacy ? [flag + "DLEGACY"] : []),

@@ -85,7 +85,7 @@ async function start() {
     process.platform === "win32"
       ? join(app.getPath("appData"), app.getName())
       : app.getPath("userData"),
-    "offline",
+    HEKMAT_PROFILE,
   );
   const prefsPath = join(folder, "preferences.json"),
     attempts = join(folder, "attempts.json");
@@ -100,7 +100,12 @@ async function start() {
         }),
       }
     : safeStorage;
-  vault = new Vault(folder, protection, publicKey);
+  vault = new Vault(
+    folder,
+    protection,
+    publicKey,
+    HEKMAT_PROFILE !== "offline",
+  );
   await vault.init();
   const stored = await loadJSON(prefsPath, null);
   if (valid(stored)) prefs = stored;
