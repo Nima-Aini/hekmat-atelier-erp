@@ -47,7 +47,8 @@ export function Document({ doc, close }) {
             Math.abs(Math.max(w, h) - 420) > 1.5)
         )
           throw Error();
-        const scale = doc.kind === "official" ? 3.33 : 2;
+        const legacy = /Electron\/22\./.test(navigator.userAgent);
+        const scale = doc.kind === "official" ? (legacy ? 2.25 : 3.33) : 1.65;
         const viewport = p.getViewport({ scale });
         if ((area += viewport.width * viewport.height) > 38000000)
           throw Error();
@@ -55,11 +56,31 @@ export function Document({ doc, close }) {
         const canvas = document.createElement("canvas");
         canvas.width = Math.ceil(viewport.width);
         canvas.height = Math.ceil(viewport.height);
-        canvas.style.width = w + "mm";
-        canvas.style.height = h + "mm";
+        canvas.style.width =
+          (doc.kind === "official" ? (w > h ? 420 : 297) : w) + "mm";
+        canvas.style.height =
+          (doc.kind === "official" ? (h > w ? 420 : 297) : h) + "mm";
         canvas.className = "inactive";
         host.current.appendChild(canvas);
         await p.render({ canvas, viewport, intent: "print" }).promise;
+        if (stopped) return;
+        if (doc.kind === "official") {
+          const probe = document.createElement("canvas");
+          probe.width = 120;
+          probe.height = 168;
+          const ctx = probe.getContext("2d");
+          ctx.drawImage(canvas, 0, 0, 120, 168);
+          const pixels = ctx.getImageData(0, 0, 120, 168).data;
+          let ink = 0;
+          for (let n = 0; n < pixels.length; n += 4)
+            if (
+              pixels[n + 3] > 100 &&
+              pixels[n] + pixels[n + 1] + pixels[n + 2] < 690
+            )
+              ink++;
+          if (ink < 60) throw Error();
+        }
+        p.cleanup();
         dimensions.push({ width: w, height: h });
       }
       if (!stopped) setPages(dimensions);
@@ -73,6 +94,7 @@ export function Document({ doc, close }) {
     return () => {
       stopped = true;
       task?.destroy();
+      host.current?.replaceChildren();
     };
   }, [doc]);
   useEffect(() => {
@@ -132,6 +154,22 @@ export function Document({ doc, close }) {
           onClick={print}
         >
           چاپ
+        </button>
+        <button
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              if (await window.viewer.savePdf(doc.kind, doc.id))
+                setError("فایل اصلی ذخیره شد.");
+            } catch {
+              setError("ذخیره نشد. نام جدید و مسیر محلی انتخاب کنید.");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          ذخیره فایل PDF اصلی
         </button>
         <small>
           {doc.kind === "official" ? "کاغذ A3، " : ""}اندازهٔ واقعی ۱۰۰٪، بدون

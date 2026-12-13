@@ -8,6 +8,7 @@ for (const name of [
   "prefs",
   "erase",
   "pdf",
+  "savePdf",
   "print",
 ]) {
   api[name] = async (...args) => {

@@ -1,21 +1,22 @@
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "WinVer.nsh"
 !include "LogicLib.nsh"
 !define APP "HEKMAT Atelier Desktop"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\HekmatAtelierOffline"
 Name "${APP}"
-OutFile "${OUT}\Hekmat-Atelier-Offline-Setup-x64.exe"
+OutFile "${OUT}\${SETUP}"
 InstallDir "$LOCALAPPDATA\Programs\HEKMAT Atelier Desktop"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+SetCompressor /SOLID zlib
 Icon "atelier.ico"
 UninstallIcon "atelier.ico"
-VIProductVersion "0.1.0.0"
+VIProductVersion "0.2.0.0"
 VIAddVersionKey "ProductName" "HEKMAT Atelier Desktop"
 VIAddVersionKey "FileDescription" "Hekmat Atelier Offline Installer"
 VIAddVersionKey "LegalCopyright" "HEKMAT Atelier"
-VIAddVersionKey "FileVersion" "0.1.0"
+VIAddVersionKey "FileVersion" "0.2.0"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -23,10 +24,24 @@ VIAddVersionKey "FileVersion" "0.1.0"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Farsi"
 Function .onInit
+!ifdef LEGACY
+  ${IfNot} ${IsWin7}
+  ${OrIfNot} ${AtLeastServicePack} 1
+    MessageBox MB_OK "این نسخه فقط برای ویندوز ۷ سرویس پک ۱ است."
+    Abort
+  ${EndIf}
+!else
+  ${IfNot} ${AtLeastWin10}
+    MessageBox MB_OK "ویندوز ۱۰ یا ۱۱ لازم است."
+    Abort
+  ${EndIf}
+!endif
+!ifndef X86
   ${IfNot} ${RunningX64}
     MessageBox MB_OK "نسخهٔ ۶۴ بیتی ویندوز لازم است."
     Abort
   ${EndIf}
+!endif
 FunctionEnd
 Section "HEKMAT"
   SetShellVarContext current
@@ -37,7 +52,7 @@ Section "HEKMAT"
   CreateShortcut "$DESKTOP\HEKMAT Atelier Desktop.lnk" "$INSTDIR\Hekmat.exe"
   CreateShortcut "$SMPROGRAMS\HEKMAT Atelier Desktop.lnk" "$INSTDIR\Hekmat.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "حکمت آتلیه — نسخه آفلاین"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Hekmat.exe"
   WriteRegStr HKCU "${KEY}" "Publisher" "HEKMAT Atelier"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

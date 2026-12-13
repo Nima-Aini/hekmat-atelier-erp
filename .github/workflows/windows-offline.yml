@@ -1,4 +1,4 @@
-name: HEKMAT offline x64
+name: HEKMAT offline Windows
 on:
   workflow_dispatch:
   push:
@@ -8,6 +8,16 @@ permissions:
   contents: read
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: modern
+            flags: ''
+          - edition: legacy64
+            flags: --win7
+          - edition: legacy32
+            flags: --win7 --ia32
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -33,7 +43,7 @@ jobs:
           $env:MAKENSIS = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (!(Test-Path $env:MAKENSIS)) { choco install nsis --version=3.11 -y }
           if (!(Test-Path $env:MAKENSIS)) { throw "NSIS unavailable" }
-          node --import tsx desktop/build.mjs "$env:RUNNER_TEMP/hekmat" --demo
+          node --import tsx desktop/build.mjs "$env:RUNNER_TEMP/hekmat" --demo ${{ matrix.flags }}
       - name: Exercise Windows protection and UI in disposable profile
         shell: pwsh
         run: |
@@ -44,12 +54,14 @@ jobs:
           New-Item -ItemType Directory -Path $runtime | Out-Null
           tar -xf "$out\electron.zip" -C $runtime
           $env:ELECTRON_TEST_BINARY = "$runtime\electron.exe"
+          if ('${{ matrix.edition }}' -ne 'modern') { $env:LEGACY_TEST = '1' }
           node --import tsx desktop/smoke.mjs $out
       - name: Install, start, reinstall and silently uninstall on Server 2022
+        if: matrix.edition == 'modern'
         shell: pwsh
         run: |
           $out = "$env:RUNNER_TEMP\hekmat"
-          $installer = "$out\Hekmat-Atelier-Offline-Setup-x64.exe"
+          $installer = "$out\Hekmat-Atelier-Setup-Windows10-11-x64.exe"
           $appDir = "$env:LOCALAPPDATA\Programs\HEKMAT Atelier Desktop"
           $snapshot = "$env:APPDATA\HEKMAT Atelier Desktop\offline\snapshot.v1"
           $before = (Get-FileHash $snapshot).Hash
@@ -74,7 +86,7 @@ jobs:
         if: github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
-          name: hekmat-demo-x64
+          name: hekmat-ci-${{ matrix.edition }}
           retention-days: 7
           if-no-files-found: error
           path: |

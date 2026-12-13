@@ -4,7 +4,8 @@ import {
   Camera,
   Gauge,
   FileSignature,
-  Users,
+  UsersRound,
+  UserRound,
   CalendarDays,
   WalletCards,
   Clock,
@@ -14,7 +15,6 @@ import {
   Package,
   ClipboardCheck,
   Bell,
-  Briefcase,
   CameraIcon,
   ArrowRight,
   ChevronLeft,
@@ -42,14 +42,16 @@ import {
 import { atelierLabel } from "@/lib/atelierLabels";
 import { applyAppearance } from "@/lib/appearance";
 import { modules } from "@/lib/offlineFields";
-import { Document } from "./document.jsx";
+const Document = React.lazy(() =>
+  import("./document.jsx").then((m) => ({ default: m.Document })),
+);
 const api = window.viewer;
 const names = {
   dashboard: "داشبورد",
   ...modules,
   finance: "مالی و گزارش‌ها",
   settings: "تنظیمات دستگاه",
-  import: "ورود بستهٔ جدید",
+  import: "به‌روزرسانی اطلاعات",
 };
 const labels = {
   title: "عنوان",
@@ -79,6 +81,7 @@ const labels = {
   method: "روش پرداخت",
 };
 const enumNames = {
+  operational_alert: "یادآوری برنامه",
   draft: "پیش‌نویس",
   signed: "تأییدشده",
   scheduled: "برنامه‌ریزی‌شده",
@@ -101,11 +104,11 @@ const enumNames = {
 const icons = {
   dashboard: Gauge,
   contracts: FileSignature,
-  customers: Users,
+  customers: UsersRound,
   calendar: CalendarDays,
-  reservations: Clock,
+  reservations: CalendarDays,
   finance: WalletCards,
-  personnel: Briefcase,
+  personnel: UserRound,
   equipment: CameraIcon,
   bookings: Package,
   services: Package,
@@ -203,7 +206,7 @@ function Gate({ mode, onDone, cancel }) {
         </h1>
         <p>
           {first
-            ? "برای مشاهدهٔ اطلاعات بدون اینترنت، از منوی «نسخه آفلاین ویندوز» در سایت، بستهٔ آتلیه را دریافت کنید."
+            ? "برای مشاهدهٔ اطلاعات بدون اینترنت، از منوی «نسخه ویندوز» در سایت، بستهٔ آتلیه را دریافت کنید."
             : importing
               ? "بستهٔ جدید جایگزین همهٔ اطلاعات فعلی همین آتلیه و کاربر می‌شود."
               : "برای مشاهدهٔ اطلاعات ذخیره‌شده، رمز محلی این دستگاه را وارد کنید."}
@@ -293,7 +296,7 @@ function Calendar({ rows, stamp, open, compact }) {
         {selected ? (
           selected.contracts.map((row) => (
             <button key={row.id} onClick={() => open(row)}>
-              {row.title} · {when(row.date)}
+              {names[row.source]} · {fa(row.title)} · {when(row.date)}
             </button>
           ))
         ) : (
@@ -323,6 +326,11 @@ function Totals({ rows }) {
         </div>
       ))}
     </div>
+  );
+}
+function combinedDays(data) {
+  return ["calendar", "reservations", "visits", "bookings"].flatMap((type) =>
+    (data[type] || []).map((row) => ({ ...row, source: type })),
   );
 }
 function Dashboard({ snapshot: s, go, details }) {
@@ -382,10 +390,10 @@ function Dashboard({ snapshot: s, go, details }) {
         </OverviewCard>
         {d.calendar && (
           <Calendar
-            rows={d.calendar}
+            rows={combinedDays(d)}
             stamp={s.time}
             compact
-            open={(r) => details("calendar", r)}
+            open={(r) => details(r.source, r)}
           />
         )}
       </div>
@@ -419,6 +427,20 @@ function Records({ section, rows, open, reports, customer }) {
         .sort((a, b) => (b.date || "").localeCompare(a.date || "")),
     [rows, customer],
   );
+  const index = useMemo(
+    () =>
+      new Map(
+        decorated.map((r) => [
+          r.id,
+          Object.entries(r)
+            .filter(([k]) => labels[k])
+            .map(([k, v]) => normalize(format(k, v)))
+            .join("|"),
+        ]),
+      ),
+    [decorated],
+  );
+  const needle = normalize(q);
   const filtered = useMemo(
     () =>
       decorated.filter(
@@ -428,13 +450,9 @@ function Records({ section, rows, open, reports, customer }) {
           (!kind || kind === r.kind) &&
           (!start || Date.parse(r.date) >= +start) &&
           (!end || Date.parse(r.date) <= +end) &&
-          (!q ||
-            Object.entries(r).some(
-              ([k, v]) =>
-                labels[k] && normalize(format(k, v)).includes(normalize(q)),
-            )),
+          (!needle || index.get(r.id).includes(needle)),
       ),
-    [decorated, q, from, to, status, kind],
+    [decorated, needle, index, start, end, invalid, status, kind],
   );
   const columns = [
     "title",
@@ -564,6 +582,9 @@ function Detail({ section: k, row: r, s, open, showPdf }) {
   const contracts = (s.data.contracts || []).filter((c) =>
     k === "customers" ? c.customerId === r.id : c.id === (r.contractId || r.id),
   );
+  const visits = (s.data.visits || []).filter(
+    (v) => k === "customers" && v.customerId === r.id,
+  );
   const related = (s.data.finance || []).filter(
     (f) => k !== "finance" && contracts.some((c) => c.id === f.contractId),
   );
@@ -619,6 +640,19 @@ function Detail({ section: k, row: r, s, open, showPdf }) {
             >
               {fa(c.title)} · {when(c.date)}
               <ChevronLeft size={16} />
+            </button>
+          ))}
+        </OverviewCard>
+      )}
+      {visits.length > 0 && (
+        <OverviewCard title="سابقهٔ مراجعه">
+          {visits.map((v) => (
+            <button
+              key={v.id}
+              className="line"
+              onClick={() => open("visits", v)}
+            >
+              {v.title} · {when(v.date)}
             </button>
           ))}
         </OverviewCard>
@@ -708,6 +742,21 @@ function App() {
   useEffect(() => {
     if (state) applyAppearance(state.prefs);
   }, [state]);
+  useEffect(() => {
+    function key(e) {
+      if (e.key === "Escape" && !pdf && stack.length)
+        setStack((prev) => prev.slice(0, -1));
+      if (e.ctrlKey && e.key === "f") {
+        const field = document.querySelector('input[type="search"]');
+        if (field) {
+          e.preventDefault();
+          field.focus();
+        }
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [pdf, stack.length]);
   const go = (k) => {
     setTab(k);
     setStack([]);
@@ -747,13 +796,31 @@ function App() {
       <aside>
         <Brand />
         <nav>
-          {["dashboard", ...s.scope, "import", "settings"].map((key) => {
+          {[
+            "dashboard",
+            ...[
+              "contracts",
+              "visits",
+              "reservations",
+              "calendar",
+              "customers",
+              "personnel",
+              "equipment",
+              "bookings",
+              "services",
+              "finance",
+              "reminders",
+            ].filter((k) => s.scope.includes(k)),
+            "import",
+            "settings",
+          ].map((key) => {
             const Icon = icons[key];
             return (
               <button
                 key={key}
                 aria-current={tab === key ? "page" : undefined}
                 onClick={() => go(key)}
+                aria-label={key === "import" ? "دریافت بستهٔ جدید" : names[key]}
               >
                 <Icon size={17} />
                 {names[key]}
@@ -775,7 +842,7 @@ function App() {
           <ShieldCheck size={16} />
           نسخه آفلاین — فقط مشاهده
         </span>
-        <small>آخرین خروجی · {when(s.time)}</small>
+        <small>آخرین به‌روزرسانی اطلاعات · {when(s.time)}</small>
       </header>
       <main
         className="app-main"
@@ -783,7 +850,16 @@ function App() {
       >
         <div>
           <div className="heading">
-            <h1>{names[k]}</h1>
+            <h1>{k === "dashboard" ? "سلام، " + s.userName : names[k]}</h1>
+            {k === "dashboard" && (
+              <>
+                <p>مرور قراردادها، برنامه‌ها و اطلاعات مجاز {s.atelierName}</p>
+                <button className="primary update" onClick={() => go("import")}>
+                  <FileDown size={16} />
+                  به‌روزرسانی اطلاعات
+                </button>
+              </>
+            )}
             {notice && <p role="status">{notice}</p>}
             {current && (
               <button onClick={() => setStack(stack.slice(0, -1))}>
@@ -807,9 +883,9 @@ function App() {
             <Dashboard snapshot={s} go={go} details={details} />
           ) : tab === "calendar" ? (
             <Calendar
-              rows={s.data.calendar}
+              rows={combinedDays(s.data)}
               stamp={s.time}
-              open={(r) => details(tab, r)}
+              open={(r) => details(r.source || tab, r)}
             />
           ) : tab === "settings" ? (
             <SettingsPanel
@@ -829,14 +905,18 @@ function App() {
               key={tab}
               section={tab}
               rows={s.data[tab]}
-              open={(r) => details(tab, r)}
+              open={(r) => details(r.source || tab, r)}
               customer={customer}
               reports={s.reports}
             />
           )}
         </div>
       </main>
-      {pdf && <Document doc={pdf} close={() => setPdf(null)} />}
+      {pdf && (
+        <React.Suspense fallback={<p role="status">در حال بارگذاری سند…</p>}>
+          <Document doc={pdf} close={() => setPdf(null)} />
+        </React.Suspense>
+      )}
     </div>
   );
 }

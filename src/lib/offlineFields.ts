@@ -35,7 +35,7 @@ export type Snapshot = {
   pdfs: Pdf[];
 };
 export const fields: Record<Module, string> = {
-  customers: "mobile phone address city",
+  customers: "mobile phone address city notes",
   contracts:
     "date status customerId serial services notes program delivery location",
   calendar: "date end status location",
@@ -46,6 +46,6 @@ export const fields: Record<Module, string> = {
   equipment: "category status",
   bookings: "date end status",
   services: "category",
-  visits: "date person status",
+  visits: "date person status customerId notes",
   reminders: "date status",
 };

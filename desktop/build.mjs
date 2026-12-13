@@ -21,6 +21,15 @@ import { generate } from "./demo.mjs";
 const src = fileURLToPath(new URL(".", import.meta.url));
 const root = resolve(src, "..");
 const out = resolve(process.argv[2] || "build/hekmat");
+const legacy = process.argv.includes("--win7"),
+  arch = process.argv.includes("--ia32") ? "ia32" : "x64";
+if (!legacy && arch === "ia32") throw Error("x86 requires --win7");
+const version = legacy ? "22.3.27" : "45.7.0";
+const expected = legacy
+  ? arch === "x64"
+    ? "ad723ed7dad32f9459f7a9de1fd6d718cf713c4809c2431503bea62ce8f786e6"
+    : "1119ac7112590cb9c10a8c9b0bb5be65c0e11648a4f1311e6b7a5a00e497c2ce"
+  : "911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82";
 const app = join(out, "app"),
   ui = join(app, "ui"),
   win = join(out, "win");
@@ -68,7 +77,7 @@ await write(
   JSON.stringify({
     name: "hekmat-atelier-offline",
     productName: "HEKMAT Atelier Desktop",
-    version: "0.1.0",
+    version: "0.2.0",
     main: "main.cjs",
   }),
 );
@@ -84,16 +93,21 @@ await build({
   entryPoints: ["desktop/main.mjs"],
   outfile: join(app, "main.cjs"),
   platform: "node",
-  target: "node22",
+  target: legacy ? "node16" : "node22",
   external: ["electron"],
 });
 await build({
   ...bundle,
-  entryPoints: ["desktop/view.jsx"],
-  outfile: join(ui, "app.js"),
+  entryPoints: { app: "desktop/view.jsx" },
+  outdir: ui,
+  splitting: true,
   format: "esm",
   jsx: "automatic",
-  target: "chrome140",
+  target: legacy ? "chrome108" : "chrome140",
+  inject: legacy ? [join(modules, "core-js/stable/index.js")] : [],
+  alias: legacy
+    ? { "pdfjs-dist": join(modules, "pdfjs-dist/legacy/build/pdf.mjs") }
+    : {},
   define: { "process.env.NODE_ENV": '"production"' },
 });
 await copy(join(src, "preload.js"), "preload.cjs");
@@ -101,7 +115,18 @@ await copy(join(src, "index.html"), "ui/index.html");
 await copy(join(root, "public/atelier/headers"), "ui");
 const pdf = join(modules, "pdfjs-dist"),
   fonts = join(modules, "@fontsource/vazirmatn");
-await copy(join(pdf, "build/pdf.worker.min.mjs"), "ui/pdf.worker.mjs");
+if (legacy)
+  await build({
+    entryPoints: [join(pdf, "legacy/build/pdf.worker.mjs")],
+    inject: [join(modules, "core-js/stable/index.js")],
+    bundle: true,
+    external: ["node:*"],
+    target: "chrome108",
+    format: "esm",
+    outfile: join(ui, "pdf.worker.mjs"),
+    minify: true,
+  });
+else await copy(join(pdf, "build/pdf.worker.min.mjs"), "ui/pdf.worker.mjs");
 await copy(join(pdf, "standard_fonts"), "ui/fonts");
 await copy(join(pdf, "cmaps"), "ui/cmaps");
 await copy(join(pdf, "LICENSE"), "PDFJS-LICENSE.txt");
@@ -160,15 +185,12 @@ if (
     "-fsSL",
     "--retry",
     "3",
-    "https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-win32-x64.zip",
+    `https://github.com/electron/electron/releases/download/v${version}/electron-v${version}-win32-${arch}.zip`,
     "-o",
     runtime,
   ]);
 }
-if (
-  sha(await readFile(runtime)) !==
-  "911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82"
-)
+if (sha(await readFile(runtime)) !== expected)
   throw Error("Unexpected Electron archive");
 await mkdir(win, { recursive: true });
 if (process.platform === "win32")
@@ -191,8 +213,8 @@ for (const group of Resource.IconGroupEntry.fromEntries(resources.entries)) {
   );
 }
 for (const v of Resource.VersionInfo.fromEntries(resources.entries)) {
-  v.setFileVersion(0, 1, 0, 0, 1033);
-  v.setProductVersion(0, 1, 0, 0, 1033);
+  v.setFileVersion(0, 2, 0, 0, 1033);
+  v.setProductVersion(0, 2, 0, 0, 1033);
   v.setStringValues(
     { lang: 1033, codepage: 1200 },
     {
@@ -214,13 +236,24 @@ await flipFuses(executable, {
   [F.EnableNodeOptionsEnvironmentVariable]: false,
   [F.EnableNodeCliInspectArguments]: false,
   [F.OnlyLoadAppFromAsar]: true,
-  [F.GrantFileProtocolExtraPrivileges]: false,
+  ...(legacy ? {} : { [F.GrantFileProtocolExtraPrivileges]: false }),
 });
-const setup = "Hekmat-Atelier-Offline-Setup-x64.exe";
+const setup =
+  "Hekmat-Atelier-Setup-" +
+  (legacy ? "Windows7-" : "Windows10-11-") +
+  (arch === "ia32" ? "x86" : "x64") +
+  ".exe";
 const flag = process.platform === "win32" ? "/" : "-";
 execFileSync(
   process.env.MAKENSIS || "makensis",
-  [flag + "V2", flag + "DOUT=" + out, join(src, "setup.nsi")],
+  [
+    flag + "V2",
+    flag + "DOUT=" + out,
+    flag + "DSETUP=" + setup,
+    ...(legacy ? [flag + "DLEGACY"] : []),
+    ...(arch === "ia32" ? [flag + "DX86"] : []),
+    join(src, "setup.nsi"),
+  ],
   { stdio: "inherit" },
 );
 const files = [setup];

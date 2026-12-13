@@ -1,6 +1,6 @@
 import { _electron as electron } from "playwright-core";
 import { resolve, join } from "node:path";
-import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { demoPassword } from "./demo.mjs";
@@ -18,8 +18,16 @@ async function start() {
     args: ["--user-data-dir=" + profile, "--disable-gpu", join(build, "app")],
     timeout: 18000,
   });
+  if (process.platform === "linux" && process.env.TEST_STORAGE === "mock") {
+    await instance.evaluate(() => {
+      const storage = process.mainModule.require("electron").safeStorage;
+      storage.encryptString = (v) => Buffer.from(v);
+      storage.decryptString = (b) => b.toString();
+    });
+    console.log("Linux test double for platform storage");
+  }
   page = await instance.firstWindow({ timeout: 15000 });
-  page.setDefaultTimeout(8500);
+  page.setDefaultTimeout(18000);
   page.on("pageerror", (err) => console.error(err.message));
   page.on("console", (msg) => {
     if (msg.type() === "error") console.error(msg.text().slice(0, 200));
@@ -36,6 +44,7 @@ const shot = (name) =>
 async function choose(name, first = false) {
   await instance.evaluate(
     ({ dialog }, file) => {
+      dialog ??= process.mainModule.require("electron").dialog;
       dialog.showOpenDialog = async () => ({
         canceled: false,
         filePaths: [file],
@@ -59,7 +68,7 @@ try {
   await choose("admin", true);
   await page.locator("aside").waitFor();
   console.log("import including input ms", Math.round(performance.now() - t));
-  await instance.close();
+  await stopViewer();
   await start();
   await page.locator('[name="local"]').fill(local);
   await page.locator('[type="submit"]').click();
@@ -69,9 +78,33 @@ try {
   console.log(
     "resident KiB",
     await instance.evaluate(({ app }) =>
-      app.getAppMetrics().reduce((sum, m) => sum + m.memory.workingSetSize, 0),
+      (app ?? process.mainModule.require("electron").app)
+        .getAppMetrics()
+        .reduce((sum, m) => sum + m.memory.workingSetSize, 0),
     ),
   );
+  if (process.env.CHECK_LAYOUT) {
+    for (const [width, height] of [
+      [1024, 768],
+      [1280, 720],
+      [1366, 768],
+      [1920, 1080],
+    ]) {
+      for (const factor of [1, 1.25, 1.5]) {
+        await page.setViewportSize({
+          width: Math.floor(width / factor),
+          height: Math.floor(height / factor),
+        });
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth,
+        );
+        console.log(width, factor, overflow);
+        assert(overflow <= 0);
+        if (factor === 1.5) await shot("dashboard-" + width);
+      }
+    }
+    await page.setViewportSize({ width: 1366, height: 768 });
+  }
   await button("مشتریان").click();
   const query = performance.now();
   await page.getByRole("searchbox").fill("نوری");
@@ -79,6 +112,9 @@ try {
   assert.equal(await page.locator("tbody tr").count(), 1);
   console.log("search ms", Math.round(performance.now() - query));
   await shot("customers");
+  await page.getByText("مینا نوری", { exact: true }).click();
+  await shot("customer");
+  await button("بازگشت").click();
   await button("قراردادها").click();
   await page.locator("select").selectOption("signed");
   assert.equal(await page.locator("tbody tr").count(), 4);
@@ -87,18 +123,44 @@ try {
   await shot("details");
   await button("مشاهده و چاپ سند").click();
   await page.getByText("۱ از ۲", { exact: true }).waitFor();
+  console.log(
+    "PDF working set KiB",
+    await instance.evaluate(({ app }) =>
+      (app ?? process.mainModule.require("electron").app)
+        .getAppMetrics()
+        .reduce((s, v) => s + v.memory.workingSetSize, 0),
+    ),
+  );
+  await shot("pdf-first");
   await button("بعدی").click();
   await button("بزرگ‌تر").click();
   await shot("pdf");
+  const saved = join(profile, "original.pdf");
+  await instance.evaluate(({ dialog }, path) => {
+    dialog ??= process.mainModule.require("electron").dialog;
+    dialog.showMessageBox = async () => ({ response: 1 });
+    dialog.showSaveDialog = async () => ({ filePath: path, canceled: false });
+  }, saved);
+  await button("ذخیره فایل PDF اصلی").click();
+  await page.getByText("فایل اصلی ذخیره شد.").waitFor();
+  if (process.env.EXPECT_PDF)
+    assert.deepEqual(
+      await readFile(saved),
+      await readFile(process.env.EXPECT_PDF),
+    );
   await page.emulateMedia({ media: "print" });
   assert.equal(await page.locator(".paper canvas:visible").count(), 2);
   const printed = await instance.evaluate(async ({ BrowserWindow }) =>
     (
-      await BrowserWindow.getAllWindows()[0].webContents.printToPDF({
-        pageSize: "A3",
-        margins: { top: 0, bottom: 0, right: 0, left: 0 },
-        printBackground: true,
-      })
+      await (
+        BrowserWindow ?? process.mainModule.require("electron").BrowserWindow
+      )
+        .getAllWindows()[0]
+        .webContents.printToPDF({
+          pageSize: "A3",
+          margins: { top: 0, bottom: 0, right: 0, left: 0 },
+          printBackground: true,
+        })
     ).toString("base64"),
   );
   await writeFile(
@@ -118,13 +180,26 @@ try {
   await page.locator('html[data-theme="light"]').waitFor();
   await button("داشبورد").click();
   await shot("light");
-  await button("ورود بستهٔ جدید").click();
+  await button("دریافت بستهٔ جدید").click();
+  if (process.env.EXPECT_PDF) {
+    await choose("refresh");
+    await page.locator(".metrics").waitFor();
+    await button("مشتریان").click();
+    await page.getByRole("searchbox").fill("تهران");
+    await page.getByText("مینا نوری", { exact: true }).waitFor();
+    await button("دریافت بستهٔ جدید").click();
+  }
+  await choose("secretary");
+  await page.getByRole("alert").waitFor();
+  assert.match(await page.getByRole("alert").textContent(), /دیگری/);
+  await button("بازگشت").click();
+  await button("دریافت بستهٔ جدید").click();
   await choose("other-atelier");
   await page.getByRole("alert").waitFor();
   assert.match(await page.getByRole("alert").textContent(), /دیگری/);
   await button("بازگشت").click();
   await button("مالی و گزارش‌ها").waitFor();
-  await button("ورود بستهٔ جدید").click();
+  await button("دریافت بستهٔ جدید").click();
   await choose("reduced-access");
   await page.locator(".metrics").waitFor();
   assert.equal(await button("مالی و گزارش‌ها").count(), 0);
@@ -144,5 +219,15 @@ try {
   }
   process.exitCode = 1;
 } finally {
-  if (instance) await instance.close();
+  if (instance) await stopViewer();
+}
+async function stopViewer() {
+  if (!process.env.LEGACY_TEST) return instance.close();
+  const proc = instance.process();
+  const exit = new Promise((resolve) => proc.once("exit", resolve));
+  await instance.evaluate(() => {
+    const app = process.mainModule.require("electron").app;
+    setTimeout(() => app.quit(), 100);
+  });
+  await exit;
 }

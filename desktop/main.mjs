@@ -14,6 +14,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createPublicKey } from "node:crypto";
 import { InvalidPackage } from "../src/lib/offlinePackage.ts";
 import { Vault } from "./vault.mjs";
+const legacy = Number(process.versions.electron.split(".")[0]) === 22;
 const home = "hekmat://viewer/index.html";
 const root = app.getAppPath();
 app.setName("HEKMAT Atelier Desktop");
@@ -89,7 +90,17 @@ async function start() {
   const prefsPath = join(folder, "preferences.json"),
     attempts = join(folder, "attempts.json");
   const publicKey = createPublicKey(await readFile(join(root, "trust.pem")));
-  vault = new Vault(folder, safeStorage, publicKey);
+  if (process.platform === "win32" && !safeStorage.isEncryptionAvailable())
+    throw Error();
+  const protection = legacy
+    ? {
+        encryptStringAsync: async (value) => safeStorage.encryptString(value),
+        decryptStringAsync: async (bytes) => ({
+          result: safeStorage.decryptString(bytes),
+        }),
+      }
+    : safeStorage;
+  vault = new Vault(folder, protection, publicKey);
   await vault.init();
   const stored = await loadJSON(prefsPath, null);
   if (valid(stored)) prefs = stored;
@@ -107,7 +118,7 @@ async function start() {
     ".png": "image/png",
     ".wasm": "application/wasm",
   };
-  ses.protocol.handle("hekmat", async (request) => {
+  const serve = async (request) => {
     const url = new URL(request.url),
       file = url.pathname.slice(1);
     if (
@@ -116,8 +127,11 @@ async function start() {
       !assets.has(file) ||
       request.method !== "GET"
     )
-      return new Response(null, { status: 404 });
-    return new Response(await readFile(join(root, "ui", file)), {
+      return { statusCode: 404, data: Buffer.alloc(0) };
+    return {
+      statusCode: 200,
+      data: await readFile(join(root, "ui", file)),
+      mimeType: mime[extname(file)] || "application/octet-stream",
       headers: {
         "Content-Type": mime[extname(file)] || "application/octet-stream",
         "Cache-Control": "no-store",
@@ -125,8 +139,17 @@ async function start() {
         "Content-Security-Policy":
           "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       },
+    };
+  };
+  if (legacy)
+    ses.protocol.registerBufferProtocol("hekmat", (req, callback) => {
+      serve(req).then(callback, () => callback({ error: -6 }));
     });
-  });
+  else
+    ses.protocol.handle("hekmat", async (req) => {
+      const r = await serve(req);
+      return new Response(r.data, { headers: r.headers, status: r.statusCode });
+    });
   ses.webRequest.onBeforeRequest((d, cb) =>
     cb({
       cancel:
@@ -143,8 +166,8 @@ async function start() {
     title: "حکمت آتلیه — نسخه آفلاین",
     width: 1380,
     height: 880,
-    minWidth: 850,
-    minHeight: 620,
+    minWidth: 620,
+    minHeight: 435,
     backgroundColor: "#080809",
     show: false,
     webPreferences: {
@@ -264,6 +287,39 @@ async function start() {
       );
       if (!doc) throw Error();
       return Buffer.from(doc.bytes, "base64");
+    },
+    savePdf: async (kind, id) => {
+      const doc = vault.active?.pdfs.find(
+        (d) => d.id === id && d.kind === kind,
+      );
+      if (!doc) throw Error();
+      const age = epoch;
+      const consent = await dialog.showMessageBox(win, {
+        type: "warning",
+        message:
+          "فایل اصلی خارج از فضای رمزگذاری‌شدهٔ برنامه ذخیره می‌شود. از فایل و نسخه‌های کپی آن محافظت کنید.",
+        buttons: ["انصراف", "ذخیره فایل PDF اصلی"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (consent.response !== 1 || age !== epoch) return false;
+      const { filePath, canceled } = await dialog.showSaveDialog(win, {
+        defaultPath: "Hekmat-" + id + ".pdf",
+        filters: [{ name: "PDF", extensions: ["pdf"] }],
+        properties: ["dontAddToRecent"],
+      });
+      if (canceled || age !== epoch || !filePath) return false;
+      if (
+        extname(filePath).toLowerCase() !== ".pdf" ||
+        filePath.startsWith("\\\\") ||
+        filePath.slice(2).includes(":")
+      )
+        throw Error();
+      await writeFile(filePath, Buffer.from(doc.bytes, "base64"), {
+        flag: "wx",
+        mode: 0o600,
+      });
+      return true;
     },
     print: async (kind, id, width, height) => {
       if (

@@ -64,7 +64,7 @@ const projects =
 const scope = " ($1::uuid[] IS NULL OR p.project_id=ANY($1)) ";
 const visible = " c.status IN ('draft','signed') ";
 const queries: Record<Module, string> = {
-  customers: `SELECT DISTINCT u.id,u.name title,u.mobile,u.phone,u.address,u.city ${projects}
+  customers: `SELECT DISTINCT u.id,u.name title,u.mobile,u.phone,u.address,u.city,sc.notes ${projects}
  JOIN studio_customers sc ON sc.id=p.studio_customer_id JOIN customers u ON u.id=sc.customer_id WHERE ${scope} AND ${visible}`,
   contracts: `SELECT c.id,c.contract_number title,sc.customer_id "customerId",c.contract_date date,c.status,c.official_serial serial,
  c.program_date program,c.delivery_commitment_date delivery,c.execution_location location,c.notes,
@@ -101,7 +101,7 @@ const queries: Record<Module, string> = {
     'SELECT r.id,e.title,r.reserved_from date,r.reserved_to "end",r.status FROM equipment_reservations r JOIN studio_equipment e ON e.id=r.equipment_id',
   services: "SELECT id,name title,kind category FROM studio_catalog",
   visits:
-    "SELECT id,title,visit_date date,customer_name person,status FROM studio_daily_visits",
+    'SELECT id,title,visit_date date,customer_name person,status,customer_id "customerId",notes FROM studio_daily_visits',
   reminders:
     "SELECT id,notification_type title,scheduled_for date,status FROM studio_notifications WHERE archived_at IS NULL",
 };
@@ -159,9 +159,42 @@ async function readOnly<T>(fn: (client: PoolClient) => Promise<T>) {
 export function exportOptions() {
   return readOnly(async (client) => {
     const { actor, atelierName } = await authorized(client);
+    const latest = (
+      await client.query(
+        "SELECT max(created_at) AS time FROM audit_logs WHERE actor_employee_id=$1 AND action='OFFLINE_EXPORT'",
+        [actor.employeeId],
+      )
+    ).rows[0].time;
+    const downloads = [
+      "Windows10-11-x64",
+      "Windows7-x64",
+      "Windows7-x86",
+    ].flatMap((edition, i) => {
+      const url =
+        process.env[
+          [
+            "HEKMAT_APPROVED_MODERN",
+            "HEKMAT_APPROVED_LEGACY64",
+            "HEKMAT_APPROVED_LEGACY32",
+          ][i]
+        ];
+      if (!url || !/^https:\/\//.test(url)) return [];
+      const parsed = new URL(url);
+      if (
+        parsed.username ||
+        parsed.password ||
+        parsed.search ||
+        parsed.hash ||
+        parsed.protocol !== "https:"
+      )
+        return [];
+      return [{ edition, url: parsed.href }];
+    });
     return {
       atelierName,
       userName: actor.employeeName,
+      latest,
+      downloads,
       modules: allowed(actor),
       pdfs: !!process.env.HEKMAT_OFFLINE_PDF_ARCHIVE,
     };
