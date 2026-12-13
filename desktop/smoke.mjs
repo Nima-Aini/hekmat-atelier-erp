@@ -15,7 +15,12 @@ async function start() {
   const t = performance.now();
   instance = await electron.launch({
     executablePath: process.env.ELECTRON_TEST_BINARY,
-    args: ["--user-data-dir=" + profile, "--disable-gpu", join(build, "app")],
+    args: [
+      "--user-data-dir=" + profile,
+      "--disable-gpu",
+      join(build, "app"),
+      "--synthetic",
+    ],
     timeout: 18000,
   });
   if (process.platform === "linux" && process.env.TEST_STORAGE === "mock") {
@@ -182,8 +187,17 @@ try {
   await shot("light");
   await button("دریافت بستهٔ جدید").click();
   if (process.env.EXPECT_PDF) {
+    await page.locator('[name="keep"]').check();
     await choose("refresh");
     await page.locator(".metrics").waitFor();
+    const selector = page
+      .locator("label:has(select)")
+      .filter({ hasText: "بایگانی فعال" })
+      .locator("select");
+    assert.equal(await selector.locator("option").count(), 2);
+    await selector.selectOption({ index: 1 });
+    await shot("archive");
+    await selector.selectOption({ index: 0 });
     await button("مشتریان").click();
     await page.getByRole("searchbox").fill("تهران");
     await page.getByText("مینا نوری", { exact: true }).waitFor();

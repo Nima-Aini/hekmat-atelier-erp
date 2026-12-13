@@ -168,7 +168,12 @@ function Gate({ mode, onDone, cancel }) {
     setError("");
     try {
       const next = importing
-        ? await api.import(inputs.get("package"), inputs.get("local") || "")
+        ? await api.import(
+            inputs.get("package"),
+            inputs.get("local") || "",
+            inputs.has("keep"),
+            inputs.get("label") || "",
+          )
         : await api.unlock(inputs.get("local"));
       if (next) onDone(next, importing);
     } catch (err) {
@@ -208,7 +213,7 @@ function Gate({ mode, onDone, cancel }) {
           {first
             ? "برای مشاهدهٔ اطلاعات بدون اینترنت، از منوی «نسخه ویندوز» در سایت، بستهٔ آتلیه را دریافت کنید."
             : importing
-              ? "بستهٔ جدید جایگزین همهٔ اطلاعات فعلی همین آتلیه و کاربر می‌شود."
+              ? "در صورت تغییر دسترسی یا بخش‌های انتخابی، همهٔ بایگانی‌های قبلی از برنامه حذف می‌شوند. بدون تیک زیر فقط بایگانی انتخابی جایگزین می‌شود."
               : "برای مشاهدهٔ اطلاعات ذخیره‌شده، رمز محلی این دستگاه را وارد کنید."}
         </p>
         {importing && (
@@ -227,6 +232,16 @@ function Gate({ mode, onDone, cancel }) {
               <FolderOpen size={19} />
               {file || "انتخاب بستهٔ .hekmat"}
             </button>
+            <label>
+              نام بایگانی (اختیاری)
+              <input name="label" maxLength={60} />
+            </label>
+            {!first && (
+              <label>
+                <input type="checkbox" name="keep" /> نگهداری بایگانی قبلی و
+                افزودن جداگانه
+              </label>
+            )}
             {password("package", "رمز بسته")}
           </>
         )}
@@ -881,6 +896,27 @@ function App() {
             <h1>{k === "dashboard" ? "سلام، " + s.userName : names[k]}</h1>
             {k === "dashboard" && (
               <>
+                {s.archives.length > 0 && (
+                  <label>
+                    بایگانی فعال{" "}
+                    <select
+                      value={s.id}
+                      onChange={async (e) => {
+                        try {
+                          done(await api.select(e.target.value), false);
+                        } catch (err) {
+                          setNotice(err.message);
+                        }
+                      }}
+                    >
+                      {s.archives.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label} · {when(a.time)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <p>مرور قراردادها، برنامه‌ها و اطلاعات مجاز {s.atelierName}</p>
                 <button className="primary update" onClick={() => go("import")}>
                   <FileDown size={16} />

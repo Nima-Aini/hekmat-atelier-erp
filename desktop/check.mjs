@@ -106,6 +106,7 @@ test("atomic local replacement, lock, upgrade, identity and access reduction", a
   await writeFile(vault.temp, "simulate exclusive file conflict");
   await assert.rejects(vault.importFile(file, password, ""));
   assert.deepEqual(await readFile(vault.path), good);
+  await rm(vault.temp, { force: true });
   await vault.importFile(file, password, "");
   vault.lock();
   await vault.unlock(local);
@@ -129,4 +130,63 @@ test("atomic local replacement, lock, upgrade, identity and access reduction", a
   await bound.unlock(local);
   await bound.erase();
   assert(!(await vault.exists()));
+});
+import { sign as attest, randomUUID } from "node:crypto";
+import { spki, wrap, enrolled } from "../src/lib/offlineTrust.ts";
+test("enrollment, isolated archives, restart, rollback and changed project rights", async (t) => {
+  const root = generateKeyPairSync("ed25519");
+  const body = Buffer.concat([
+    Buffer.from("HEKROOT1" + admin.atelier),
+    spki(publicKey),
+  ]);
+  const cert = Buffer.concat([body, attest(null, body, root.privateKey)]);
+  const folder = await mkdtemp(join(tmpdir(), "archive-test-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = join(folder, "new.hekmat"),
+    local = "independent device password";
+  const storage = {
+    encryptStringAsync: async (s) => Buffer.from(s),
+    decryptStringAsync: async (b) => ({ result: b.toString() }),
+  };
+  const v = new Vault(folder, storage, root.publicKey, "platform");
+  await v.init();
+  const make = async (i, access = "a", atelier = admin.atelier) =>
+    wrap(
+      cert,
+      await sign({
+        ...admin,
+        id: randomUUID(),
+        atelier,
+        access: access.repeat(64),
+        time: new Date(Date.parse(admin.time) + i).toISOString(),
+      }),
+    );
+  const first = await make(1);
+  await assert.rejects(enrolled(first, password, publicKey));
+  await assert.rejects(
+    enrolled(await make(2, "a", "other"), password, root.publicKey),
+  );
+  const bad = Buffer.from(first);
+  bad[14] ^= 1;
+  await assert.rejects(enrolled(bad, password, root.publicKey));
+  const load = async (b) => {
+    await writeFile(file, b);
+    await v.importFile(file, password, local, true, "نمونه");
+  };
+  await load(first);
+  const original = v.active.id;
+  for (let i = 2; i <= 32; i++) await load(await make(i));
+  assert.equal(v.archives.length, 32);
+  await assert.rejects(load(await make(33)));
+  v.lock();
+  await v.unlock(local);
+  await v.select(original);
+  assert.equal(v.active.id, original);
+  await assert.rejects(load(await make(12)));
+  await load(await make(34, "b"));
+  assert.equal(v.archives.length, 1);
+  v.lock();
+  await v.unlock(local);
+  await assert.rejects(v.select(original));
+  await assert.rejects(load(first));
 });

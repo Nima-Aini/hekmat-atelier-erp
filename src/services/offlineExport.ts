@@ -1,3 +1,4 @@
+import { certificate, wrap } from "@/lib/offlineTrust";
 import { createPublicKey, createPrivateKey, randomUUID } from "node:crypto";
 import { stat, open, readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -194,6 +195,14 @@ export function exportOptions() {
       "Windows7-x64",
       "Windows7-x86",
     ].flatMap((edition, i) => {
+      if (i > 0 && process.env.HEKMAT_LEGACY_ACCEPTED !== "true") return [];
+      if (
+        process.env.HEKMAT_INSTALLER_DIR &&
+        /^[a-f0-9]{64}$/.test(process.env["HEKMAT_SHA_" + i] || "")
+      )
+        return [
+          { edition, url: "/api/atelier/offline/download?edition=" + edition },
+        ];
       const url =
         process.env[
           [
@@ -453,7 +462,36 @@ export async function collect(
   }
   if (serials && !data.contracts?.length)
     throw new ApiError(422, "قرارداد مجازی در این بازه پیدا نشد.");
-  return { data, count, bytes };
+  // Include row visibility independently of the selected serial range.
+  const bindings = admin
+    ? []
+    : (
+        await client.query(
+          `
+    SELECT
+    md5(string_agg(p.id::text||p.project_id::text||p.studio_customer_id::text,',' ORDER BY p.id)) projects,
+    (SELECT md5(string_agg(c.id::text||c.studio_project_id::text,',' ORDER BY c.id)) FROM studio_contracts c) contracts,
+    (SELECT md5(string_agg(e.id::text||coalesce(e.owner_employee_id::text,'')||coalesce(e.studio_project_id::text,''),',' ORDER BY e.id)) FROM studio_calendar_events e) events,
+    (SELECT md5(string_agg(v.id::text,',' ORDER BY v.id)) FROM (${queries.reservations}) v) reservations
+    FROM studio_projects p WHERE p.project_id=ANY($3::uuid[])`,
+          [
+            actor.permissions.has("studio.reservations.view_all"),
+            actor.employeeId,
+            assignments.map((a) => a.project_id),
+          ],
+        )
+      ).rows;
+  const access = digest(
+    Buffer.from(
+      JSON.stringify([
+        [...actor.permissions].sort(),
+        assignments.map((a) => JSON.stringify(a)).sort(),
+        bindings,
+        process.env.HEKMAT_ACCESS_EPOCH || "1",
+      ]),
+    ),
+  );
+  return { data, count, bytes, access };
 }
 export async function verifiedSigner(path: string) {
   const invalid = () => new ApiError(503, "تنظیمات امضای عملیاتی تأیید نشد.");
@@ -489,7 +527,7 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
       const time = (
         await client.query("SELECT transaction_timestamp() AS ts")
       ).rows[0].ts.toISOString();
-      const { data, bytes } = await collect(
+      const { data, bytes, access } = await collect(
         client,
         actor,
         input.modules,
@@ -510,6 +548,7 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
           )
         : [];
       return {
+        access,
         version: 1 as const,
         reader: 1 as const,
         id: randomUUID(),
@@ -528,7 +567,17 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
     const keyFile = process.env.HEKMAT_OFFLINE_SIGNING_KEY_FILE;
     if (!keyFile) throw new ApiError(503, "کلید امضای خروجی تنظیم نشده است.");
     const signer = await verifiedSigner(keyFile);
-    const result = await seal(snapshot, input.password, signer);
+    const root = createPublicKey(
+      await readFile(process.env.HEKMAT_ROOT_PUBLIC_FILE!),
+    );
+    const cert = await readFile(process.env.HEKMAT_TENANT_CERT!);
+    const identity = certificate(cert, root);
+    if (
+      identity.atelier !== snapshot.atelier ||
+      identity.tenant !== process.env.HEKMAT_OFFLINE_FINGERPRINT
+    )
+      throw forbidden();
+    const result = wrap(cert, await seal(snapshot, input.password, signer));
     await pool.query(
       "INSERT INTO audit_logs(action,entity_type,entity_id,actor_employee_id,details) VALUES('OFFLINE_EXPORT','offline_package',$1,$2,$3::jsonb)",
       [

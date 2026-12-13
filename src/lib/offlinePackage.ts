@@ -35,9 +35,12 @@ function validDate(v: string) {
   );
 }
 export function checkSnapshot(s: Snapshot) {
+  if (s?.access !== undefined)
+    check(typeof s.access === "string" && /^[a-f0-9]{64}$/.test(s.access));
   exact(
     s,
     "version reader id atelier atelierName user userName time scope reports data pdfs" +
+      (s?.access !== undefined ? " access" : "") +
       (s?.serials !== undefined ? " serials" : ""),
   );
   check(

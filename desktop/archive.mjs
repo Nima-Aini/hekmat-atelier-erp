@@ -6,6 +6,8 @@ import { renderOfficialContract } from "../src/lib/officialContractPrint.ts";
 import { readOfficialTemplate } from "../src/services/studio/officialTemplate.ts";
 import { digest } from "../src/lib/offlinePackage.ts";
 import {
+  readdir,
+  statfs,
   readFile,
   mkdir,
   writeFile,
@@ -63,6 +65,28 @@ export async function publish(browser) {
     }
     if (!Array.isArray(index) || index.some((d) => d.atelier !== atelier))
       throw Error();
+    const quota = Number(process.env.HEKMAT_ARCHIVE_MIB || 1024) * 1048576;
+    if (!Number.isSafeInteger(quota) || quota < 16 * 1048576) throw Error();
+    let used = 0;
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) throw Error();
+      const p = join(dir, entry.name);
+      if (/^[a-f0-9-]{36}\.tmp$/.test(entry.name)) {
+        await unlink(p);
+        continue;
+      }
+      used += (await stat(p)).size;
+    }
+    const capacity = async (extra) => {
+      const disk = await statfs(dir);
+      if (
+        used + extra + 1048576 > quota ||
+        disk.bavail * disk.bsize < 2147483648 + extra
+      )
+        throw Error("Archive capacity");
+    };
+    console.log(JSON.stringify({ used, quota, warning: used >= quota * 0.8 }));
+    await capacity(0);
     const templates = (await readOfficialTemplate()).map((b) =>
       b.toString("base64"),
     );
@@ -134,6 +158,8 @@ export async function publish(browser) {
           timeout: 15000,
         });
         if (bytes.length > 8388608 || bytes.length < 150000) throw Error();
+        await capacity(bytes.length);
+        used += bytes.length;
         const sha256 = digest(bytes),
           file = join(dir, sha256 + ".pdf"),
           temp = join(dir, randomUUID() + ".tmp");
@@ -168,7 +194,14 @@ export async function publish(browser) {
       { flag: "wx", mode: 0o600 },
     );
     await rename(pending, cursor);
-    console.log("Archived", count);
+    console.log(
+      JSON.stringify({
+        archived: count,
+        used,
+        peakKiB: process.resourceUsage().maxRSS,
+        cpu: process.cpuUsage(),
+      }),
+    );
   } finally {
     db.release(true);
   }

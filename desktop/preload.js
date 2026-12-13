@@ -4,6 +4,7 @@ for (const name of [
   "state",
   "choose",
   "import",
+  "select",
   "unlock",
   "prefs",
   "erase",

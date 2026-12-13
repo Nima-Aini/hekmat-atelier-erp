@@ -43,13 +43,13 @@ jobs:
           $env:MAKENSIS = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (!(Test-Path $env:MAKENSIS)) { choco install nsis --version=3.11 -y }
           if (!(Test-Path $env:MAKENSIS)) { throw "NSIS unavailable" }
-          node --import tsx desktop/build.mjs "$env:RUNNER_TEMP/hekmat" --demo ${{ matrix.flags }}
+          node --import tsx desktop/build.mjs "$env:RUNNER_TEMP/hekmat" --demo --common ${{ matrix.flags }}
       - name: Exercise Windows protection and UI in disposable profile
         shell: pwsh
         run: |
           $out = "$env:RUNNER_TEMP\hekmat"
           $runtime = "$env:RUNNER_TEMP\ui-runtime"
-          $data = "$env:APPDATA\HEKMAT Atelier Desktop\offline"
+          $data = "$env:APPDATA\HEKMAT Atelier Desktop\trial-03"
           if (Test-Path $data) { throw "Expected a clean runner" }
           New-Item -ItemType Directory -Path $runtime | Out-Null
           tar -xf "$out\electron.zip" -C $runtime
@@ -63,7 +63,7 @@ jobs:
           $out = "$env:RUNNER_TEMP\hekmat"
           $installer = "$out\Hekmat-Atelier-Setup-Windows10-11-x64.exe"
           $appDir = "$env:LOCALAPPDATA\Programs\HEKMAT Atelier Desktop"
-          $snapshot = "$env:APPDATA\HEKMAT Atelier Desktop\offline\snapshot.v1"
+          $snapshot = "$env:APPDATA\HEKMAT Atelier Desktop\trial-03\snapshot.v1"
           $before = (Get-FileHash $snapshot).Hash
           function Install-HekmatDemo {
             $setup = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
@@ -72,7 +72,7 @@ jobs:
             if ((Get-FileHash $snapshot).Hash -ne $before) { throw "Snapshot changed" }
           }
           Install-HekmatDemo
-          $process = Start-Process "$appDir\Hekmat.exe" -PassThru
+          $process = Start-Process "$appDir\Hekmat.exe" -ArgumentList "--synthetic" -PassThru
           Start-Sleep -Seconds 8
           $process.Refresh()
           if ($process.HasExited) { throw "Premature exit" }

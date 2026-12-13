@@ -21,6 +21,7 @@ export type Pdf = {
   bytes: string;
 };
 export type Snapshot = {
+  access?: string;
   version: 1;
   reader: 1;
   serials?: string;

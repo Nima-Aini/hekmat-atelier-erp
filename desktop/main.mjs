@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   app,
   BrowserWindow,
@@ -71,7 +72,11 @@ function trusted(event) {
 function view() {
   if (!vault.active) return null;
   const { pdfs, ...s } = vault.active;
-  return { ...s, pdfs: pdfs.map(({ kind, id }) => ({ kind, id })) };
+  return {
+    ...s,
+    archives: vault.archives,
+    pdfs: pdfs.map(({ kind, id }) => ({ kind, id })),
+  };
 }
 async function loadJSON(file, fallback) {
   try {
@@ -81,15 +86,53 @@ async function loadJSON(file, fallback) {
   }
 }
 async function start() {
+  const common = HEKMAT_PROFILE === "platform";
+  const synthetic = common && process.argv.includes("--synthetic");
+  const platform = common && !synthetic;
   const folder = join(
     process.platform === "win32"
       ? join(app.getPath("appData"), app.getName())
       : app.getPath("userData"),
-    HEKMAT_PROFILE,
+    synthetic ? "trial-03" : HEKMAT_PROFILE,
   );
   const prefsPath = join(folder, "preferences.json"),
     attempts = join(folder, "attempts.json");
-  const publicKey = createPublicKey(await readFile(join(root, "trust.pem")));
+  const trial = createPublicKey(await readFile(join(root, "trust.pem")));
+  let publicKey = trial;
+  if (platform) {
+    try {
+      const result = execFileSync(
+        join(process.env.SystemRoot, "System32", "reg.exe"),
+        [
+          "query",
+          "HKLM\\SOFTWARE\\HEKMAT\\Offline",
+          "/v",
+          "PlatformRoot",
+          ...(process.arch === "x64" || process.env.PROCESSOR_ARCHITEW6432
+            ? ["/reg:64"]
+            : []),
+        ],
+        { encoding: "utf8", windowsHide: true, timeout: 5000 },
+      );
+      const der = Buffer.from(
+        result.match(/PlatformRoot\s+REG_SZ\s+(\S+)/i)[1],
+        "base64",
+      );
+      publicKey = createPublicKey({ key: der, type: "spki", format: "der" });
+      if (
+        publicKey.asymmetricKeyType !== "ed25519" ||
+        der.equals(trial.export({ format: "der", type: "spki" }))
+      )
+        throw Error();
+    } catch {
+      dialog.showErrorBox(
+        "حکمت آتلیه",
+        "مدیر دستگاه باید کلید عمومی پلتفرم را ثبت کند. برای اطلاعات ساختگی، HEKMAT Synthetic را از منوی شروع باز کنید.",
+      );
+      app.quit();
+      return;
+    }
+  }
   if (process.platform === "win32" && !safeStorage.isEncryptionAvailable())
     throw Error();
   const protection = legacy
@@ -104,7 +147,7 @@ async function start() {
     folder,
     protection,
     publicKey,
-    HEKMAT_PROFILE !== "offline",
+    platform ? "platform" : !synthetic && HEKMAT_PROFILE !== "offline",
   );
   await vault.init();
   const stored = await loadJSON(prefsPath, null);
@@ -233,7 +276,11 @@ async function start() {
       selected = file;
       return basename(selected);
     },
-    import: async (password, local) => {
+    select: async (id) => {
+      await vault.select(id);
+      return view();
+    },
+    import: async (password, local, keep, label) => {
       if (
         !selected ||
         typeof password !== "string" ||
@@ -242,7 +289,7 @@ async function start() {
         throw new InvalidPackage("بسته و رمز آن را وارد کنید.");
       if (!vault.active && password === local)
         throw new InvalidPackage("برای این دستگاه رمز دیگری انتخاب کنید.");
-      await vault.importFile(selected, password, local);
+      await vault.importFile(selected, password, local, keep, label);
       selected = null;
       last = Date.now();
       return view();
@@ -276,7 +323,8 @@ async function start() {
       const result = await dialog.showMessageBox(win, {
         type: "warning",
         message: "اطلاعات آفلاین این حساب از رایانه پاک شود؟",
-        detail: "برای بازیابی، فایل بسته و رمز آن لازم است.",
+        detail:
+          "همهٔ بایگانی‌های این حساب پاک می‌شوند. برای بازیابی، فایل بسته و رمز آن لازم است.",
         buttons: ["انصراف", "پاک کردن اطلاعات محلی"],
         defaultId: 0,
         cancelId: 0,
