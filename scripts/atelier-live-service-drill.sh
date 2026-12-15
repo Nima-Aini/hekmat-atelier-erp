@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Run only on a disposable GitHub runner.
+set -euo pipefail
+umask 077
+[[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true ]]
+sudo bash scripts/bootstrap-atelier-postgres.sh --apply
+sudo install -d -m 0700 /etc/hekmat-atelier-live
+platform_secret=$(openssl rand -hex 32)
+legacy_secret=$(openssl rand -hex 32)
+legacy_password=$(openssl rand -hex 24)
+printf '%s\n' "$platform_secret" | sudo "$(command -v node)" --import tsx scripts/atelier-platform-admin-config.ts fixture-platform /etc/hekmat-atelier-live/platform.env
+printf 'DATABASE_URL=%s\nPLATFORM_ADOPT_LEGACY=true\n' "$DATABASE_URL" | sudo tee -a /etc/hekmat-atelier-live/platform.env >/dev/null
+printf 'ATELIER_PROVISION_LEGACY_DATABASE=atelier_live_ci\n' | sudo sh -c 'umask 077; cat > /etc/hekmat-atelier-live/operator-scope.env'
+legacy_data=$(mktemp -d)
+mkdir -m 0700 "$legacy_data/backups"
+cp -R .next/static .next/standalone/.next/static
+cp -R public .next/standalone/public
+NODE_ENV=production HOSTNAME=127.0.0.1 PORT=35790 \
+  AUTH_SECRET="$legacy_secret" INITIAL_ADMIN_USERNAME=fixture-legacy INITIAL_ADMIN_PASSWORD="$legacy_password" \
+  BACKUP_STORAGE_DRIVER=local BACKUP_LOCAL_PATH="$legacy_data/backups" \
+  node .next/standalone/server.js > "$legacy_data/server.log" 2>&1 &
+legacy_pid=$!
+trap 'kill "$legacy_pid" 2>/dev/null || true' EXIT
+for (( attempt=0; attempt<60; attempt++ )); do
+  curl -fsS --max-time 2 http://127.0.0.1:35790/api/readiness -o /dev/null 2>/dev/null && break
+  sleep 1
+done
+sudo env "PATH=$PATH" bash scripts/install-atelier-services.sh --install "$PWD" 35790
+gateway_port=$(sudo awk -F= '/^ATELIER_GATEWAY_PORT=/{print $2}' /etc/hekmat-atelier-live/ports.env)
+if ! CI_GATEWAY_PORT="$gateway_port" CI_PLATFORM_PASSWORD="$platform_secret" CI_LEGACY_PASSWORD="$legacy_password" \
+  node scripts/atelier-live-service-drill.mjs; then
+  sudo journalctl -u hekmat-atelier-operator.service -u 'hekmat-atelier-runtime@*.service' --no-pager -n 55 |
+    sed -E 's#postgres(ql)?://[^[:space:]"]+#postgresql://[REDACTED]#g'
+  exit 1
+fi
+sudo -u hekmat-at-web test ! -r /etc/hekmat-atelier-postgres/operator.env
+sudo -u hekmat-at-web test ! -r /var/lib/hekmat-atelier-live/slots/1/workspace.json
+sudo -u hekmat-at-s2 test ! -r /var/lib/hekmat-atelier-live/slots/1/workspace.json
+sudo -u hekmat-at-s2 test ! -r /var/lib/hekmat-atelier-slot-1/drill-alpha/backups
+sudo systemctl show hekmat-atelier-runtime@1.service hekmat-atelier-runtime@2.service -p CPUUsageNSec -p MemoryCurrent

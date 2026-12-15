@@ -1,317 +1,265 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from "react";
-import { NeonBadge } from "@/components/ui/NeonBadge";
-import { Database, Download, RefreshCw, Plus, UploadCloud, RotateCcw, AlertTriangle, CheckCircle2 } from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { Database, Download, ShieldCheck, Upload } from "lucide-react";
 import { toJalaliDate } from "@/lib/dateUtils";
 
-export const BackupView: React.FC = () => {
-  const [backups, setBackups] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
-  const [restoring, setRestoring] = useState(false);
-  const [selectedBackupForRestore, setSelectedBackupForRestore] = useState<any | null>(null);
-  const [restoreFile, setRestoreFile] = useState<File | null>(null);
-  const [restoreStats, setRestoreStats] = useState<any | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const safeFetchJson = async (url: string, options?: RequestInit) => {
-    try {
-      const res = await fetch(url, options);
-      const text = await res.text();
-      let data: any = {};
-      try {
-        data = text ? JSON.parse(text) : {};
-      } catch {
-        if (!res.ok) {
-          throw new Error(`خطای سرور (${res.status}): لطفا مجددا تلاش فرمایید.`);
-        }
-        throw new Error("پاسخ سرور در قالب استاندارد نیست.");
-      }
-      return data;
-    } catch (err: any) {
-      throw err;
-    }
-  };
-
-  const fetchBackups = async () => {
-    setLoading(true);
-    try {
-      const data = await safeFetchJson("/api/backups");
-      if (data && data.success) {
-        setBackups(data.backups || []);
-      }
-    } catch (err) {
-      console.warn("Notice fetching backups:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchBackups();
-  }, []);
-
-  const handleCreateBackup = async () => {
-    setCreating(true);
-    try {
-      const data = await safeFetchJson("/api/backups", { method: "POST" });
-      if (data && data.success) {
-        await fetchBackups();
-        alert("پشتیبان‌گیری کامل دیتابیس با هش Checksum اختصاصی با موفقیت انجام و ثبت شد.");
-      } else {
-        alert(data?.error || "خطا در ایجاد پشتیبان");
-      }
-    } catch (err: any) {
-      alert(err.message || "خطا در سیستم پشتیبان‌گیری");
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const handleRestoreFromId = async (backupId: string) => {
-    setRestoring(true);
-    setRestoreStats(null);
-    try {
-      const data = await safeFetchJson(`/api/backups/${backupId}/restore`, {
-        method: "POST",
-      });
-
-      if (data && data.success) {
-        setRestoreStats(data.restoredStats);
-        setSelectedBackupForRestore(null);
-        alert("بازیابی دیتابیس با موفقیت کامل انجام شد.");
-      } else {
-        alert(data?.error || "خطا در بازیابی پشتیبان");
-      }
-    } catch (err: any) {
-      alert(err.message || "خطا در برقراری ارتباط با سرور");
-    } finally {
-      setRestoring(false);
-    }
-  };
-
-  const handleUploadAndRestore = async (file: File) => {
-    setRestoring(true);
-    setRestoreStats(null);
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const data = await safeFetchJson("/api/backups/restore", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (data && data.success) {
-        setRestoreStats(data.restoredStats);
-        setRestoreFile(null);
-        if (fileInputRef.current) fileInputRef.current.value = "";
-        await fetchBackups();
-        alert("فایل پشتیبان با موفقیت بر روی دیتابیس بازیابی شد.");
-      } else {
-        alert(data?.error || "خطا در بازیابی فایل پشتیبان");
-      }
-    } catch (err: any) {
-      alert(err.message || "خطا در بارگذاری یا بازگردانی فایل");
-    } finally {
-      setRestoring(false);
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="text-xl font-bold text-white flex items-center gap-2">
-            <Database className="h-6 w-6 text-blue-400" />
-            سیستم پشتیبان‌گیری و بازیابی دیتابیس (Backup & Restore)
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            تهیه پشتیبان جامع با هش اختصاصی Checksum و امکان بازیابی کامل دیتابیس از فایل یا نسخه‌های پیشین
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3 flex-wrap">
-          {/* Upload File Input */}
-          <input
-            type="file"
-            ref={fileInputRef}
-            accept=".json"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) {
-                setRestoreFile(file);
-              }
-            }}
-          />
-
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            disabled={restoring}
-            className="flex items-center gap-2 rounded-xl bg-purple-600/20 border border-purple-500/30 px-4 py-2 text-xs font-semibold text-purple-300 hover:bg-purple-600/30 transition-all"
-          >
-            <UploadCloud className="h-4 w-4" />
-            آپلود و بازیابی فایل JSON
-          </button>
-
-          <button
-            onClick={handleCreateBackup}
-            disabled={creating}
-            className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-blue-600/30 hover:bg-blue-500 transition-all"
-          >
-            {creating ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-            ایجاد پشتیبان جدید (JSON Snapshot)
-          </button>
-        </div>
-      </div>
-
-      {/* Restore Status Alert */}
-      {restoreStats && (
-        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/30 p-4 text-emerald-300 flex items-start gap-3">
-          <CheckCircle2 className="h-5 w-5 shrink-0 mt-0.5 text-emerald-400" />
-          <div className="text-xs space-y-1">
-            <p className="font-bold text-emerald-200">عملیات بازیابی دیتابیس با موفقیت کامل به پایان رسید.</p>
-            <p className="text-slate-300">
-              تعداد جداول بازیابی شده: <b className="text-white font-mono">{Object.keys(restoreStats).length}</b> جدول
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* File Upload Confirmation Modal */}
-      {restoreFile && (
-        <div role="dialog" aria-modal="true" className="app-modal fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-2xl bg-slate-950 border border-red-500/40 p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center gap-3 text-amber-400">
-              <AlertTriangle className="h-6 w-6" />
-              <h3 className="font-bold text-white text-base">تایید بازیابی فایل پشتیبان</h3>
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              شما در حال بازیابی دیتابیس از فایل <span className="font-mono text-amber-300 font-bold">{restoreFile.name}</span> هستید.
-              این عملیات کلیه اطلاعات فعلی را با داده‌های این فایل پشتیبان جایگزین خواهد کرد. آیا مطمئن هستید؟
-            </p>
-            <div className="flex justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setRestoreFile(null);
-                  if (fileInputRef.current) fileInputRef.current.value = "";
-                }}
-                className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-300 hover:bg-slate-700"
-              >
-                انصراف
-              </button>
-              <button
-                type="button"
-                disabled={restoring}
-                onClick={() => handleUploadAndRestore(restoreFile)}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600 text-xs font-bold text-white hover:bg-red-500"
-              >
-                {restoring ? <RefreshCw className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
-                بله، بازیابی کن
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Backup Item Restore Confirmation Modal */}
-      {selectedBackupForRestore && (
-        <div role="dialog" aria-modal="true" className="app-modal fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-2xl bg-slate-950 border border-amber-500/40 p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center gap-3 text-amber-400">
-              <AlertTriangle className="h-6 w-6" />
-              <h3 className="font-bold text-white text-base">تایید بازگردانی نسخه پشتیبان</h3>
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              آیا از بازگردانی نسخه <span className="font-mono text-amber-300 font-bold">{selectedBackupForRestore.filename}</span> به تاریخ{" "}
-              {toJalaliDate(selectedBackupForRestore.createdAt, { showTime: true })} اطمینان دارید؟
-            </p>
-            <div className="flex justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setSelectedBackupForRestore(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-300 hover:bg-slate-700"
-              >
-                انصراف
-              </button>
-              <button
-                type="button"
-                disabled={restoring}
-                onClick={() => handleRestoreFromId(selectedBackupForRestore.id)}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-600 text-xs font-bold text-white hover:bg-amber-500"
-              >
-                {restoring ? <RefreshCw className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
-                تایید و بازگردانی
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Backups List Table */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 shadow-xl overflow-hidden p-5 space-y-3">
-        <h3 className="text-sm font-bold text-white">لیست فایل‌های پشتیبان ثبت‌شده در سیستم</h3>
-        <div className="responsive-table overflow-x-auto">
-          <table className="w-full text-right text-xs text-slate-300">
-            <thead className="bg-slate-950/80 text-slate-400 font-semibold border-b border-slate-800">
-              <tr>
-                <th className="p-3">نام فایل</th>
-                <th className="p-3">تاریخ ثبت</th>
-                <th className="p-3">حجم فایل</th>
-                <th className="p-3">شناسه صحت (Checksum)</th>
-                <th className="p-3">وضعیت</th>
-                <th className="p-3 text-center">عملیات</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {backups.map((b) => (
-                <tr key={b.id} className="hover:bg-slate-800/40">
-                  <td className="p-3 font-mono font-bold text-white">{b.filename}</td>
-                  <td className="p-3 text-slate-400">{toJalaliDate(b.createdAt, { showTime: true })}</td>
-                  <td className="p-3 text-slate-300">{(b.sizeBytes / 1024).toFixed(1)} KB</td>
-                  <td className="p-3 font-mono text-[10px] text-slate-500 max-w-[120px] truncate" title={b.checksum}>
-                    {b.checksum}
-                  </td>
-                  <td className="p-3">
-                    <NeonBadge variant="green">کامل و معتبر</NeonBadge>
-                  </td>
-                  <td className="p-3">
-                    <div className="flex items-center justify-center gap-2">
-                      <a
-                        href={`/api/backups/${b.id}`}
-                        download={b.filename}
-                        className="inline-flex items-center gap-1 rounded-lg bg-blue-500/10 border border-blue-500/20 px-2.5 py-1.5 text-blue-300 hover:bg-blue-500/20 transition-all text-xs"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        دانلود
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedBackupForRestore(b)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 text-amber-300 hover:bg-amber-500/20 transition-all text-xs"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        بازیابی
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {backups.length === 0 && !loading && (
-                <tr>
-                  <td colSpan={6} className="p-6 text-center text-slate-500">
-                    هیچ فایل پشتیبانی تاکنون ایجاد نشده است.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  );
+type Backup = {
+  id: string;
+  filename: string;
+  status: string;
+  sizeBytes: number;
+  sizeBytesBigint?: number | null;
+  schemaVersion?: string | null;
+  createdAt: string;
+  verifiedAt?: string | null;
 };
+type Validation = {
+  backupValid: boolean;
+  checksumValid: boolean;
+  readable: boolean;
+  formatSupported: boolean;
+  metadataValid: boolean;
+  backupSchemaVersion: string;
+  currentSupportedSchemaVersion: string;
+  warnings: string[];
+};
+type History = { id: string; action: string; user_name: string; created_at: string; safety_backup_id: string | null };
+type Availability = { isolated: boolean; activation: boolean };
+type Result = { message: string; safetyBackupId?: string; signedOut?: boolean };
+
+const historyLabels: Record<string, string> = {
+  RESTORE_STARTED: "بازیابی آغاز شد",
+  RESTORE_SAFETY_BACKUP_READY: "نسخه ایمنی آماده شد",
+  RESTORE_TARGET_VERIFIED: "بازیابی آزمایشی تأیید شد",
+  RESTORE_FAILED: "بازیابی آزمایشی ناموفق بود",
+  RESTORE_ACTIVATED: "نسخه بازیابی‌شده فعال شد",
+  RESTORE_ACTIVATION_REVERTED: "انتقال لغو شد",
+  RESTORE_ACTIVATION_ROLLED_BACK: "بازگشت به نسخه قبلی تأیید شد",
+};
+const backupLabels: Record<string, string> = {
+  verified: "یکپارچگی تأیید شده",
+  failed: "ناموفق",
+  uploaded: "فایل بارگذاری شده",
+  pending: "در انتظار بررسی",
+  completed: "آماده دریافت",
+};
+const stamp = (value: string) => toJalaliDate(value, { showTime: true });
+const archiveLimit = 128 * 1024 * 1024;
+const sizeLabel = (backup: Backup) => `${(Number(backup.sizeBytesBigint ?? backup.sizeBytes) / 1024 / 1024).toLocaleString("fa-IR", { maximumFractionDigits: 2 })} مگابایت`;
+
+async function request(url: string, options?: RequestInit) {
+  const response = await fetch(url, { cache: "no-store", ...options });
+  const body = await response.json();
+  if (!response.ok || !body.success) throw new Error(body.error || "عملیات ناموفق بود.");
+  return body;
+}
+const post = (url: string, body: unknown = {}) => request(url, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export function BackupView() {
+  const [availability, setAvailability] = useState<Availability>({ isolated: false, activation: false });
+  const [items, setItems] = useState<Backup[]>([]);
+  const [history, setHistory] = useState<History[]>([]);
+  const [selected, setSelected] = useState<Backup | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [validation, setValidation] = useState<Validation | null>(null);
+  const [mode, setMode] = useState<"test" | "activate">("test");
+  const [confirmation, setConfirmation] = useState("");
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<Result | null>(null);
+
+  const load = useCallback(async () => {
+    const [backups, operations] = await Promise.all([request("/api/backups"), request("/api/backups/history")]);
+    setAvailability({ isolated: backups.isolatedRestoreAvailable === true, activation: backups.activationAvailable === true });
+    setItems(backups.backups || []);
+    setHistory(operations.history || []);
+  }, []);
+  useEffect(() => { void load().catch(reason => setError(reason.message)); }, [load]);
+
+  const busy = Boolean(progress);
+  const latest = items.find(backup => backup.status === "verified" && !backup.filename.startsWith("uploaded-"));
+  const modeReady = mode === "activate" ? availability.activation : availability.isolated;
+  const selecting = (backup: Backup | null) => {
+    setSelected(backup);
+    setValidation(null);
+    setConfirmation("");
+    setMode("test");
+    setResult(null);
+    setError("");
+  };
+  const chooseFile = (nextFile?: File) => {
+    if (!nextFile) return;
+    selecting(null);
+    setFile(null);
+    if (!/\.dump$/i.test(nextFile.name) || nextFile.size === 0 || nextFile.size > archiveLimit) {
+      setError("یک فایل .dump غیرخالی و حداکثر ۱۲۸ مگابایتی انتخاب کنید.");
+      return;
+    }
+    setFile(nextFile);
+  };
+  const run = async (message: string, action: () => Promise<void>) => {
+    if (busy) return;
+    setProgress(message);
+    setError("");
+    setResult(null);
+    try {
+      await action();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "عملیات ناموفق بود.");
+    } finally {
+      setProgress("");
+    }
+  };
+  const upload = () => {
+    if (!file) return;
+    void run("در حال بارگذاری و بررسی اولیه فایل…", async () => {
+      const body = await request("/api/backups/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      selecting(body.backup);
+      setFile(null);
+      await load();
+    });
+  };
+  const validate = () => {
+    if (!selected) return;
+    void run("در حال بررسی یکپارچگی و سازگاری آرشیو…", async () => {
+      setValidation(null);
+      setConfirmation("");
+      const body = await post(`/api/backups/${selected.id}/restore/validate`);
+      setValidation(body.validation);
+    });
+  };
+  const restore = () => {
+    if (!selected || !validation?.backupValid || !modeReady || confirmation !== "RESTORE") return;
+    void run("در حال ایجاد نسخه ایمنی و بازیابی اطلاعات…", async () => {
+      const body = await post(`/api/backups/${selected.id}/restore`, { confirmation, activate: mode === "activate" });
+      if (!body.result?.targetVerified || (mode === "activate" && !body.result.switched)) throw new Error("سرور نتیجه موفق بازیابی را تأیید نکرد.");
+      selecting(null);
+      setResult({
+        message: body.result.switched ? "نسخه بازیابی‌شده فعال شد. لطفاً دوباره وارد سامانه شوید." : "بازیابی آزمایشی تأیید شد. سامانه فعال بدون تغییر به کار ادامه می‌دهد.",
+        safetyBackupId: body.result.safetyBackupId,
+        signedOut: body.result.switched,
+      });
+      if (!body.result.switched) await load();
+    });
+  };
+
+  return <div className="space-y-5">
+    <h2 className="flex items-center gap-2 text-xl font-bold"><Database className="h-5 w-5" />پشتیبان‌گیری و بازیابی اطلاعات</h2>
+    {progress && <p role="status" className="atelier-panel p-3 text-sm">{progress}</p>}
+    {error && <p role="alert" className="atelier-panel p-3 text-sm text-red-400">{error}</p>}
+    {result && <div role="status" className="atelier-panel space-y-2 p-3 text-sm">
+      <p>{result.message}</p>
+      {result.safetyBackupId && !result.signedOut && <a className="underline" href={`/api/backups/${result.safetyBackupId}/download`}>دریافت نسخه ایمنی</a>}
+      {result.signedOut && <Link className="atelier-button-secondary" href="/employee-login">ورود دوباره</Link>}
+    </div>}
+
+    <section className="atelier-panel space-y-4 p-4" aria-labelledby="create-backup">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div><h3 id="create-backup" className="font-bold">ایجاد و دریافت نسخه پشتیبان</h3>
+          <p className="mt-1 text-xs text-zinc-400">آخرین نسخه تأییدشده {latest ? stamp(latest.createdAt) : "هنوز ثبت نشده است."}</p></div>
+        <button type="button" disabled={busy} className="atelier-button" onClick={() => void run("در حال تهیه نسخه پشتیبان…", async () => {
+          await post("/api/backups");
+          await load();
+          setResult({ message: "نسخه پشتیبان آماده دریافت است." });
+        })}>ایجاد نسخه پشتیبان جدید</button>
+      </div>
+      {latest && <a className="atelier-button-secondary" href={`/api/backups/${latest.id}/download`}><Download className="h-4 w-4" />دریافت آخرین نسخه</a>}
+    </section>
+
+    <section className="atelier-panel space-y-4 p-4" aria-labelledby="restore-backup">
+      <h3 id="restore-backup" className="font-bold">بازیابی از فایل</h3>
+      <p className="text-sm text-zinc-400">آرشیو .dump شامل داده‌های دیتابیس است. تصاویر و پیوست‌های ذخیره‌شده خارج از دیتابیس باید جداگانه بازیابی شوند.</p>
+      <div className="space-y-2 rounded-xl border border-dashed p-4" onDragOver={event => event.preventDefault()} onDrop={event => {
+        event.preventDefault();
+        if (!busy) chooseFile(event.dataTransfer.files[0]);
+      }}>
+        <label className="block">
+          <span className="atelier-label">انتخاب فایل .dump تا ۱۲۸ مگابایت</span>
+          <input type="file" accept=".dump" disabled={busy} onChange={event => {
+            chooseFile(event.target.files?.[0]);
+            event.target.value = "";
+          }} />
+        </label>
+        {file && <div className="flex flex-wrap items-center gap-3">
+          <b className="break-all text-sm" dir="ltr">{file.name}</b>
+          <button type="button" disabled={busy} onClick={upload} className="atelier-button-secondary"><Upload className="h-4 w-4" />بارگذاری فایل</button>
+        </div>}
+      </div>
+
+      {selected && <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h4 className="font-bold">بررسی نسخه انتخاب‌شده</h4><p className="break-all text-xs text-zinc-400" dir="ltr">{selected.filename}</p></div>
+          <button type="button" disabled={busy} className="atelier-button-secondary" onClick={validate}><ShieldCheck className="h-4 w-4" />بررسی فایل</button>
+        </div>
+        <p className="text-xs text-zinc-400">{selected.filename.startsWith("uploaded-") ? "زمان بارگذاری" : "زمان تهیه"} {stamp(selected.createdAt)} · {sizeLabel(selected)}</p>
+        {validation && <div className="overview-secondary-surface space-y-2 rounded-xl border p-3 text-sm">
+          <strong>{validation.backupValid ? "فایل معتبر و سازگار است" : "فایل برای بازیابی معتبر نیست"}</strong>
+          <ul className="grid gap-1 sm:grid-cols-2">
+            <li>قالب و خوانایی {validation.formatSupported && validation.readable ? "تأیید شد" : "تأیید نشد"}</li>
+            <li>یکپارچگی {validation.checksumValid ? "تأیید شد" : "تأیید نشد"}</li>
+            <li>اطلاعات همراه فایل {validation.metadataValid ? "معتبر" : "نامعتبر"}</li>
+            <li>نسخه ساختار دیتابیس <span dir="ltr">{validation.backupSchemaVersion}</span></li>
+          </ul>
+          {!validation.backupValid && <p>نسخه ساختار پشتیبانی‌شده <span dir="ltr">{validation.currentSupportedSchemaVersion}</span></p>}
+          {validation.warnings.some(warning => /storage/i.test(warning)) && <p>فضای آزاد سرور را پیش از بازیابی بررسی کنید.</p>}
+        </div>}
+        {validation?.backupValid && <div className="space-y-3 rounded-xl border p-4">
+          <h4 className="font-bold">پیش‌نمایش و تأیید بازیابی</h4>
+          <fieldset disabled={busy} className="grid gap-2 text-sm">
+            <legend className="mb-2 font-medium">روش بازیابی</legend>
+            <label className="flex gap-2"><input type="radio" name="restore-mode" checked={mode === "test"} disabled={!availability.isolated} onChange={() => { setMode("test"); setConfirmation(""); }} />بازیابی آزمایشی در دیتابیس مجزا</label>
+            {!availability.isolated && <p className="text-xs text-zinc-400">دیتابیس مجزای آزمایش در تنظیمات سرور آماده نشده است.</p>}
+            <label className="flex gap-2"><input type="radio" name="restore-mode" checked={mode === "activate"} disabled={!availability.activation} onChange={() => { setMode("activate"); setConfirmation(""); }} />جایگزینی اطلاعات سامانه</label>
+            {!availability.activation && <p className="text-xs text-zinc-400">فعال‌سازی به تنظیمات دیتابیس و مجوزهای سرور نیاز دارد.</p>}
+          </fieldset>
+          <p className="text-sm leading-6">{mode === "activate"
+            ? "قبل از جایگزینی، نسخه ایمنی تازه بررسی می‌شود. دیتابیس قبلی حفظ می‌شود و همه کاربران دوباره وارد سامانه می‌شوند."
+            : "نسخه ایمنی تهیه و بررسی می‌شود. فایل روی دیتابیس مجزا بازیابی می‌شود و اطلاعات سامانه فعال حفظ می‌شود."}</p>
+          {modeReady && <label className="block">
+            <span className="atelier-label">برای تأیید عبارت RESTORE را وارد کنید.</span>
+            <input dir="ltr" disabled={busy} value={confirmation} onChange={event => setConfirmation(event.target.value)} className="atelier-input w-full p-2.5" />
+          </label>}
+          <button type="button" disabled={busy || !modeReady || confirmation !== "RESTORE"} className="atelier-button" onClick={restore}>{mode === "activate" ? "تأیید جایگزینی اطلاعات سامانه" : "شروع بازیابی آزمایشی"}</button>
+        </div>}
+      </div>}
+    </section>
+
+    <section className="atelier-panel space-y-3 p-4" aria-labelledby="backup-history">
+      <h3 id="backup-history" className="font-bold">تاریخچه پشتیبان‌گیری و بازیابی</h3>
+      {!items.length && !history.length && <p className="text-sm text-zinc-400">تاریخچه‌ای ثبت نشده است.</p>}
+      <ul className="space-y-2 text-sm">
+        {items.map(backup => <li key={backup.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3">
+          <div><p>{backup.filename.startsWith("uploaded-") ? "فایل بارگذاری شده" : "نسخه پشتیبان"} · {stamp(backup.createdAt)}</p>
+            <p className="text-xs text-zinc-400">{backupLabels[backup.status] || "در انتظار بررسی"} · {sizeLabel(backup)}{backup.verifiedAt ? ` · بررسی ${stamp(backup.verifiedAt)}` : ""}</p></div>
+          <div className="flex flex-wrap gap-2">
+            <a className="atelier-button-secondary" href={`/api/backups/${backup.id}/download`}>دریافت</a>
+            <button type="button" disabled={busy} className="atelier-button-secondary" onClick={() => void run("در حال بررسی یکپارچگی نسخه…", async () => {
+              await post(`/api/backups/${backup.id}/verify`);
+              await load();
+              setResult({ message: "یکپارچگی نسخه تأیید شد." });
+            })}>بررسی یکپارچگی</button>
+            <button type="button" disabled={busy} className="atelier-button-secondary" onClick={() => {
+              selecting(backup);
+              setFile(null);
+              document.getElementById("restore-backup")?.scrollIntoView({ block: "start" });
+            }}>انتخاب برای بازیابی</button>
+          </div>
+        </li>)}
+        {history.map(row => <li key={row.id} className="rounded-xl border p-3">
+          {stamp(row.created_at)} · {historyLabels[row.action] || "رویداد بازیابی"} · {row.user_name}
+          {row.safety_backup_id && <a className="mr-2 underline" href={`/api/backups/${row.safety_backup_id}/download`}>دریافت نسخه ایمنی</a>}
+        </li>)}
+      </ul>
+    </section>
+  </div>;
+}

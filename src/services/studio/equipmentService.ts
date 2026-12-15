@@ -7,10 +7,14 @@ import {
   rentalEquipment,
   suppliers,
   expenses,
+  atelierExpenseSources,
 } from "@/db/schema";
 import { and, desc, eq, ilike, ne, or, sql } from "drizzle-orm";
 import { ApiError, assertUuid, decimal, pageNumber } from "@/lib/apiError";
 import { getNextSequenceCode } from "@/services/sequence";
+import { logAuditEvent } from "@/services/audit";
+import { assertEquipmentScheduleAvailable, assertPersonnelScheduleAvailable, lockScheduleResources } from "./scheduling";
+import { toJalaliDate } from "@/lib/dateUtils";
 
 export type EquipmentMasterStatus = "available" | "reserved" | "project" | "repair";
 
@@ -51,6 +55,7 @@ export interface CreateEquipmentInput {
 }
 
 export interface UpdateEquipmentInput {
+  expectedRevision?: string;
   title?: string;
   category?: string;
   brand?: string | null;
@@ -82,6 +87,8 @@ export interface ReserveEquipmentInput {
   reservedFrom: Date | string;
   reservedTo: Date | string;
   notes?: string | null;
+  actorId?: string;
+  authorName?: string;
 }
 
 export const VALID_EQUIPMENT_CATEGORIES = [
@@ -310,6 +317,10 @@ export async function updateStudioEquipment(id: string, input: UpdateEquipmentIn
     throw new ApiError(404, "تجهیز موردنظر یافت نشد.");
   }
 
+  if (input.expectedRevision !== undefined && input.expectedRevision !== existing.updatedAt.toISOString()) {
+    throw new ApiError(409, "اطلاعات تجهیز پس از تهیه پیشنهاد تغییر کرده است.", "AI_RECORD_REVISION_CHANGED");
+  }
+  const revision = input.expectedRevision?.slice(0, -1);
   const updateData: Partial<typeof studioEquipment.$inferInsert> = {
     updatedAt: new Date(),
   };
@@ -375,8 +386,9 @@ export async function updateStudioEquipment(id: string, input: UpdateEquipmentIn
   const [updated] = await db
     .update(studioEquipment)
     .set(updateData)
-    .where(eq(studioEquipment.id, id))
+    .where(and(eq(studioEquipment.id, id), revision ? sql`date_trunc('milliseconds', ${studioEquipment.updatedAt}) = ${revision}::timestamp` : undefined))
     .returning();
+  if (!updated) throw new ApiError(409, "اطلاعات تجهیز پس از تهیه پیشنهاد تغییر کرده است.", "AI_RECORD_REVISION_CHANGED");
 
   return {
     ...updated,
@@ -469,8 +481,8 @@ export async function checkEquipmentAvailability(
 
   if (conflicting.length > 0) {
     const conflict = conflicting[0];
-    const fromStr = new Date(conflict.reservedFrom).toLocaleDateString("fa-IR");
-    const toStr = new Date(conflict.reservedTo).toLocaleDateString("fa-IR");
+    const fromStr = toJalaliDate(conflict.reservedFrom, { showTime: true });
+    const toStr = toJalaliDate(conflict.reservedTo, { showTime: true });
     throw new ApiError(
       409,
       `تداخل زمانی! این تجهیز در بازه ${fromStr} تا ${toStr} برای پروژه «${conflict.projectTitle || "دیگر"}» رزرو است.`
@@ -497,6 +509,7 @@ export async function reserveStudioEquipment(input: ReserveEquipmentInput) {
   }
 
   return db.transaction(async (tx) => {
+    await lockScheduleResources(tx, [input.equipmentId], input.assignedPersonnelId ? [input.assignedPersonnelId] : []);
     // 1. Verify equipment exists and is not retired
     const [equipment] = await tx
       .select()
@@ -510,7 +523,8 @@ export async function reserveStudioEquipment(input: ReserveEquipmentInput) {
     }
 
     // 2. Conflict prevention: check overlap
-    await checkEquipmentAvailability(input.equipmentId, from, to, undefined, tx);
+    await assertEquipmentScheduleAvailable(tx, input.equipmentId, from, to);
+    if (input.assignedPersonnelId) await assertPersonnelScheduleAvailable(tx, input.assignedPersonnelId, from, to);
 
     // 3. Create reservation
     const [reservation] = await tx
@@ -535,13 +549,21 @@ export async function reserveStudioEquipment(input: ReserveEquipmentInput) {
         .where(eq(studioEquipment.id, input.equipmentId));
     }
 
+    await logAuditEvent("STUDIO_EQUIPMENT_RESERVED", "equipment_reservation", reservation.id, {
+      studioProjectId: reservation.studioProjectId,
+      equipmentId: reservation.equipmentId,
+      reservedFrom: from.toISOString(),
+      reservedTo: to.toISOString(),
+    }, { userId: input.actorId, employeeId: input.actorId, userName: input.authorName }, tx);
     return reservation;
   });
 }
 
 export async function updateReservationStatus(
   reservationId: string,
-  action: "checkout" | "checkin" | "cancel" | "confirm"
+  action: "checkout" | "checkin" | "damage" | "cancel" | "confirm",
+  actor?: { employeeId?: string; employeeName?: string },
+  details?: { condition?: string; notes?: string },
 ) {
   assertUuid(reservationId);
 
@@ -554,6 +576,12 @@ export async function updateReservationStatus(
 
     if (!reservation) throw new ApiError(404, "رزرو موردنظر یافت نشد.");
 
+    if (action === "confirm") {
+      await lockScheduleResources(tx, [reservation.equipmentId], reservation.assignedPersonnelId ? [reservation.assignedPersonnelId] : []);
+      await assertEquipmentScheduleAvailable(tx, reservation.equipmentId, reservation.reservedFrom, reservation.reservedTo, reservation.id);
+      if (reservation.assignedPersonnelId) await assertPersonnelScheduleAvailable(tx, reservation.assignedPersonnelId, reservation.reservedFrom, reservation.reservedTo, undefined, reservation.id);
+    }
+
     const now = new Date();
     const updateData: Partial<typeof equipmentReservations.$inferInsert> = {};
     const equipUpdate: Partial<typeof studioEquipment.$inferInsert> = {};
@@ -562,12 +590,22 @@ export async function updateReservationStatus(
       case "checkout":
         updateData.status = "checked_out";
         updateData.checkoutTime = now;
+        updateData.conditionOnCheckout = details?.condition?.trim() || null;
         equipUpdate.locationType = "on_set";
         break;
       case "checkin":
         updateData.status = "returned";
         updateData.checkinTime = now;
+        updateData.conditionOnReturn = details?.condition?.trim() || null;
         equipUpdate.locationType = "in_studio";
+        break;
+      case "damage":
+        updateData.status = "damaged";
+        updateData.checkinTime = now;
+        updateData.conditionOnReturn = details?.condition?.trim() || details?.notes?.trim() || "آسیب هنگام عودت گزارش شد";
+        updateData.notes = [reservation.notes, details?.notes].filter(Boolean).join("\n") || null;
+        equipUpdate.locationType = "maintenance";
+        equipUpdate.currentHealthStatus = "damaged";
         break;
       case "cancel":
         updateData.status = "cancelled";
@@ -592,6 +630,11 @@ export async function updateReservationStatus(
         .where(eq(studioEquipment.id, reservation.equipmentId));
     }
 
+    await logAuditEvent(`STUDIO_EQUIPMENT_${action.toUpperCase()}`, "equipment_reservation", reservationId, {
+      studioProjectId: reservation.studioProjectId,
+      before: { status: reservation.status },
+      after: { status: updated.status },
+    }, { userId: actor?.employeeId, employeeId: actor?.employeeId, userName: actor?.employeeName }, tx);
     return updated;
   });
 }
@@ -817,6 +860,10 @@ export async function updateRentalEquipment(id: string, input: UpdateRentalEquip
   if (!existing) {
     throw new ApiError(404, "تجهیز اجاره‌ای یافت نشد.");
   }
+  const [source] = await db.select().from(atelierExpenseSources).where(and(eq(atelierExpenseSources.sourceType, "rental"), eq(atelierExpenseSources.sourceId, id))).limit(1);
+  if ((source || existing.expenseId) && (input.rentalCost !== undefined || input.studioProjectId !== undefined)) {
+    throw new ApiError(409, "هزینه یا پروژه رنتال ثبت‌شده در حسابداری قابل تغییر مستقیم نیست.");
+  }
 
   const updateData: Partial<typeof rentalEquipment.$inferInsert> = {
     updatedAt: new Date(),
@@ -884,15 +931,10 @@ export async function updateRentalEquipment(id: string, input: UpdateRentalEquip
 export async function deleteRentalEquipment(id: string) {
   assertUuid(id);
 
-  const [deleted] = await db
-    .delete(rentalEquipment)
-    .where(eq(rentalEquipment.id, id))
-    .returning();
-
-  if (!deleted) {
-    throw new ApiError(404, "تجهیز اجاره‌ای یافت نشد.");
-  }
-
-  return { success: true, message: "تجهیز اجاره‌ای با موفقیت حذف گردید." };
+  const [existing] = await db.select().from(rentalEquipment).where(eq(rentalEquipment.id, id)).limit(1);
+  if (!existing) throw new ApiError(404, "تجهیز اجاره‌ای یافت نشد.");
+  const [source] = await db.select().from(atelierExpenseSources).where(and(eq(atelierExpenseSources.sourceType, "rental"), eq(atelierExpenseSources.sourceId, id))).limit(1);
+  if (source || existing.expenseId || existing.financialStatus === "posted") throw new ApiError(409, "رنتال دارای هزینه حسابداری قابل حذف نیست؛ برگشت مالی لازم است.");
+  await db.update(rentalEquipment).set({ financialStatus: "voided", voidReason: "لغو رکورد پیش‌نویس", voidedAt: new Date(), status: "cancelled", updatedAt: new Date() }).where(eq(rentalEquipment.id, id));
+  return { success: true, message: "رکورد رنتال بدون حذف سابقه لغو گردید." };
 }
-
