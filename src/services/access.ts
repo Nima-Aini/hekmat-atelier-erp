@@ -23,7 +23,7 @@ export async function canAccessPermission(context: EmployeeContext, permission: 
   return hasScopedAtelierPermission(context.permissions, permission, scoped);
 }
 
-export async function getEmployeeContext(): Promise<EmployeeContext | null> {
+export async function getEmployeeContext(client = db): Promise<EmployeeContext | null> {
   try {
     const jar = await cookies();
     const raw = jar.get("employee_session")?.value;
@@ -31,7 +31,7 @@ export async function getEmployeeContext(): Promise<EmployeeContext | null> {
     const session = verifySessionDetails(raw);
     if (!session) return null;
     const employeeId = session.employeeId;
-    const [row] = await db
+    const [row] = await client
       .select({
         accountStatus: employeeAccounts.status,
         roleId: employeeAccounts.roleId,
@@ -48,9 +48,9 @@ export async function getEmployeeContext(): Promise<EmployeeContext | null> {
       return null;
     }
     const role = row.roleId
-      ? (await db.select({ code: roles.code }).from(roles).where(eq(roles.id, row.roleId)).limit(1))[0]
+      ? (await client.select({ code: roles.code }).from(roles).where(eq(roles.id, row.roleId)).limit(1))[0]
       : null;
-    const permissions = new Set((await employeePermissionSet(employeeId)).map((p) => p.code));
+    const permissions = new Set((await employeePermissionSet(employeeId, client)).map((p) => p.code));
     return { employeeId, employeeName: row.employeeName, permissions, roleCode: role?.code };
   } catch (err) {
     console.error("getEmployeeContext error:", err);

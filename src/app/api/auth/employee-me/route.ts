@@ -1,3 +1,4 @@
+import { enabledFor } from "@/services/offlineConfig";
 import { apiError } from "@/lib/apiError";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
@@ -30,6 +31,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       success: true,
       employee: row.employee,
+      offlineExport: enabledFor(id),
       account: { username: row.account.username, lastLoginAt: row.account.lastLoginAt },
       role: { code: row.roleCode, name: row.roleName },
       permissions: permissions.map((p) => p.code),
