@@ -6,7 +6,7 @@ import { toJalaliDate } from "@/lib/dateUtils";
 
 export default function OfflineExport() {
   const [latest, setLatest] = useState(""),
-    [downloads, setDownloads] = useState<{ edition: string; url: string }[]>(
+    [downloads, setDownloads] = useState<{ edition: string; url: string; sha256?: string }[]>(
       [],
     );
   const [available, setAvailable] = useState<Module[]>([]),
@@ -101,20 +101,22 @@ export default function OfflineExport() {
         </p>
         {downloads.length ? (
           downloads.map((d) => (
+            <div key={d.edition}>
             <a
-              key={d.edition}
               className="block underline"
               href={d.url}
               rel="noreferrer"
             >
               دریافت نسخهٔ تأییدشدهٔ {d.edition}
             </a>
+            {d.sha256 && <code dir="ltr" className="block break-all">SHA-256 {d.sha256}</code>}
+            </div>
           ))
         ) : (
           <small>هنوز نصاب تأییدشده‌ای برای دانلود ثبت نشده است.</small>
         )}
         <p>
-          نصاب تأییدشده را اجرا کنید. فایل خروجی این صفحه را در برنامه از
+          هش نصاب را با نسخهٔ تأییدشدهٔ مدیر تطبیق دهید. مدیر دستگاه باید یک بار کلید عمومی پلتفرم را با اثرانگشت دریافتی از مسیر مستقل ثبت کند. از کلید همراه بسته استفاده نکنید. پس از نصب، میان‌بر اصلی حکمت را باز کنید. میان‌بر Synthetic فقط برای نمونه است. بار اول فایل را انتخاب و رمز محلی متفاوت تعیین کنید. برای دفعات بعد فایل خروجی این صفحه را در برنامه از
           «به‌روزرسانی اطلاعات» باز کنید و رمز بسته را وارد کنید. انتقال اطلاعات
           یک‌طرفه است.
         </p>

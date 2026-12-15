@@ -15,14 +15,15 @@ live=/opt/hekmat-atelier-live/current
 [[ $EUID = 0 && $(systemctl show "$web" -p User --value) = "$user" ]]
 case ${1:-} in
 rollback)
- systemctl disable --now "$job.timer"
- systemctl stop "$job.service"
+ failed=0
+ systemctl disable --now "$job.timer" || failed=1
+ systemctl stop "$job.service" || failed=1
  if [[ -f $drop/80-offline.conf ]]; then
    mv "$drop/80-offline.conf" "$drop/80-offline.disabled"
    systemctl daemon-reload
    systemctl restart "$web"
  fi
- exit;;
+ exit "$failed";;
 esac
 [[ $(cat "$live/RELEASE_SHA") = "$(git rev-parse HEAD)" ]]
 systemctl is-active --quiet "$web"
@@ -36,7 +37,21 @@ prepare)
  # arguments: public root, enrollment cert, verified installer, Chromium, template dir
  [[ $# = 6 && -x $5 && -d $6 && $5 = /* && $6 = /* && ! -e $conf ]]
  [[ $(sha256sum "$4" | cut -d' ' -f1) = f8414fa6d10c138acab5c8d4e77eb94884b7123e91aa18073dfc60883ee0eb1b ]]
- install -m644 "$2" "$base/root.pem"
+ [[ ! -e $base/pilot.env && ! -e $base/hakmat.cert && ! -e $base/root.pem ]]
+ read -r -p 'Independent platform fingerprint (SHA256): ' approved
+ [[ $approved =~ ^[0-9a-f]{64}$ ]]
+ node --import tsx --input-type=module - "$2" "$3" "$key/sign.pem" "$approved" <<'JS'
+import fs from 'node:fs';
+import {createPublicKey,createPrivateKey} from 'node:crypto';
+import {certificate,spki} from './src/lib/offlineTrust.ts';
+import {digest} from './src/lib/offlinePackage.ts';
+const [pub,cert,signer,pin]=process.argv.slice(2);
+const root=createPublicKey(fs.readFileSync(pub));
+const identity=certificate(fs.readFileSync(cert),root);
+if(digest(spki(root))!==pin||pin==='6dab5520d81e909d33ee17034b3ec56ea29107e6d4d46e39b30c9e6eff5ee604'||identity.atelier!=='legacy'||identity.tenant!==digest(spki(createPublicKey(createPrivateKey(fs.readFileSync(signer))))))throw Error('Enrollment mismatch');
+fs.writeFileSync('/etc/hekmat/root.pem',root.export({format:'pem',type:'spki'}),{flag:'wx',mode:0o644});
+JS
+ chmod 0644 "$base/root.pem"
  install -m644 "$3" "$base/hakmat.cert"
  install -d -m755 /opt/hekmat/installers
  install -m644 "$4" /opt/hekmat/installers/Hekmat-Atelier-Setup-Windows10-11-x64.exe
@@ -50,7 +65,7 @@ prepare)
  install -m644 desktop/ops/hekmat-archive@.* /etc/systemd/system/
  install -d -m755 "/etc/systemd/system/$job.service.d"
  printf '[Service]\nUser=%s\nGroup=%s\n' "$user" "$user" >"/etc/systemd/system/$job.service.d/identity.conf"
- node --env-file=/etc/hekmat-atelier-live/legacy.env --input-type=module - "$conf" "$dir" "$5" "$6" <<'JS'
+ env -u DATABASE_URL node --env-file=/etc/hekmat-atelier-live/legacy.env --input-type=module - "$conf" "$dir" "$5" "$6" <<'JS'
 import fs from 'node:fs';
 const [conf,dir,browser,templates]=process.argv.slice(2);
 const url=new URL(process.env.DATABASE_URL);
@@ -83,9 +98,12 @@ SETTINGS
  install -d -m755 "$drop"
  printf '[Service]\nEnvironmentFile=/etc/hekmat/pilot.env\n' >"$drop/80-offline.conf"
  systemctl daemon-reload
- systemctl enable --now "$job.timer"
- systemctl restart "$web"
- systemctl is-active "$web"
+ if ! systemctl restart "$web" || ! systemctl is-active --quiet "$web" ||
+    ! curl --retry 5 --retry-connrefused --retry-delay 2 --max-time 8 -fsS https://atlier.akmaofficial.ir/api/readiness | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ready"' ||
+    ! systemctl enable --now "$job.timer"; then
+   bash desktop/ops/hakmat.sh rollback
+   exit 1
+ fi
  ;;
 *) exit 2;;
 esac

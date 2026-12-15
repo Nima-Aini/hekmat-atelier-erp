@@ -27,6 +27,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Validate pilot shell scripts without accessing staging
+        shell: bash
+        run: |
+          bash -n desktop/ops/hakmat.sh
+          bash -n desktop/ops/preflight.sh
       - run: npm ci
       - run: npm --prefix desktop ci
       - run: npm run secrets:scan

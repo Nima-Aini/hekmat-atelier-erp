@@ -201,7 +201,7 @@ export function exportOptions() {
         /^[a-f0-9]{64}$/.test(process.env["HEKMAT_SHA_" + i] || "")
       )
         return [
-          { edition, url: "/api/atelier/offline/download?edition=" + edition },
+          { edition, url: "/api/atelier/offline/download?edition=" + edition, sha256: process.env["HEKMAT_SHA_" + i] },
         ];
       const url =
         process.env[
