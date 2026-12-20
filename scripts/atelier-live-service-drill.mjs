@@ -138,7 +138,11 @@ if (!staging) {
   const {generateKeyPairSync,createPublicKey,sign}=await import("node:crypto");
   const pair=generateKeyPairSync("ed25519");
   const sudo=(...args)=>execFileSync("sudo",args,{stdio:"ignore"});
-  sudo("install","-d","-m","755","/etc/hekmat","/var/backups/hekmat-manager/ready");
+  sudo("test","!","-e","/etc/hekmat");
+  sudo("test","!","-e","/run/hakmat-only");
+  sudo("install","-d","-m","755","/etc/hekmat");
+  sudo("install","-d","-m","700","/run/hakmat-only");
+  execFileSync("sudo",["tee","/run/hakmat-only/password"],{input:randomBytes(48),stdio:["pipe","ignore","ignore"]});
   execFileSync("sudo",["tee","/etc/hekmat/root.pem"],{input:pair.publicKey.export({format:"pem",type:"spki"}),stdio:["pipe","ignore","ignore"]});
   sudo("chmod","644","/etc/hekmat/root.pem");
   const enroll=(id,cert)=>request(base,"PATCH",{id,action:"offline",cert},platform);
@@ -152,9 +156,13 @@ if (!staging) {
     const body=Buffer.concat([Buffer.from("HEKROOT1"+info.atelier),der]);
     other=Buffer.concat([body,sign(null,body,pair.privateKey)]).toString("base64");
     assert((await success(await enroll(id,other),"Enrollment certificate")).issued);
-    // Stand in for a validated backup receipt; the independent backup drill tests real GCM.
-    sudo("touch","/var/backups/hekmat-manager/ready/"+id+"-"+info.fingerprint);
+    // Simulate the empty scan cursor, then require real per-tenant backup and recovery.
+    const slot=ids.indexOf(id)+1;
+    const d="/var/lib/hekmat-atelier-slot-"+slot+"/"+id+"/issued/ws-"+id;
+    sudo("install","-d","-m700","-o","hekmat-at-s"+slot,d);
+    execFileSync("sudo",["tee",d+"/scan.json"],{input:"null",stdio:["pipe","ignore","ignore"]});
   }
+  sudo(process.execPath,"desktop/ops/fleet.mjs","backup");
   sudo("touch","/etc/hekmat/managers.enabled");
   await sleep(10000);
   await waitFor("ACTIVE",ids);

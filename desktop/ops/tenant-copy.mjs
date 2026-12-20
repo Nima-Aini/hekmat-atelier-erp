@@ -2,7 +2,7 @@ import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 
 const fs=require('node:fs'),path=require('node:path'),c=require('node:crypto'),assert=require('node:assert/strict');
-const run=(bin,...args)=>require('node:child_process').execFileSync(bin,args,{encoding:'utf8'}).trim();
+
 const join=path.join,hash=b=>c.createHash('sha256').update(b).digest('hex'),MiB=1048576;
 // Dedicated workspaces only. Legacy service and format are untouched.
 function tenantCopy(id,slot){
@@ -13,10 +13,10 @@ function tenantCopy(id,slot){
  const base='/var/backups/hekmat-manager/'+id,secret='/run/hakmat-only/password';
 const dateName=/^hakmat-\d{13}\.hkb$/;
 const options={mode:0o600,flag:'wx',flush:true};
-process.umask(0o077);
+
 function regular(p,max=8*MiB){
  const s=fs.lstatSync(p);assert(s.isFile()&&s.nlink===1&&s.size>0&&s.size<=max,'unexpected file');
- if(process.platform==='linux')assert.equal(fs.realpathSync(p),p);
+ if(process.platform==='linux')assert.equal(fs.realpathSync(p),path.resolve(p));
  return s.size;
 }
 function read(p){regular(p);return fs.readFileSync(p,{flag:fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)})}
@@ -28,6 +28,7 @@ function inventory(root){
   assert(/^(issued\.json|scan\.json|[a-f0-9]{64}\.pdf)$/.test(n),'unexpected archive entry');
   files.push(archive+'/'+n);
  }
+ assert(files.length<=4096);
  const entries=files.includes(archive+'/issued.json')?JSON.parse(read(join(d,'issued.json'))):[];
  assert(Array.isArray(entries)&&entries.length<=2000);
  for(const e of entries)assert(e.atelier==='ws-'+id&&e.kind==='official'&&/^[a-f0-9]{64}$/.test(e.sha256)&&files.includes(archive+'/'+e.sha256+'.pdf'),'invalid catalog');
@@ -105,7 +106,12 @@ function snapshots(){return fs.readdirSync(base).filter(n=>dateName.test(n)).sor
 function backup(){
  const pw=read(secret),list=inventory('/'),size=list.reduce((s,x)=>s+x[1],0);
  room(base,size+MiB);
- const last=snapshots()[0];if(last)unpack(join(base,last),pw);
+ const last=snapshots()[0];
+ if(last){
+   const old=unpack(join(base,last),pw);
+   const names=new Set(list.map(x=>x[0]));
+   for(const [name] of old)if(name.endsWith('.pdf')||name.endsWith('issued.json'))assert(names.has(name),'missing prior document');
+ }
  const dest=join(base,'hakmat-'+Date.now()+'.hkb'),tmp=join(base,'.partial');
  if(fs.existsSync(tmp))fs.unlinkSync(tmp);
  try{

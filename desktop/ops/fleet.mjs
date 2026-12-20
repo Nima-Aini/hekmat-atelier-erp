@@ -8,7 +8,7 @@ const __dirname=path.dirname(fileURLToPath(import.meta.url));
 import {fileURLToPath} from 'node:url';
 const base='/var/backups/hekmat-manager',live='/var/lib/hekmat-atelier-live';
 const work=path.resolve(__dirname,'../..'),node='/opt/hekmat-atelier-live/node';
-const [action,arg,file]=process.argv.slice(2);
+const [action,arg]=process.argv.slice(2);
 process.umask(0o077);
 assert(process.getuid()===0);
 function json(p){
@@ -32,23 +32,32 @@ function job(slot){
  const db=new URL(spec.databaseUrl),suffix=id.replaceAll('-','_');
  assert(db.host==='127.0.0.1:55432'&&db.pathname==='/hekmat_atelier_'+suffix&&db.username==='hekmat_role_'+suffix&&!db.search&&!db.hash);
  const home='/var/lib/hekmat-atelier-slot-'+slot+'/'+id;
- const proof=base+'/ready/'+id+'-'+info.fingerprint;
+ assert(Number.isFinite(Date.parse(info.since)));
+ const proof=base+'/ready/' +id+'-'+info.fingerprint;
  if(action==='archive'){
   const chrome=fs.readFileSync('/etc/hekmat/archive/hakmat.env','utf8').match(/^HEKMAT_CHROMIUM=(.+)$/m);
   const browser=JSON.parse(chrome[1]);assert(/^\/[a-zA-Z0-9_./-]+$/.test(browser));
   const env={DATABASE_URL:db.href,DB_DRIVER:'postgres',ATELIER_WORKSPACE_ID:id,ATELIER_OFFICIAL_TEMPLATE_DIR:home+'/templates',
     HEKMAT_ARCHIVE_ENABLED:'true',HEKMAT_ARCHIVE_FROM:info.since,HEKMAT_OFFLINE_PDF_ARCHIVE:home+'/issued',
     HEKMAT_ARCHIVE_MIB:'256',HEKMAT_CHROMIUM:browser};
+  const target=home+'/issued';
+  assert(fs.realpathSync(home)===home);
+  if(!fs.existsSync(target)){
+    const user='hekmat-at-s'+slot;
+    execFileSync('/usr/sbin/runuser',['-u',user,'--','/usr/bin/mkdir','-m700',target]);
+  }
+  assert(fs.realpathSync(target)===target);
   const tmp=fs.mkdtempSync('/run/hekmat-batch-');
   try{
    fs.writeFileSync(tmp+'/job',Object.entries(env).map(([k,v])=>k+'='+JSON.stringify(v)).join('\n'),{flag:'wx',mode:0o600});
    execFileSync('systemd-run',['--quiet','--wait','--collect','--unit=hekmat-pdf-slot'+slot,'--uid=hekmat-at-s'+slot,'--working-directory='+work,
-    ...['EnvironmentFile='+tmp+'/job','ReadWritePaths='+home,'ProtectSystem=strict','ProtectHome=yes','PrivateTmp=yes','NoNewPrivileges=yes',
+    ...['EnvironmentFile='+tmp+'/job','ReadWritePaths='+home+'/issued','ProtectSystem=strict','ProtectHome=yes','PrivateTmp=yes','NoNewPrivileges=yes',
      'InaccessiblePaths=/var/lib/hekmat-atelier-live /etc/hekmat','IPAddressDeny=any','IPAddressAllow=localhost','UMask=0077',
      'MemoryMax=768M','MemoryHigh=600M','RuntimeMaxSec=150s','TasksMax=160','CPUQuota=50%','Nice=12'].flatMap(x=>['-p',x]),
      node,'--import','tsx','desktop/archive.mjs'],{stdio:'ignore'});
   }finally{fs.rmSync(tmp,{recursive:true,force:true})}
  }else if(action==='backup'){
+  assert(fs.existsSync('/'+copy.archive+'/scan.json'),'initial archival pass required');
   folder(copy.base,0o700);
   copy.backup();
   if(!fs.existsSync(proof))copy.drill(path.join(copy.base,copy.snapshots()[0]),false);
