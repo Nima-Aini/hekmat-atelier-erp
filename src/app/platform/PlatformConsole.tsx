@@ -138,7 +138,19 @@ export default function PlatformConsole() {
           const operation = { ACTIVE: "suspend", SUSPENDED: "activate", FAILED: "retry" }[req.status as "ACTIVE" | "SUSPENDED" | "FAILED"];
           return <li key={req.id} className="flex flex-wrap items-center gap-2">
             <span>{req.label} · {statuses[req.status]}{req.error && " · " + req.error}</span>
-            {liveProvision && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => {
+            {liveProvision && req.status === "ACTIVE" && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={async () => {
+                try {
+                  const call = (cert?:string) => request("provision-requests","PATCH",{id:req.id,action:"offline",cert});
+                  const info = await call();
+                  if (info.issued) {setAlert("گواهی مدیران این آتلیه ثبت شده است.");return;}
+                  const file=document.createElement("a");
+                  file.href="data:text/plain;charset=utf-8,"+encodeURIComponent(JSON.stringify(info));
+                  file.download=info.atelier+".json"; file.click();
+                  const cert=window.prompt("درخواست عمومی ذخیره شد. پس از تطبیق مستقل اثر انگشت و امضای آفلاین، گواهی را وارد کنید. برای ادامه در زمان دیگر لغو کنید.\\n"+info.atelier+" "+info.fingerprint);
+                  if(cert?.trim() && (await call(cert.trim())).issued) setAlert("گواهی ثبت شد. فعال‌سازی تابع سیاست سرور است.");
+                } catch(e) { setAlert((e as Error).message); }
+              }}>گواهی نسخه ویندوز</button>}
+              {liveProvision && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => {
               void request("provision-requests", "PATCH", { id: req.id, action: "audit" }).then(r => setHistory({ id: req.id, events: r.history })).catch(e => setAlert((e as Error).message));
             }}>سابقه</button>}
             {liveProvision && operation && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => {

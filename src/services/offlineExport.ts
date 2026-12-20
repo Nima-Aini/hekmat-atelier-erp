@@ -145,7 +145,7 @@ async function authorized(client: PoolClient) {
       throw forbidden();
   }
   const actor = await getEmployeeContext(drizzle(client));
-  if (!actor || !enabledFor(actor.employeeId)) throw forbidden();
+  if (!actor || !enabledFor(actor.roleCode)) throw forbidden();
   const [settings] = (
     await client.query(
       "SELECT business_name FROM system_settings WHERE id='main_config'",
@@ -493,18 +493,32 @@ export async function collect(
   );
   return { data, count, bytes, access };
 }
+async function slotMaterial(path:string) {
+  const slot = process.env.HEKMAT_SLOT_ID;
+  if (!slot) return null;
+  const meta = await stat(path);
+  if (!/^[12]$/.test(slot) || path !== "/var/lib/hekmat-atelier-live/slots/"+slot+"/offline.json" ||
+      !meta.isFile() || meta.uid !== Number(process.env.HEKMAT_OPERATOR_UID) ||
+      meta.gid !== process.getgid?.() || (meta.mode & 0o777) !== 0o640 || meta.size > 4096 ||
+      (await realpath(path)) !== path) throw forbidden();
+  const item = JSON.parse(await readFile(path,"utf8"));
+  if (item.id !== process.env.ATELIER_WORKSPACE_ID || item.fingerprint !== process.env.HEKMAT_OFFLINE_FINGERPRINT) throw forbidden();
+  return {pem:Buffer.from(item.pem), cert:Buffer.from(item.cert,"base64")};
+}
+
 export async function verifiedSigner(path: string) {
+  const material = await slotMaterial(path);
   const invalid = () => new ApiError(503, "تنظیمات امضای عملیاتی تأیید نشد.");
   const meta = await stat(path);
   if (
     !meta.isFile() ||
     meta.size > 4096 ||
-    meta.mode & 0o077 ||
+    (!material && (meta.mode & 0o077)) ||
     (await realpath(path)) !== path ||
     path.startsWith(process.cwd() + "/")
   )
     throw invalid();
-  const key = createPrivateKey(await readFile(path));
+  const key = createPrivateKey(material?.pem ?? await readFile(path));
   const fingerprint = digest(
     createPublicKey(key).export({ format: "der", type: "spki" }),
   );
@@ -522,8 +536,10 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
   if (busy) throw new ApiError(429, "ساخت یک بسته در حال انجام است.");
   busy = true;
   try {
+    let approvedPermissions: string[] = [];
     const snapshot = await readOnly(async (client) => {
       const { actor, atelier, atelierName } = await authorized(client);
+      approvedPermissions = [...actor.permissions].sort();
       const time = (
         await client.query("SELECT transaction_timestamp() AS ts")
       ).rows[0].ts.toISOString();
@@ -570,7 +586,7 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
     const root = createPublicKey(
       await readFile(process.env.HEKMAT_ROOT_PUBLIC_FILE!),
     );
-    const cert = await readFile(process.env.HEKMAT_TENANT_CERT!);
+    const cert = (await slotMaterial(keyFile))?.cert ?? await readFile(process.env.HEKMAT_TENANT_CERT!);
     const identity = certificate(cert, root);
     if (
       identity.atelier !== snapshot.atelier ||
@@ -578,6 +594,13 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
     )
       throw forbidden();
     const result = wrap(cert, await seal(snapshot, input.password, signer));
+    // A revocation during collection or password derivation must prevent delivery.
+    await readOnly(async client => {
+      const current = await authorized(client);
+      if (current.actor.employeeId !== snapshot.user || current.atelier !== snapshot.atelier ||
+          JSON.stringify([...current.actor.permissions].sort()) !== JSON.stringify(approvedPermissions))
+        throw forbidden();
+    });
     await pool.query(
       "INSERT INTO audit_logs(action,entity_type,entity_id,actor_employee_id,details) VALUES('OFFLINE_EXPORT','offline_package',$1,$2,$3::jsonb)",
       [
