@@ -1,6 +1,9 @@
 name: HEKMAT offline Windows
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [codex/phase2-hardening]
+    paths: ['desktop/**', 'src/lib/offline*.ts', '.github/workflows/windows-offline.yml']
   push:
     branches: [feat/windows-offline-desktop, feat/pilot-onboarding]
     paths: ['desktop/**', 'src/**', 'tests/offline-export.test.ts', '.github/workflows/windows-offline.yml']

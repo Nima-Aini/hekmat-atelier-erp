@@ -138,19 +138,37 @@ export default function PlatformConsole() {
           const operation = { ACTIVE: "suspend", SUSPENDED: "activate", FAILED: "retry" }[req.status as "ACTIVE" | "SUSPENDED" | "FAILED"];
           return <li key={req.id} className="flex flex-wrap items-center gap-2">
             <span>{req.label} · {statuses[req.status]}{req.error && " · " + req.error}</span>
-            {liveProvision && req.status === "ACTIVE" && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={async () => {
+            {liveProvision && "desktop" in req && req.desktop && <span className="text-sm" role="status">
+              نسخه ویندوز · {({preparing:"در حال آماده‌سازی",ready:"آماده استفاده",review:"نیازمند بررسی",off:"غیرفعال"})[req.desktop]}
+            </span>}
+            {liveProvision && req.status==="ACTIVE" && req.approval && <>
+              <button type="button" className="atelier-button-secondary" disabled={busy} onClick={async()=>{
+                setBusy(true);
                 try {
-                  const call = (cert?:string) => request("provision-requests","PATCH",{id:req.id,action:"offline",cert});
-                  const info = await call();
-                  if (info.issued) {setAlert("گواهی مدیران این آتلیه ثبت شده است.");return;}
+                  const info=await request("provision-requests","PATCH",{id:req.id,action:"offline"});
+                  if(info.issued){setNotice("تأیید قبلاً ثبت شده است.");return;}
                   const file=document.createElement("a");
-                  file.href="data:text/plain;charset=utf-8,"+encodeURIComponent(JSON.stringify(info));
-                  file.download=info.atelier+".json"; file.click();
-                  const cert=window.prompt("درخواست عمومی ذخیره شد. پس از تطبیق مستقل اثر انگشت و امضای آفلاین، گواهی را وارد کنید. برای ادامه در زمان دیگر لغو کنید.\\n"+info.atelier+" "+info.fingerprint);
-                  if(cert?.trim() && (await call(cert.trim())).issued) setAlert("گواهی ثبت شد. فعال‌سازی تابع سیاست سرور است.");
-                } catch(e) { setAlert((e as Error).message); }
-              }}>گواهی نسخه ویندوز</button>}
-              {liveProvision && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => {
+                  file.href="data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify(info));
+                  file.download=info.atelier+".hreq";file.click();
+                  setAlert("");setNotice("درخواست را در ابزار تأیید مالک باز کنید. سپس فایل تأیید را همین‌جا انتخاب کنید.");
+                }catch(e){setAlert((e as Error).message)}finally{setBusy(false)}
+              }}>دریافت درخواست تأیید مالک</button>
+              <label className="atelier-button-secondary cursor-pointer">ثبت فایل تأیید
+                <input type="file" accept=".hcert" className="sr-only" disabled={busy} onChange={async e=>{
+                  const f=e.currentTarget.files?.[0];e.currentTarget.value="";
+                  if(!f)return;
+                  setBusy(true);
+                  try{
+                    if(f.size>2048||!f.name.endsWith(".hcert"))throw Error("فایل تأیید را انتخاب کنید.");
+                    const item=JSON.parse(await f.text());
+                    if(item.atelier!=="ws-"+req.id||typeof item.cert!=="string")throw Error("این فایل برای آتلیه انتخاب‌شده نیست.");
+                    const reply=await request("provision-requests","PATCH",{id:req.id,action:"offline",cert:item.cert});
+                    if(reply.issued){setAlert("");setNotice("تأیید شد. آماده‌سازی و پشتیبان‌گیری خودکار ادامه دارد.");}
+                  }catch(e){setAlert((e as Error).message)}finally{setBusy(false)}
+                }}/>
+              </label>
+            </>}
+            {liveProvision && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => {
               void request("provision-requests", "PATCH", { id: req.id, action: "audit" }).then(r => setHistory({ id: req.id, events: r.history })).catch(e => setAlert((e as Error).message));
             }}>سابقه</button>}
             {liveProvision && operation && <button type="button" className="atelier-button-secondary" disabled={busy} onClick={() => {

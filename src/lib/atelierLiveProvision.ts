@@ -5,7 +5,7 @@ export const LIVE_STATUSES = [
   "REQUESTED", "PROVISIONING", "DATABASE_READY", "MANAGER_READY", "STARTING", "VERIFYING", "ACTIVE", "FAILED", "SUSPENDED",
 ] as const;
 export type LiveStatus = typeof LIVE_STATUSES[number];
-export type LiveAtelier = { id: string; label: string; status: LiveStatus; error?: string };
+export type LiveAtelier = { id: string; label: string; status: LiveStatus; error?: string; desktop?: "preparing"|"review"|"ready"|"off"; approval?: boolean };
 export const CONTROL_SOCKET = "/run/hekmat-atelier/control.sock";
 export const CONTROL_BODY_MAX = 16384;
 const CONTROL_REPLY_MAX = 512 * 1024;
