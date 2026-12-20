@@ -87,7 +87,7 @@ await write(
   JSON.stringify({
     name: "hekmat-atelier-offline",
     productName: "HEKMAT Atelier Desktop",
-    version: "0.3.0",
+    version: "0.4.0",
     main: "main.cjs",
   }),
 );
@@ -224,8 +224,8 @@ for (const group of Resource.IconGroupEntry.fromEntries(resources.entries)) {
   );
 }
 for (const v of Resource.VersionInfo.fromEntries(resources.entries)) {
-  v.setFileVersion(0, 3, 0, 0, 1033);
-  v.setProductVersion(0, 3, 0, 0, 1033);
+  v.setFileVersion(0, 4, 0, 0, 1033);
+  v.setProductVersion(0, 4, 0, 0, 1033);
   v.setStringValues(
     { lang: 1033, codepage: 1200 },
     {

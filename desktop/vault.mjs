@@ -1,4 +1,4 @@
-import { enrolled } from "../src/lib/offlineTrust.ts";
+import { compatibleLegacy, openPlatformPackage } from "./platform-root.mjs";
 import { readdir } from "node:fs/promises";
 import { open, rename, rm, mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -129,7 +129,7 @@ export class Vault {
     try {
       plain = decrypt(bytes.subarray(16), key);
       const value = JSON.parse(plain.toString());
-      if ((value.signer ?? null) !== this.pin) throw Error();
+      if ((value.signer ?? null) !== this.pin && !(this.platform && compatibleLegacy(this.pin, value.signer, value.tenant) && value.archives?.length && value.archives.every(e => e.atelier === "legacy"))) throw Error();
       const entries = value.archives || [];
       if (
         entries.length > 32 ||
@@ -174,7 +174,7 @@ export class Vault {
       throw Error();
     const raw = await boundedRead(file, maxSize + 160);
     const { snapshot, tenant } = this.platform
-      ? await enrolled(raw, password, this.publicKey)
+      ? await openPlatformPackage(raw, password, this.publicKey)
       : { snapshot: await unseal(raw, password, this.publicKey), tenant: null };
     if (previous) {
       if (

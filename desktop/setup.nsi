@@ -12,11 +12,11 @@ RequestExecutionLevel user
 SetCompressor /SOLID zlib
 Icon "atelier.ico"
 UninstallIcon "atelier.ico"
-VIProductVersion "0.3.0.0"
+VIProductVersion "0.4.0.0"
 VIAddVersionKey "ProductName" "HEKMAT Atelier Desktop"
 VIAddVersionKey "FileDescription" "Hekmat Atelier Offline Installer"
 VIAddVersionKey "LegalCopyright" "HEKMAT Atelier"
-VIAddVersionKey "FileVersion" "0.3.0"
+VIAddVersionKey "FileVersion" "0.4.0"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -55,7 +55,7 @@ Section "HEKMAT"
   CreateShortcut "$DESKTOP\HEKMAT Atelier Desktop.lnk" "$INSTDIR\Hekmat.exe"
   CreateShortcut "$SMPROGRAMS\HEKMAT Atelier Desktop.lnk" "$INSTDIR\Hekmat.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "حکمت آتلیه — نسخه آفلاین"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.4.0"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Hekmat.exe"
   WriteRegStr HKCU "${KEY}" "Publisher" "HEKMAT Atelier"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

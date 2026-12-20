@@ -2,7 +2,7 @@ name: HEKMAT offline Windows
 on:
   workflow_dispatch:
   push:
-    branches: [feat/windows-offline-desktop]
+    branches: [feat/windows-offline-desktop, feat/pilot-onboarding]
     paths: ['desktop/**', 'src/**', 'tests/offline-export.test.ts', '.github/workflows/windows-offline.yml']
 permissions:
   contents: read
@@ -77,7 +77,7 @@ jobs:
             if ((Get-FileHash $snapshot).Hash -ne $before) { throw "Snapshot changed" }
           }
           Install-HekmatDemo
-          $process = Start-Process "$appDir\Hekmat.exe" -ArgumentList "--synthetic" -PassThru
+          $process = Start-Process "$appDir\Hekmat.exe" -PassThru
           Start-Sleep -Seconds 8
           $process.Refresh()
           if ($process.HasExited) { throw "Premature exit" }
