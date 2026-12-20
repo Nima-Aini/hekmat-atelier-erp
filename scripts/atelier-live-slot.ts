@@ -45,6 +45,29 @@ function stop() {
   }
 }
 
+async function managerConfig(id:string):Promise<Record<string,string>> {
+  const file=join("/var/lib/hekmat-atelier-live/slots",slot,"offline.json");
+  const marker=await lstat("/etc/hekmat/managers.enabled");
+  if(!marker.isFile() || marker.uid!==0 || (marker.mode&0o022)) return {};
+  const fd=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try {
+    const s=await fd.stat();
+    if(!s.isFile() || s.uid!==Number(process.env.ATELIER_OPERATOR_UID) ||
+       s.gid!==process.getgid?.() || (s.mode&0o777)!==0o640 || s.size>4096) return {};
+    const item=JSON.parse(await fd.readFile("utf8"));
+    if(item.id!==id || !/^[a-f0-9]{64}$/.test(item.fingerprint)) return {};
+    const proof=await lstat("/var/backups/hekmat-manager/ready/"+id+"-"+item.fingerprint);
+    if(!proof.isFile() || proof.uid!==0 || (proof.mode&0o022) || Date.now()-proof.mtimeMs>36*3600000) return {};
+    return {
+      HEKMAT_OFFLINE_MANAGERS:"true", HEKMAT_OFFLINE_ENABLED:"true", HEKMAT_SLOT_ID:slot, HEKMAT_OPERATOR_UID:String(s.uid),
+      HEKMAT_OFFLINE_SIGNING_KEY_FILE:file, HEKMAT_TENANT_CERT:file,
+      HEKMAT_OFFLINE_FINGERPRINT:item.fingerprint, HEKMAT_ROOT_PUBLIC_FILE:"/etc/hekmat/root.pem",
+      HEKMAT_OFFLINE_PDF_ARCHIVE:join(data,id,"issued"),HEKMAT_INSTALLER_DIR:"/opt/hekmat/installers",
+      HEKMAT_SHA_0:"f8414fa6d10c138acab5c8d4e77eb94884b7123e91aa18073dfc60883ee0eb1b",
+    };
+  } finally {await fd.close();}
+}
+
 async function apply() {
   if (reading || stopping) return;
   reading = true;
@@ -53,7 +76,8 @@ async function apply() {
       if (error.code !== "ENOENT") console.error("Atelier slot received an invalid specification.");
       return null;
     });
-    const wanted = spec && spec.id + ":" + spec.generation;
+    const offline = spec ? await managerConfig(spec.id).catch(() => ({} as Record<string,string>)) : {};
+    const wanted = spec && spec.id + ":" + spec.generation + ":" + (offline.HEKMAT_OFFLINE_FINGERPRINT || "off");
     if (active) {
       if (current !== wanted) stop();
       return;
@@ -70,7 +94,7 @@ async function apply() {
     current = wanted ?? undefined;
     const child = spawn(process.execPath, [".next/standalone/server.js"], {
       env: {
-        PATH: process.env.PATH, HOME: workspace, TZ: "Asia/Tehran", NODE_ENV: "production",
+        ...offline, PATH: process.env.PATH, HOME: workspace, TZ: "Asia/Tehran", NODE_ENV: "production",
         NEXT_TELEMETRY_DISABLED: "1", HOSTNAME: "127.0.0.1", PORT: port,
         APP_ENV: "staging", GIT_SHA: process.env.GIT_SHA, AUTH_SECRET: spec.authSecret,
         ATELIER_WORKSPACE_ID: spec.id, DB_DRIVER: "postgres", DATABASE_URL: spec.databaseUrl,

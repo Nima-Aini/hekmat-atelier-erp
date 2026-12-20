@@ -133,6 +133,56 @@ for (let index = 0; index < cookies.length; index++) {
   assert.equal(restored.result.targetVerified, true);
   assert.equal(restored.result.switched, false);
 }
+if (!staging) {
+  // Synthetic trust root exists only in this disposable process.
+  const {generateKeyPairSync,createPublicKey,sign}=await import("node:crypto");
+  const pair=generateKeyPairSync("ed25519");
+  const sudo=(...args)=>execFileSync("sudo",args,{stdio:"ignore"});
+  sudo("test","!","-e","/etc/hekmat");
+  sudo("test","!","-e","/run/hakmat-only");
+  sudo("install","-d","-m","755","/etc/hekmat");
+  sudo("install","-d","-m","700","/run/hakmat-only");
+  execFileSync("sudo",["tee","/run/hakmat-only/password"],{input:randomBytes(48),stdio:["pipe","ignore","ignore"]});
+  execFileSync("sudo",["tee","/etc/hekmat/root.pem"],{input:pair.publicKey.export({format:"pem",type:"spki"}),stdio:["pipe","ignore","ignore"]});
+  sudo("chmod","644","/etc/hekmat/root.pem");
+  const enroll=(id,cert)=>request(base,"PATCH",{id,action:"offline",cert},platform);
+  let other;
+  for(const id of ids){
+    const info=await success(await enroll(id),"Enrollment request");
+    assert.equal(info.atelier,"ws-"+id);
+    assert(!info.pem);
+    if(other)assert.equal((await enroll(id,other)).status,409);
+    const der=createPublicKey(info.publicPem).export({format:"der",type:"spki"});
+    const body=Buffer.concat([Buffer.from("HEKROOT1"+info.atelier),der]);
+    other=Buffer.concat([body,sign(null,body,pair.privateKey)]).toString("base64");
+    assert((await success(await enroll(id,other),"Enrollment certificate")).issued);
+    // Simulate the empty scan cursor, then require real per-tenant backup and recovery.
+    const slot=ids.indexOf(id)+1;
+    const d="/var/lib/hekmat-atelier-slot-"+slot+"/"+id+"/issued/ws-"+id;
+    sudo("install","-d","-m700","-o","hekmat-at-s"+slot,d);
+    execFileSync("sudo",["tee",d+"/scan.json"],{input:"null",stdio:["pipe","ignore","ignore"]});
+  }
+  sudo(process.execPath,"desktop/ops/fleet.mjs","backup");
+  sudo("touch","/etc/hekmat/managers.enabled");
+  await sleep(10000);
+  await waitFor("ACTIVE",ids);
+  let downloads;
+  for(const [index,id] of ids.entries()){
+    const api="/api/atelier/offline";
+    const meta=await success(await request(api,"GET",undefined,cookies[index]),"Offline options");
+    assert.equal(meta.downloads.length,1);
+    downloads ||= meta.downloads;
+    assert.deepEqual(downloads,meta.downloads);
+    const payload={modules:["customers"],password,pdfs:false};
+    const pkg=await request(api,"POST",payload,cookies[index]);
+    assert.equal(pkg.status,200);
+    const bytes=Buffer.from(await pkg.arrayBuffer());
+    assert.equal(bytes.subarray(9,1+bytes[0]-108).toString(),"ws-"+id);
+    const sec=signedCookie(await login(id+":secretary-"+id,password),"__Host-hekmat_atelier_route");
+    assert.equal((await request(api,"POST",payload,sec)).status,403);
+    assert.equal((await request(api,"GET",undefined,platform)).status,403);
+  }
+}
 const lists = await Promise.all(ids.map(async id => success(await request(accountPath(id), "GET", undefined, platform), "List scoped workspace accounts")));
 for (let index = 0; index < lists.length; index++) {
   assert.deepEqual(lists[index].accounts.map(account => account.username).sort(), ["manager", "secretary-" + ids[index]]);
@@ -141,6 +191,7 @@ const account = lists[0].accounts.find(account => account.username === "manager"
 const patch = { username: "manager-renamed", password: randomBytes(22).toString("hex") };
 assert.equal((await request(accountPath(ids[1]) + "&account=" + account, "PATCH", patch, platform)).status, 404);
 await success(await request(accountPath(ids[0]) + "&account=" + account, "PATCH", patch, platform), "Edit workspace account");
+if(!staging) assert.equal((await request("/api/atelier/offline","GET",undefined,alpha)).status,403);
 assert.equal((await login("drill-alpha:manager", password)).status, 401);
 assert([401, 403].includes((await request("/api/backups", "GET", undefined, alpha)).status));
 assert.equal((await login("drill-alpha:manager-renamed", patch.password)).status, 200);

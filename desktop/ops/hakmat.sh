@@ -81,7 +81,9 @@ JS
  systemctl show "$job.service" -p Result -p MemoryPeak -p CPUUsageNSec
  ;;
 activate)
- [[ $# = 2 && $2 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && -f $conf ]]
+ [[ $# = 2 && $2 = managers && -f $conf && -f /etc/hekmat/managers.enabled ]]
+ systemctl is-active --quiet hakmat-copy.timer
+ [[ $(systemctl show hakmat-copy.service -p Result --value) = success && -s /run/hakmat-only/password ]]
  [[ -s $dir/legacy/issued.json && ! -e $drop/80-offline.conf ]]
  pin=$(openssl pkey -pubin -in "$key/verify.pem" -outform DER | sha256sum | cut -d' ' -f1)
  cat >>"$base/pilot.env" <<SETTINGS
@@ -91,7 +93,7 @@ HEKMAT_TENANT_CERT=$base/hakmat.cert
 HEKMAT_ROOT_PUBLIC_FILE=$base/root.pem
 HEKMAT_INSTALLER_DIR=/opt/hekmat/installers
 HEKMAT_SHA_0=f8414fa6d10c138acab5c8d4e77eb94884b7123e91aa18073dfc60883ee0eb1b
-HEKMAT_OFFLINE_EMPLOYEES=$2
+HEKMAT_OFFLINE_MANAGERS=true
 HEKMAT_LEGACY_ACCEPTED=false
 HEKMAT_OFFLINE_ENABLED=true
 SETTINGS

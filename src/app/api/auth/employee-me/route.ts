@@ -31,7 +31,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       success: true,
       employee: row.employee,
-      offlineExport: enabledFor(id),
+      offlineExport: row.employee.offboardingStage === "active" && enabledFor(row.roleCode),
       account: { username: row.account.username, lastLoginAt: row.account.lastLoginAt },
       role: { code: row.roleCode, name: row.roleName },
       permissions: permissions.map((p) => p.code),

@@ -19,13 +19,15 @@ const input = {
 it("denies default, other accounts and central control plane", () => {
   vi.stubEnv("HEKMAT_OFFLINE_ENABLED", "false");
   vi.stubEnv("HEKMAT_OFFLINE_EMPLOYEES", actor.employeeId);
-  expect(enabledFor(actor.employeeId)).toBe(false);
+  expect(enabledFor("admin")).toBe(false);
   vi.stubEnv("HEKMAT_OFFLINE_ENABLED", "true");
   vi.stubEnv("PLATFORM_CONTROL_ONLY", "false");
-  expect(enabledFor(actor.employeeId)).toBe(true);
-  expect(enabledFor(crypto.randomUUID())).toBe(false);
+  expect(enabledFor("admin")).toBe(false);
+  vi.stubEnv("HEKMAT_OFFLINE_MANAGERS","true");
+  expect(enabledFor("admin")).toBe(true);
+  for (const role of [actor.employeeId, "platform_admin", "secretary", "employee", undefined]) expect(enabledFor(role)).toBe(false);
   vi.stubEnv("PLATFORM_CONTROL_ONLY", "true");
-  expect(enabledFor(actor.employeeId)).toBe(false);
+  expect(enabledFor("admin")).toBe(false);
 });
 it("rejects supplied identity, role, paths and non-module selections", () => {
   expect(parseExport(input)).toEqual(input);

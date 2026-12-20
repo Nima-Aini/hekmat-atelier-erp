@@ -1,3 +1,5 @@
+import { enrollment } from "./tenant-enrollment";
+import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
@@ -220,6 +222,26 @@ async function operation(url: string | undefined, body: Record<string, unknown>)
   if (url === "/audit") return { history: job.history };
   if (url === "/accounts") return listWorkspaceAccounts(await configuration(job), job.id);
   return withJobLock(job.id, async () => {
+    if (url === "/offline") {
+      if (jobs.get(job.id)?.status !== "ACTIVE" || (body.cert !== undefined && typeof body.cert !== "string"))
+        throw new PlatformError(409, "آتلیه باید فعال باشد.");
+      await configuration(job);
+      try {
+        const info = await enrollment(state, job.id, "/etc/hekmat/root.pem", body.cert as string | undefined);
+        if (info.issued) {
+          const dir = join(state, "instances", job.id, "offline");
+          const since = (await lstat(join(dir,"tenant.cert"))).mtime.toISOString();
+          await writeAtomic(join(root,"slots",String(job.slot),"offline.json"), {
+            since,
+            id:job.id, fingerprint:info.fingerprint,
+            pem:await readFile(join(dir,"sign.pem"),"utf8"),
+            cert:(await readFile(join(dir,"tenant.cert"))).toString("base64"),
+          },0o640);
+        }
+        console.info("atelier.offline", job.id, info.issued);
+        return info;
+      } catch { throw new PlatformError(409, "ریشه، کلید یا گواهی آتلیه معتبر نیست."); }
+    }
     if (url === "/manager") {
       if (job.status !== "DATABASE_READY") throw new PlatformError(409, "ثبت مدیر اولیه در وضعیت فعلی مجاز نیست.");
       const cfg = await configuration(job);
