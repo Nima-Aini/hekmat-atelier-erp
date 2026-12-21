@@ -44,7 +44,7 @@ jobs:
           # The ERP template fixture must be outside public/ on the same drive.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-      - run: node --import tsx --test desktop/check.mjs
+      - run: node --import tsx --test desktop/check.mjs desktop/owner/check.mjs
       - name: Build synthetic package set and scan app before packing
         shell: pwsh
         run: |

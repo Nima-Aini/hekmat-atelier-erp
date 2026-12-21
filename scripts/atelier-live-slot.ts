@@ -1,6 +1,7 @@
+import { provisionPages } from "./official-pages";
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, mkdir, open } from "node:fs/promises";
+import { readFile, lstat, mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import { liveWorkspaceId } from "../src/lib/atelierLiveProvision";
 
@@ -57,13 +58,15 @@ async function managerConfig(id:string):Promise<Record<string,string>> {
     const item=JSON.parse(await fd.readFile("utf8"));
     if(item.id!==id || !/^[a-f0-9]{64}$/.test(item.fingerprint)) return {};
     const proof=await lstat("/var/backups/hekmat-manager/ready/"+id+"-"+item.fingerprint);
-    if(!proof.isFile() || proof.uid!==0 || (proof.mode&0o022) || Date.now()-proof.mtimeMs>36*3600000) return {};
+    if(proof.mtimeMs>Date.now()||!proof.isFile() || proof.uid!==0 || (proof.mode&0o022) || Date.now()-proof.mtimeMs>36*3600000) return {};
+    const receipt="/var/backups/hekmat-manager/ready/"+id+"-"+item.fingerprint;
+    if((await readFile(receipt,"utf8"))!== (await readFile("/proc/sys/kernel/random/boot_id","utf8")).trim())return {};
     return {
       HEKMAT_OFFLINE_MANAGERS:"true", HEKMAT_OFFLINE_ENABLED:"true", HEKMAT_SLOT_ID:slot, HEKMAT_OPERATOR_UID:String(s.uid),
       HEKMAT_OFFLINE_SIGNING_KEY_FILE:file, HEKMAT_TENANT_CERT:file,
       HEKMAT_OFFLINE_FINGERPRINT:item.fingerprint, HEKMAT_ROOT_PUBLIC_FILE:"/etc/hekmat/root.pem",
-      HEKMAT_OFFLINE_PDF_ARCHIVE:join(data,id,"issued"),HEKMAT_INSTALLER_DIR:"/opt/hekmat/installers",
-      HEKMAT_SHA_0:"f8414fa6d10c138acab5c8d4e77eb94884b7123e91aa18073dfc60883ee0eb1b",
+      HEKMAT_OFFLINE_PDF_ARCHIVE:join(data,id,"issued"),HEKMAT_INSTALLER_DIR:"/opt/hekmat/installers/0.4.0",
+      HEKMAT_SHA_0:"3e43f96eabd6c1f8f3b9355e799901e79b28622cef827b00eaceb6f3d731ddd1",
     };
   } finally {await fd.close();}
 }
@@ -91,6 +94,8 @@ async function apply() {
       const stat = await lstat(dir);
       if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error("Unsafe tenant data directory.");
     }
+    try { await provisionPages(templates); }
+    catch { console.warn("atelier.templates.review",spec.id); }
     current = wanted ?? undefined;
     const child = spawn(process.execPath, [".next/standalone/server.js"], {
       env: {

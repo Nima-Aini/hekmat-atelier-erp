@@ -36,7 +36,7 @@ keys)
 prepare)
  # arguments: public root, enrollment cert, verified installer, Chromium, template dir
  [[ $# = 6 && -x $5 && -d $6 && $5 = /* && $6 = /* && ! -e $conf ]]
- [[ $(sha256sum "$4" | cut -d' ' -f1) = f8414fa6d10c138acab5c8d4e77eb94884b7123e91aa18073dfc60883ee0eb1b ]]
+ [[ $(sha256sum "$4" | cut -d' ' -f1) = 3e43f96eabd6c1f8f3b9355e799901e79b28622cef827b00eaceb6f3d731ddd1 ]]
  [[ ! -e $base/pilot.env && ! -e $base/hakmat.cert && ! -e $base/root.pem ]]
  read -r -p 'Independent platform fingerprint (SHA256): ' approved
  [[ $approved =~ ^[0-9a-f]{64}$ ]]
@@ -54,7 +54,8 @@ JS
  chmod 0644 "$base/root.pem"
  install -m644 "$3" "$base/hakmat.cert"
  install -d -m755 /opt/hekmat/installers
- install -m644 "$4" /opt/hekmat/installers/Hekmat-Atelier-Setup-Windows10-11-x64.exe
+ install -d -m755 /opt/hekmat/installers/0.4.0
+ install -m644 "$4" /opt/hekmat/installers/0.4.0/Hekmat-Atelier-Setup-Windows10-11-x64.exe
  install -d -m700 -o "$user" -g "$user" "$dir"
  install -d -m755 /opt/hekmat/hakmat
  [[ ! -e /opt/hekmat/hakmat/current ]]
@@ -91,8 +92,8 @@ HEKMAT_OFFLINE_SIGNING_KEY_FILE=$key/sign.pem
 HEKMAT_OFFLINE_FINGERPRINT=$pin
 HEKMAT_TENANT_CERT=$base/hakmat.cert
 HEKMAT_ROOT_PUBLIC_FILE=$base/root.pem
-HEKMAT_INSTALLER_DIR=/opt/hekmat/installers
-HEKMAT_SHA_0=f8414fa6d10c138acab5c8d4e77eb94884b7123e91aa18073dfc60883ee0eb1b
+HEKMAT_INSTALLER_DIR=/opt/hekmat/installers/0.4.0
+HEKMAT_SHA_0=3e43f96eabd6c1f8f3b9355e799901e79b28622cef827b00eaceb6f3d731ddd1
 HEKMAT_OFFLINE_MANAGERS=true
 HEKMAT_LEGACY_ACCEPTED=false
 HEKMAT_OFFLINE_ENABLED=true
