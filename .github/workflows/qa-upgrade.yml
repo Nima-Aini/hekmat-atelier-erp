@@ -1,0 +1,88 @@
+name: Isolated sequential HEKMAT upgrade
+on:
+  push:
+    branches: ['qa/040-sequential-isolated']
+    paths: ['.github/workflows/qa-upgrade.yml']
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b3bdadeef6b93257a0e05d567f66dc2f52a2f19c
+          persist-credentials: false
+          path: old
+      - uses: actions/checkout@v4
+        with:
+          ref: 4649359f1bf53fe9bc71cf16fa63e8f01fff2ce1
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Sequential installers on a fresh disposable account
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $env:MAKENSIS = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $env:MAKENSIS)) { choco install nsis --version=3.11 -y }
+          $install="$env:LOCALAPPDATA\Programs\HEKMAT Atelier Desktop"
+          $vault="$env:APPDATA\HEKMAT Atelier Desktop\trial-03"
+          if ((Test-Path $install) -or (Test-Path $vault)) {throw 'Expected a clean VM'}
+          $rt="$env:RUNNER_TEMP\ui"
+          $env:ELECTRON_TEST_BINARY="$rt\electron.exe"
+          $env:CHECK_ASAR="$install\resources\app.asar"
+          foreach($v in @('old','candidate')){
+            Push-Location $v
+            npm ci --no-audit --no-fund
+            npm --prefix desktop ci --no-audit --no-fund
+            $out="$env:RUNNER_TEMP\package-$v"
+            $env:PHASE=$v
+            if($v -eq 'candidate'){
+              $env:HEKMAT_PUBLIC_KEY="$env:RUNNER_TEMP\package-old\demo\trust.pem"
+              $env:ELECTRON_ZIP="$env:RUNNER_TEMP\package-old\electron.zip"
+            }
+            node --import tsx desktop/build.mjs $out --common --demo
+            if($v -eq 'old'){
+              New-Item -ItemType Directory -Path $rt | Out-Null
+              tar -xf "$out\electron.zip" -C $rt
+            }
+            $exe="$out\Hekmat-Atelier-Setup-Windows10-11-x64.exe"
+            $i=Start-Process $exe -ArgumentList '/S' -Wait -PassThru
+            if($i.ExitCode -ne 0){throw 'Installer failed'}
+            if((Get-FileHash $env:CHECK_ASAR).Hash -ne (Get-FileHash "$out\win\resources\app.asar").Hash){throw 'Installed ASAR mismatch'}
+            $label=(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HekmatAtelierOffline').DisplayVersion
+            if($label -ne $(if($v -eq 'old'){'0.3.0'}else{'0.4.0'})){throw "Wrong installed version $label"}
+            $child=Start-Process "$install\Hekmat.exe" -ArgumentList '--synthetic' -PassThru
+            Start-Sleep -Seconds 5
+            if($child.HasExited){throw 'Packaged launch failed'}
+            if(!$child.CloseMainWindow() -or !$child.WaitForExit(10000)){Stop-Process -Id $child.Id -Force}
+            $prefix=(Get-Content -Raw desktop/smoke.mjs) -replace "(?s)try \{\s+await start\(\);.*$",""
+            $prefix=$prefix.Replace('join(build, "app")','process.env.CHECK_ASAR')
+            if(!$prefix.Contains('process.env.CHECK_ASAR') -or $prefix.Contains('await choose("admin"')){throw 'Unexpected smoke test harness'}
+            $probe=@'
+          try {
+            await start();
+            if(process.env.PHASE==="old")await choose("admin",true);
+            else {
+              await page.locator('[name="local"]').fill(local);
+              await page.locator('[type="submit"]').click();
+            }
+            await page.locator("aside").waitFor();
+            assert.equal(external.size,0);
+            console.log("Protected profile open",process.env.PHASE);
+          } finally { if(instance)await instance.close() }
+          '@
+            Set-Content -Path desktop/upgrade-probe.mjs -Value ($prefix+$probe) -Encoding utf8
+            node --import tsx desktop/upgrade-probe.mjs "$env:RUNNER_TEMP\package-old"
+            $now=(Get-ChildItem $vault -File | Where-Object Name -match '(^snapshot\.v1$|\.hka$)' | Sort-Object Name | Get-FileHash).Hash -join ','
+            if(!$now -or !(Test-Path "$vault\snapshot.v1")){throw 'Missing protected profile'}
+            if($v -eq 'old'){$prior=$now}else{if($prior -ne $now){throw 'Profile changed'}}
+            Write-Output "Verified installed $label and protected data"
+            Pop-Location
+          }
+          Write-Output 'UPGRADE VERIFIED'
