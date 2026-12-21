@@ -1,3 +1,4 @@
+import {checkInstaller,releaseDir,releaseHash} from "./common-installer";
 import { provisionPages } from "./official-pages";
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
@@ -61,12 +62,13 @@ async function managerConfig(id:string):Promise<Record<string,string>> {
     if(proof.mtimeMs>Date.now()||!proof.isFile() || proof.uid!==0 || (proof.mode&0o022) || Date.now()-proof.mtimeMs>36*3600000) return {};
     const receipt="/var/backups/hekmat-manager/ready/"+id+"-"+item.fingerprint;
     if((await readFile(receipt,"utf8"))!== (await readFile("/proc/sys/kernel/random/boot_id","utf8")).trim())return {};
+    await checkInstaller();
     return {
       HEKMAT_OFFLINE_MANAGERS:"true", HEKMAT_OFFLINE_ENABLED:"true", HEKMAT_SLOT_ID:slot, HEKMAT_OPERATOR_UID:String(s.uid),
       HEKMAT_OFFLINE_SIGNING_KEY_FILE:file, HEKMAT_TENANT_CERT:file,
       HEKMAT_OFFLINE_FINGERPRINT:item.fingerprint, HEKMAT_ROOT_PUBLIC_FILE:"/etc/hekmat/root.pem",
-      HEKMAT_OFFLINE_PDF_ARCHIVE:join(data,id,"issued"),HEKMAT_INSTALLER_DIR:"/opt/hekmat/installers/0.4.0",
-      HEKMAT_SHA_0:"3e43f96eabd6c1f8f3b9355e799901e79b28622cef827b00eaceb6f3d731ddd1",
+      HEKMAT_OFFLINE_PDF_ARCHIVE:join(data,id,"issued"),HEKMAT_INSTALLER_DIR:releaseDir,
+      HEKMAT_SHA_0:releaseHash,
     };
   } finally {await fd.close();}
 }
