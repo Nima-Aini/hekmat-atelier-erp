@@ -56,18 +56,3 @@ test('invalid template pair is never published',async t=>{
  await assert.rejects(provisionPages(dir,root));
  assert.throws(()=>readFileSync(join(dir,'1.jpg')));
 });
-test('installer readiness verifies content and invalidates cached metadata',async t=>{
-  const {checkInstaller}=await import('../../scripts/common-installer.ts');
-  const {createHash}=await import('node:crypto');
-  const {realpathSync,statSync}=await import('node:fs');
-  const file=join(realpathSync(sandbox(t)),'setup.exe');
-  const bytes=randomBytes(1500),hash=createHash('sha256').update(bytes).digest('hex');
-  await assert.rejects(checkInstaller(file,hash));
-  writeFileSync(file,bytes,{mode:0o600});
-  const uid=statSync(file).uid;
-  await checkInstaller(file,hash,uid);
-  await checkInstaller(file,hash,uid);
-  await assert.rejects(checkInstaller(file,hash,uid+1));
-  writeFileSync(file,randomBytes(1501));
-  await assert.rejects(checkInstaller(file,hash,uid));
-});

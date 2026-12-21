@@ -1,0 +1,23 @@
+import {test} from 'vitest';
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+test.skipIf(process.platform !== 'linux')('installer readiness verifies content and invalidates cached metadata',async ({onTestFinished})=>{
+  const {checkInstaller}=await import('../scripts/common-installer');
+  const {createHash}=await import('node:crypto');
+  const {realpathSync,statSync}=await import('node:fs');
+  const dir=mkdtempSync(join(tmpdir(),'distribution-'));
+  onTestFinished(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(realpathSync(dir),'setup.exe');
+  const bytes=randomBytes(1500),hash=createHash('sha256').update(bytes).digest('hex');
+  await assert.rejects(checkInstaller(file,hash));
+  writeFileSync(file,bytes,{mode:0o600});
+  const uid=statSync(file).uid;
+  await checkInstaller(file,hash,uid);
+  await checkInstaller(file,hash,uid);
+  await assert.rejects(checkInstaller(file,hash,uid+1));
+  writeFileSync(file,randomBytes(1501));
+  await assert.rejects(checkInstaller(file,hash,uid));
+});
