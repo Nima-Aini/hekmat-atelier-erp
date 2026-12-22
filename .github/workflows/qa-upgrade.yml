@@ -1,7 +1,7 @@
 name: Isolated sequential HEKMAT upgrade
 on:
-  push:
-    branches: ['qa/040-sequential-isolated']
+  pull_request:
+    branches: ['feat/pilot-onboarding']
     paths: ['.github/workflows/qa-upgrade.yml']
 permissions:
   contents: read
