@@ -105,7 +105,7 @@ async function fieldsForDraft(draft: Draft) {
   return fields;
 }
 const optionalContract = { discount: "تخفیف", discountPercent: "درصد تخفیف", expectedDeposit: "بیعانه",
-  installmentDates: "سررسید اقساط", manualTitle: "عنوان قلم دستی", manualAmount: "مبلغ قلم دستی",
+  installmentCount: "تعداد اقساط", installmentDates: "سررسید اقساط", manualTitle: "عنوان قلم دستی", manualAmount: "مبلغ قلم دستی",
   executionLocation: "محل اجرا", notes: "یادداشت" };
 
 function contractInput(values: Record<string, string>, text: string) {
@@ -444,7 +444,8 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
     } else if (clean) {
       if (finance.clear.length) {
         for (const key of finance.clear) delete values[key];
-        delete values._invalid;
+        if (values._invalid && finance.clear.includes(values._invalid)) delete values._invalid;
+        attempted = undefined;
       } else {
       if (interpreted && ["answer","correction","selection"].includes(interpreted.intent)) {
         for (const [field,value] of Object.entries(interpreted.fields)) if (Object.hasOwn(correctionFields,field) && clean.includes(normalizeBusinessText(value))) updates[field]=value;
@@ -461,7 +462,7 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
           if (supplied.discountPercent) delete supplied.discount;
           // Intent flags are set only by initial requests or explicit amounts.
           for (const [key,value] of Object.entries(supplied)) if (!key.startsWith("_")) updates[key]=value;
-          const schedule=(current==="installmentDates" || naturalCorrection) && values.date && relativeInstallments(text,Number(values.installmentCount ?? updates.installmentCount),readCreationDate(values.date));
+          const schedule=(current==="installmentDates" || naturalCorrection) && values.date && relativeInstallments(text,Number(updates.installmentCount ?? values.installmentCount),readCreationDate(values.date));
           if (schedule) updates.installmentDates=schedule;
         }
         if (["reservation_create","contract_create"].includes(draft.operation) && current!=="installmentDates" && !updates.installmentDates) {
@@ -527,9 +528,13 @@ export async function continueCreationDraft(actor: EmployeeContext, draftId: str
       if (key==="discountPercent" && (!/^\d+(?:\.\d{1,2})?$/.test(normalizeBusinessText(value)) || Number(normalizeBusinessText(value))>100)) throw new ApiError(422,"درصد تخفیف باید بین صفر و صد باشد.");
       if (key==="discount") delete values.discountPercent;
       if (key==="discountPercent") delete values.discount;
-      if (key==="installmentCount" && values.installmentCount!==value) {
-        if (!/^\d{1,2}$/u.test(value) || Number(value)<1 || Number(value)>36) throw new ApiError(422,"تعداد اقساط باید بین ۱ و ۳۶ باشد.");
-        delete values.installmentDates;
+      if (key==="installmentCount") {
+        const count = normalizeBusinessText(value);
+        if (!/^\d{1,2}$/u.test(count) || Number(count)<1 || Number(count)>36) throw new ApiError(422,"تعداد اقساط باید بین ۱ و ۳۶ باشد.");
+        const normalizedCount = String(Number(count));
+        if (values.installmentCount!==normalizedCount) delete values.installmentDates;
+        values.installmentCount=normalizedCount;
+        continue;
       }
       if (key==="installmentDates") {
         const dates=parseInstallmentDates(value);

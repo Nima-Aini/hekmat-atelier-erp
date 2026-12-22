@@ -712,7 +712,30 @@ try {
  const fullDeposit=await askGrounded("۱۸ میلیون تومان");
  assert.match(fullDeposit.reply,/برای این تعداد قسط کافی نیست/);
  assert.ok(!fullDeposit.confirmation);
- await askGrounded("بیعانه نمیخواد");
+ const noDeposit = await askGrounded("بیعانه نمیخواد");
+ const countEdit = await page.request.post(`${base}/api/ai`, {data:{
+  action:"draft_edit", draftId:noDeposit.draft.id, draftRevision:noDeposit.draft.revision, field:"تعداد اقساط", value:"۲",
+ }});
+ assert.ok(countEdit.ok());
+ const correctedCount = await countEdit.json();
+ assert.ok(correctedCount.draft.summary.some(row=>row.label==="تعداد اقساط" && row.value==="2"));
+ await page.reload();
+ await page.getByRole("button",{name:"لغو پیش‌نویس",exact:true}).waitFor();
+ const restoredCatalog = await askGrounded("پکیج چیا داریم؟");
+ assert.equal(restoredCatalog.draft.id, nestedStart.id);
+ assert.ok(restoredCatalog.draft.choices.some(row=>row.id===bundle.id));
+ const cashTerms = await askGrounded("نقدی باشه");
+ assert.ok(!cashTerms.draft && cashTerms.confirmation);
+ assert.ok(!cashTerms.confirmation.comparison.some(row=>row.field.includes("(پیشنهادی)")));
+ assert.ok(cashTerms.confirmation.comparison.some(row=>row.field==="وجه دریافتی" && row.after.replace(/[^۰-۹]/g,"")==="۰"));
+ await page.getByRole("button",{name:"لغو",exact:true}).click();
+ await page.getByRole("button",{name:"لغو",exact:true}).waitFor({state:"hidden"});
+ await askGrounded("یه قرارداد جدید با تخفیف، بیعانه و سه قسط برای مشتری آزمایشی نقره ثبت کن.");
+ await askGrounded(syntheticType);
+ await askGrounded("۱۴۱۵/۰۳/۲۴ ساعت ۱۷:۳۰");
+ await askGrounded("پکیج نقره‌ای رگرسیون");
+ await askGrounded("سالن رگرسیون نقره");
+ await askGrounded("۱۰ درصد");
  await askGrounded("سه قسط رو دو قسط کن");
  await askGrounded("دو قسط رو سه قسط کن");
  await askGrounded("بیعانه ۲ میلیون تومان باشه");
