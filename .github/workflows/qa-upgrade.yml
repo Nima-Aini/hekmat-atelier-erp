@@ -62,6 +62,7 @@ jobs:
             if($child.HasExited){throw 'Packaged launch failed'}
             if(!$child.CloseMainWindow() -or !$child.WaitForExit(10000)){Stop-Process -Id $child.Id -Force}
             $prefix=(Get-Content -Raw desktop/smoke.mjs) -replace "(?s)try \{\s+await start\(\);.*$",""
+            $prefix=$prefix.Replace('const profile = await mkdtemp(join(tmpdir(), "atelier-test-"));','const profile = join(tmpdir(), "shared-upgrade-040");')
             $prefix=$prefix.Replace('join(build, "app")','process.env.CHECK_ASAR')
             if(!$prefix.Contains('process.env.CHECK_ASAR') -or $prefix.Contains('await choose("admin"')){throw 'Unexpected smoke test harness'}
             $probe=@'
@@ -72,7 +73,7 @@ jobs:
               await page.locator('[name="local"]').fill(local);
               await page.locator('[type="submit"]').click();
             }
-            await page.locator("aside").waitFor();
+            await page.locator("aside").waitFor().catch(async e=>{console.log((await page.locator("body").innerText()).slice(-400));throw e});
             assert.equal(external.size,0);
             console.log("Protected profile open",process.env.PHASE);
           } finally { if(instance)await instance.close() }
