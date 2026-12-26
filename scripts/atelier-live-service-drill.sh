@@ -5,6 +5,9 @@ umask 077
 [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true ]]
 sudo bash scripts/bootstrap-atelier-postgres.sh --apply
 sudo install -d -m 0700 /etc/hekmat-atelier-live
+sudo test ! -e /etc/hekmat-atelier-live/legacy.env
+printf 'GEMINI_API_KEY="%s"\nLEGACY_ONLY_CANARY=isolated\n' "$(openssl rand -hex 24)" | sudo sh -c 'umask 077; cat > /etc/hekmat-atelier-live/legacy.env'
+node --test scripts/atelier-gemini-check.mjs
 platform_secret=$(openssl rand -hex 32)
 legacy_secret=$(openssl rand -hex 32)
 legacy_password=$(openssl rand -hex 24)

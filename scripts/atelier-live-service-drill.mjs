@@ -53,6 +53,9 @@ async function waitFor(status, ids) {
   }
   assert.fail("Timed out waiting for " + status);
 }
+function checkGemini() {
+  if (!staging) execFileSync("sudo", [process.execPath, "scripts/atelier-gemini-check.mjs", "--runtimes"], {stdio:"inherit"});
+}
 const ids = ["drill-alpha", "drill-beta"];
 const password = randomBytes(22).toString("hex");
 for (const id of ids) {
@@ -67,6 +70,7 @@ for (const id of ids) {
   await success(await request(accountPath(id), "POST", { name: "مدیر آزمایشی", mobile: "09000000111", username: "manager", password }, platform), "Initialize workspace manager");
 }
 await waitFor("ACTIVE", ids);
+checkGemini();
 const login = (id, password) => request("/api/auth/employee-login", "POST", { username: id, password });
 const alpha = signedCookie(await login("drill-alpha:manager", password), "__Host-hekmat_atelier_route");
 const beta = signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route");
@@ -208,6 +212,7 @@ await waitFor("ACTIVE", ids);
 const systemctl = (args, stdio = "ignore") => execFileSync(staging ? "systemctl" : "sudo", staging ? args : ["systemctl", ...args], { stdio });
 systemctl(["restart", "hekmat-atelier-operator.service", "hekmat-atelier-runtime@2.service"]);
 await waitFor("ACTIVE", ids);
+checkGemini();
 assert.equal((await login("drill-beta:manager", password)).status, 200);
 assert.equal((await login("drill-alpha:manager-renamed", patch.password)).status, 200);
 if (staging) {

@@ -61,6 +61,8 @@ install -d -o "$op" -g "$gw" -m 2750 "$root/routes"
 install -d -o "$op" -g "$slot1" -m 2710 "$root/slots/1"
 install -d -o "$op" -g "$slot2" -m 2710 "$root/slots/2"
 
+node "$project/scripts/atelier-gemini-credential.mjs" || fail "Runtime Gemini configuration unavailable."
+
 if [[ ! -e $config/ports.env ]]; then
   used_ports=$(ss -H -ltn | awk '{sub(/^.*:/,"",$4); print $4}')
   ports=()
@@ -193,6 +195,8 @@ StateDirectory=hekmat-atelier-slot-%i
 StateDirectoryMode=0700
 EnvironmentFile=$config/ports.env
 EnvironmentFile=$config/release.env
+LoadCredential=gemini:$config/runtime-gemini
+LimitCORE=0
 Environment=ATELIER_OPERATOR_UID=$(id -u "$op")
 ExecStart=$prefix/node --import tsx scripts/atelier-live-slot.ts %i
 MemoryHigh=320M

@@ -73,6 +73,15 @@ async function managerConfig(id:string):Promise<Record<string,string>> {
   } finally {await fd.close();}
 }
 
+// systemd supplies only the derived credential. Ignore stale per-slot overrides.
+async function geminiKey() {
+  const directory = process.env.CREDENTIALS_DIRECTORY;
+  if (directory !== "/run/credentials/hekmat-atelier-runtime@" + slot + ".service") throw new Error("Missing credential directory.");
+  const key = await readFile(join(directory, "gemini"), "utf8");
+  if (!/^[A-Za-z0-9._-]{16,256}$/.test(key)) throw new Error("Invalid runtime credential.");
+  return key;
+}
+
 async function apply() {
   if (reading || stopping) return;
   reading = true;
@@ -98,10 +107,12 @@ async function apply() {
     }
     try { await provisionPages(templates); }
     catch { console.warn("atelier.templates.review",spec.id); }
+    const key = await geminiKey();
+    if (stopping) return;
     current = wanted ?? undefined;
     const child = spawn(process.execPath, [".next/standalone/server.js"], {
       env: {
-        ...offline, PATH: process.env.PATH, HOME: workspace, TZ: "Asia/Tehran", NODE_ENV: "production",
+        ...offline, GEMINI_API_KEY: key, PATH: process.env.PATH, HOME: workspace, TZ: "Asia/Tehran", NODE_ENV: "production",
         NEXT_TELEMETRY_DISABLED: "1", HOSTNAME: "127.0.0.1", PORT: port,
         APP_ENV: "staging", GIT_SHA: process.env.GIT_SHA, AUTH_SECRET: spec.authSecret,
         ATELIER_WORKSPACE_ID: spec.id, DB_DRIVER: "postgres", DATABASE_URL: spec.databaseUrl,
