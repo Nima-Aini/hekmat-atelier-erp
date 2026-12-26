@@ -5,6 +5,9 @@ umask 077
 [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true ]]
 sudo bash scripts/bootstrap-atelier-postgres.sh --apply
 sudo install -d -m 0700 /etc/hekmat-atelier-live
+sudo test ! -e /etc/hekmat-atelier-live/legacy.env
+printf 'GEMINI_API_KEY="%s"\nLEGACY_ONLY_CANARY=isolated\n' "$(openssl rand -hex 24)" | sudo sh -c 'umask 077; cat > /etc/hekmat-atelier-live/legacy.env'
+node --test scripts/atelier-gemini-check.mjs
 platform_secret=$(openssl rand -hex 32)
 legacy_secret=$(openssl rand -hex 32)
 legacy_password=$(openssl rand -hex 24)
@@ -25,7 +28,20 @@ for (( attempt=0; attempt<60; attempt++ )); do
   curl -fsS --max-time 2 http://127.0.0.1:35790/api/readiness -o /dev/null 2>/dev/null && break
   sleep 1
 done
-sudo env "PATH=$PATH" bash scripts/install-atelier-services.sh --install "$PWD" 35790
+# Only the disposable service copy receives this synthetic distribution pin.
+# No runtime overrides, real installer, root key or production website involved.
+(
+  sudo test ! -e /opt/hekmat
+  fixture="$legacy_data/distribution"
+  printf 'HEKMAT CI synthetic installer fixture' > "$fixture"
+  sudo install -D -m644 "$fixture" /opt/hekmat/installers/0.4.0/Hekmat-Atelier-Setup-Windows10-11-x64.exe
+  pin=$(sha256sum "$fixture" | cut -d' ' -f1)
+  cp scripts/common-installer.ts "$legacy_data/original.ts"
+  trap 'cp "$legacy_data/original.ts" scripts/common-installer.ts' EXIT
+  sed -i -E 's/^(export const releaseHash = )"[a-f0-9]{64}";/\1"'"$pin"'";/' scripts/common-installer.ts
+  grep -Fq "$pin" scripts/common-installer.ts
+  sudo env "PATH=$PATH" bash scripts/install-atelier-services.sh --install "$PWD" 35790
+)
 gateway_port=$(sudo awk -F= '/^ATELIER_GATEWAY_PORT=/{print $2}' /etc/hekmat-atelier-live/ports.env)
 if ! CI_GATEWAY_PORT="$gateway_port" CI_PLATFORM_PASSWORD="$platform_secret" CI_LEGACY_PASSWORD="$legacy_password" \
   node scripts/atelier-live-service-drill.mjs; then

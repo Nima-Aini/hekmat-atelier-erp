@@ -53,6 +53,9 @@ async function waitFor(status, ids) {
   }
   assert.fail("Timed out waiting for " + status);
 }
+function checkGemini() {
+  if (!staging) execFileSync("sudo", [process.execPath, "scripts/atelier-gemini-check.mjs", "--runtimes"], {stdio:"inherit"});
+}
 const ids = ["drill-alpha", "drill-beta"];
 const password = randomBytes(22).toString("hex");
 for (const id of ids) {
@@ -67,6 +70,7 @@ for (const id of ids) {
   await success(await request(accountPath(id), "POST", { name: "مدیر آزمایشی", mobile: "09000000111", username: "manager", password }, platform), "Initialize workspace manager");
 }
 await waitFor("ACTIVE", ids);
+checkGemini();
 const login = (id, password) => request("/api/auth/employee-login", "POST", { username: id, password });
 const alpha = signedCookie(await login("drill-alpha:manager", password), "__Host-hekmat_atelier_route");
 const beta = signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route");
@@ -173,12 +177,18 @@ if (!staging) {
     assert.equal(meta.downloads.length,1);
     downloads ||= meta.downloads;
     assert.deepEqual(downloads,meta.downloads);
+    const url=meta.downloads[0].url;
+    assert.equal(url,api+"/download?edition=Windows10-11-x64");
+    const shared=await request(url,"GET",undefined,cookies[index]);
+    assert.equal(shared.status,200);
+    assert.equal(await shared.text(),"HEKMAT CI synthetic installer fixture");
     const payload={modules:["customers"],password,pdfs:false};
     const pkg=await request(api,"POST",payload,cookies[index]);
     assert.equal(pkg.status,200);
     const bytes=Buffer.from(await pkg.arrayBuffer());
     assert.equal(bytes.subarray(9,1+bytes[0]-108).toString(),"ws-"+id);
     const sec=signedCookie(await login(id+":secretary-"+id,password),"__Host-hekmat_atelier_route");
+    assert.equal((await request(url,"GET",undefined,sec)).status,404);
     assert.equal((await request(api,"POST",payload,sec)).status,403);
     assert.equal((await request(api,"GET",undefined,platform)).status,403);
   }
@@ -202,6 +212,7 @@ await waitFor("ACTIVE", ids);
 const systemctl = (args, stdio = "ignore") => execFileSync(staging ? "systemctl" : "sudo", staging ? args : ["systemctl", ...args], { stdio });
 systemctl(["restart", "hekmat-atelier-operator.service", "hekmat-atelier-runtime@2.service"]);
 await waitFor("ACTIVE", ids);
+checkGemini();
 assert.equal((await login("drill-beta:manager", password)).status, 200);
 assert.equal((await login("drill-alpha:manager-renamed", patch.password)).status, 200);
 if (staging) {

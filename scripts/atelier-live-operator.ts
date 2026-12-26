@@ -1,4 +1,4 @@
-import { enrollment } from "./tenant-enrollment";
+import { enrollment, attest } from "./tenant-enrollment";
 import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -25,6 +25,33 @@ type Event = { status: LiveStatus; at: string };
 type Job = LiveAtelier & { slot: Slot; generation: string; history: Event[] };
 const jobs = new Map<string, Job>();
 const locks = new Set<string>();
+const desktop = new Map<string,Pick<LiveAtelier,"desktop"|"approval">>();
+const running = new Set<string>();
+const checked = new Map<string,number>();
+async function prepareDesktop(job:Job,cert?:string,request=false){
+  const dir=join(state,"instances",job.id,"offline");
+  const info=await enrollment(state,job.id,"/etc/hekmat/root.pem",cert);
+  if(!info.issued){
+    desktop.set(job.id,{desktop:"review",approval:true});
+    return attest(state,info,job.label);
+  }
+  const stamp=await lstat(join(dir,"tenant.cert"));
+  const file=join(root,"slots",String(job.slot),"offline.json");
+  const record={since:stamp.mtime.toISOString(),id:job.id,fingerprint:info.fingerprint,
+    pem:await readFile(join(dir,"sign.pem"),"utf8"),cert:(await readFile(join(dir,"tenant.cert"))).toString("base64")};
+  const prior=await readFile(file,"utf8").catch(e=>{if(e.code!=="ENOENT")throw e;return ""});
+  if(!prior||JSON.stringify(JSON.parse(prior))!==JSON.stringify(record)){
+    if(prior)throw Error("conflicting slot identity");
+    await writeAtomic(file,record,0o640);
+    console.info("atelier.offline.enrolled",job.id,info.fingerprint,record.since);
+  }
+  const proof=await lstat("/var/backups/hekmat-manager/ready/"+job.id+"-"+info.fingerprint).catch(()=>null);
+  const fresh=proof?.isFile()&&proof.uid===0&&!(proof.mode&0o022)&&proof.mtimeMs<=Date.now()&&Date.now()-proof.mtimeMs<36*3600000;
+  const status=fresh&&running.has(job.id)?"ready":!fresh&&Date.now()-stamp.mtimeMs<15*60000?"preparing":"review";
+  desktop.set(job.id,{desktop:status});
+  if(request)console.info("atelier.offline.checked",job.id,info.fingerprint);
+  return info;
+}
 let connections = 0;
 
 function port(slot: Slot) {
@@ -78,7 +105,8 @@ function updateRoutes() {
 }
 
 function view({ id, label, status, error }: Job): LiveAtelier {
-  return { id, label, status, ...(error ? { error } : {}) };
+  return { id, label, status, ...(error ? { error } : {}),
+    ...(status==="ACTIVE"?desktop.get(id)??{desktop:"preparing" as const}:{desktop:status==="FAILED"?"review" as const:status==="SUSPENDED"?"off" as const:"preparing" as const}) };
 }
 
 async function configuration(job: Job): Promise<PlatformConfig> {
@@ -102,6 +130,7 @@ async function checkReady(job: Job) {
     const options = { signal: AbortSignal.timeout(2000), redirect: "error" as const };
     const identity = await fetch(origin + "/api/internal/workspace-identity", options);
     if (!identity.ok || !identity.headers.get("content-type")?.startsWith("text/plain") || await identity.text() !== job.id) return false;
+    if(identity.headers.get("x-hekmat-desktop")==="ready")running.add(job.id);else running.delete(job.id);
     const ready = await fetch(origin + "/api/readiness", options);
     const health = await ready.json();
     return (ready.ok && health.status === "ready") || (job.status === "ACTIVE" && ready.status === 503 && health.reason === "maintenance");
@@ -173,6 +202,11 @@ async function tick() {
       await withJobLock(id, async () => {
         try {
           await advance(job);
+          if(jobs.get(id)?.status==="ACTIVE" && Date.now()-(checked.get(id)??0)>15000){
+            checked.set(id,Date.now());
+            try {await prepareDesktop(job)}
+            catch {desktop.set(id,{desktop:"review"});}
+          }
         } catch (error) {
           if (job.status === "DATABASE_READY") {
             console.warn("atelier.lifecycle.manager_probe_failed", id);
@@ -227,19 +261,7 @@ async function operation(url: string | undefined, body: Record<string, unknown>)
         throw new PlatformError(409, "آتلیه باید فعال باشد.");
       await configuration(job);
       try {
-        const info = await enrollment(state, job.id, "/etc/hekmat/root.pem", body.cert as string | undefined);
-        if (info.issued) {
-          const dir = join(state, "instances", job.id, "offline");
-          const since = (await lstat(join(dir,"tenant.cert"))).mtime.toISOString();
-          await writeAtomic(join(root,"slots",String(job.slot),"offline.json"), {
-            since,
-            id:job.id, fingerprint:info.fingerprint,
-            pem:await readFile(join(dir,"sign.pem"),"utf8"),
-            cert:(await readFile(join(dir,"tenant.cert"))).toString("base64"),
-          },0o640);
-        }
-        console.info("atelier.offline", job.id, info.issued);
-        return info;
+        return await prepareDesktop(job,body.cert as string|undefined,true);
       } catch { throw new PlatformError(409, "ریشه، کلید یا گواهی آتلیه معتبر نیست."); }
     }
     if (url === "/manager") {

@@ -1,6 +1,8 @@
+import {checkInstaller,releaseDir,releaseHash} from "./common-installer";
+import { provisionPages } from "./official-pages";
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, mkdir, open } from "node:fs/promises";
+import { readFile, lstat, mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import { liveWorkspaceId } from "../src/lib/atelierLiveProvision";
 
@@ -57,15 +59,27 @@ async function managerConfig(id:string):Promise<Record<string,string>> {
     const item=JSON.parse(await fd.readFile("utf8"));
     if(item.id!==id || !/^[a-f0-9]{64}$/.test(item.fingerprint)) return {};
     const proof=await lstat("/var/backups/hekmat-manager/ready/"+id+"-"+item.fingerprint);
-    if(!proof.isFile() || proof.uid!==0 || (proof.mode&0o022) || Date.now()-proof.mtimeMs>36*3600000) return {};
+    if(proof.mtimeMs>Date.now()||!proof.isFile() || proof.uid!==0 || (proof.mode&0o022) || Date.now()-proof.mtimeMs>36*3600000) return {};
+    const receipt="/var/backups/hekmat-manager/ready/"+id+"-"+item.fingerprint;
+    if((await readFile(receipt,"utf8"))!== (await readFile("/proc/sys/kernel/random/boot_id","utf8")).trim())return {};
+    await checkInstaller();
     return {
       HEKMAT_OFFLINE_MANAGERS:"true", HEKMAT_OFFLINE_ENABLED:"true", HEKMAT_SLOT_ID:slot, HEKMAT_OPERATOR_UID:String(s.uid),
       HEKMAT_OFFLINE_SIGNING_KEY_FILE:file, HEKMAT_TENANT_CERT:file,
       HEKMAT_OFFLINE_FINGERPRINT:item.fingerprint, HEKMAT_ROOT_PUBLIC_FILE:"/etc/hekmat/root.pem",
-      HEKMAT_OFFLINE_PDF_ARCHIVE:join(data,id,"issued"),HEKMAT_INSTALLER_DIR:"/opt/hekmat/installers",
-      HEKMAT_SHA_0:"f8414fa6d10c138acab5c8d4e77eb94884b7123e91aa18073dfc60883ee0eb1b",
+      HEKMAT_OFFLINE_PDF_ARCHIVE:join(data,id,"issued"),HEKMAT_INSTALLER_DIR:releaseDir,
+      HEKMAT_SHA_0:releaseHash,
     };
   } finally {await fd.close();}
+}
+
+// systemd supplies only the derived credential. Ignore stale per-slot overrides.
+async function geminiKey() {
+  const directory = process.env.CREDENTIALS_DIRECTORY;
+  if (directory !== "/run/credentials/hekmat-atelier-runtime@" + slot + ".service") throw new Error("Missing credential directory.");
+  const key = await readFile(join(directory, "gemini"), "utf8");
+  if (!/^[A-Za-z0-9._-]{16,256}$/.test(key)) throw new Error("Invalid runtime credential.");
+  return key;
 }
 
 async function apply() {
@@ -91,10 +105,14 @@ async function apply() {
       const stat = await lstat(dir);
       if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error("Unsafe tenant data directory.");
     }
+    try { await provisionPages(templates); }
+    catch { console.warn("atelier.templates.review",spec.id); }
+    const key = await geminiKey();
+    if (stopping) return;
     current = wanted ?? undefined;
     const child = spawn(process.execPath, [".next/standalone/server.js"], {
       env: {
-        ...offline, PATH: process.env.PATH, HOME: workspace, TZ: "Asia/Tehran", NODE_ENV: "production",
+        ...offline, GEMINI_API_KEY: key, PATH: process.env.PATH, HOME: workspace, TZ: "Asia/Tehran", NODE_ENV: "production",
         NEXT_TELEMETRY_DISABLED: "1", HOSTNAME: "127.0.0.1", PORT: port,
         APP_ENV: "staging", GIT_SHA: process.env.GIT_SHA, AUTH_SECRET: spec.authSecret,
         ATELIER_WORKSPACE_ID: spec.id, DB_DRIVER: "postgres", DATABASE_URL: spec.databaseUrl,

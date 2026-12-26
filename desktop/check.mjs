@@ -16,6 +16,33 @@ const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const sign = (s) => seal(s, password, privateKey);
 const admin = sample();
 const packet = await sign(admin);
+test("0.3 platform vault format: pinned upgrade keeps encrypted files and rejects other owners",async t=>{
+  const {platformRoot,compatibleLegacy}=await import("./platform-root.mjs");
+  const {digest,derive,encrypt}=await import("../src/lib/offlinePackage.ts");
+  const {randomBytes}=await import("node:crypto");
+  const current=digest(platformRoot().export({format:"der",type:"spki"}));
+  const old="830f6682a9f903e67cebe8b6b85b0e6b3ef6e8c2ab4c6b3205256c67dfce1a04";
+  const tenant="9dfcc572eab0adfabe934cc4755533170b15a5dbc041ebc46b0ee6e12cc9573e";
+  assert(compatibleLegacy(current,old,tenant));
+  assert(!compatibleLegacy(current,old,"0".repeat(64)));
+  const folder=await mkdtemp(join(tmpdir(),"upgrade-"));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const salt=randomBytes(16),local=await derive(password,salt),k=randomBytes(32);
+  const s={...admin,atelier:"legacy",access:"a".repeat(64)};
+  const box=encrypt(Buffer.from(JSON.stringify(s)),k),hash=digest(box);
+  await writeFile(join(folder,hash+".hka"),box);
+  const path=join(folder,"snapshot.v1");
+  for(const signer of [old,current]){
+    const bytes=Buffer.from(JSON.stringify({signer,tenant,archives:[{hash,key:k.toString("base64"),id:s.id,atelier:s.atelier,user:s.user,time:s.time,access:s.access,label:"test"}]}));
+    const wrapped=Buffer.from(Buffer.concat([salt,encrypt(bytes,local)]).toString("base64"));
+    await writeFile(path,wrapped);
+    const v=new Vault(folder,{decryptStringAsync:async b=>({result:b.toString()})},platformRoot(),"platform");
+    await v.init();await v.unlock(password);
+    assert.equal(v.active.id,s.id);
+    assert.deepEqual(await readFile(path),wrapped);
+    assert.deepEqual(await readFile(join(folder,hash+".hka")),box);
+  }
+});
 test("authenticated encrypted roundtrip preserves PDF bytes", async () => {
   assert(!packet.includes(admin.atelierName));
   assert(!packet.includes("%PDF"));

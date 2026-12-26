@@ -34,6 +34,9 @@ function job(slot){
  const home='/var/lib/hekmat-atelier-slot-'+slot+'/'+id;
  assert(Number.isFinite(Date.parse(info.since)));
  const proof=base+'/ready/' +id+'-'+info.fingerprint;
+ const boot=fs.readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
+ assert(/^[a-f0-9-]{36}$/.test(boot));
+ const initial=!fs.existsSync(proof)||fs.readFileSync(proof,'utf8')!==boot;
  if(action==='archive'){
   const chrome=fs.readFileSync('/etc/hekmat/archive/hakmat.env','utf8').match(/^HEKMAT_CHROMIUM=(.+)$/m);
   const browser=JSON.parse(chrome[1]);assert(/^\/[a-zA-Z0-9_./-]+$/.test(browser));
@@ -56,13 +59,19 @@ function job(slot){
      'MemoryMax=768M','MemoryHigh=600M','RuntimeMaxSec=150s','TasksMax=160','CPUQuota=50%','Nice=12'].flatMap(x=>['-p',x]),
      node,'--import','tsx','desktop/archive.mjs'],{stdio:'ignore'});
   }finally{fs.rmSync(tmp,{recursive:true,force:true})}
- }else if(action==='backup'){
+ }
+ // The same global lock and systemd budget cover first backup and restart recovery.
+ if(action==='backup'||(action==='archive'&&initial)){
+  folder(base,0o711);folder(base+'/ready',0o711);
   assert(fs.existsSync('/'+copy.archive+'/scan.json'),'initial archival pass required');
   folder(copy.base,0o700);
   copy.backup();
-  if(!fs.existsSync(proof))copy.drill(path.join(copy.base,copy.snapshots()[0]),false);
-  fs.writeFileSync(proof,'ok',{mode:0o644});
- }else throw Error();
+  if(initial)copy.drill(path.join(copy.base,copy.snapshots()[0]),false);
+  const tmpProof=proof+'.'+crypto.randomUUID();
+  fs.writeFileSync(tmpProof,boot,{mode:0o600,flag:'wx',flush:true});
+  fs.chmodSync(tmpProof,0o644);
+  fs.renameSync(tmpProof,proof);
+ }
  console.log(action,id,'ok');
 }
 if(action==='recover'){

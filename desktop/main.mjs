@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { platformRoot } from "./platform-root.mjs";
 import {
   app,
   BrowserWindow,
@@ -98,41 +98,7 @@ async function start() {
   const prefsPath = join(folder, "preferences.json"),
     attempts = join(folder, "attempts.json");
   const trial = createPublicKey(await readFile(join(root, "trust.pem")));
-  let publicKey = trial;
-  if (platform) {
-    try {
-      const result = execFileSync(
-        join(process.env.SystemRoot, "System32", "reg.exe"),
-        [
-          "query",
-          "HKLM\\SOFTWARE\\HEKMAT\\Offline",
-          "/v",
-          "PlatformRoot",
-          ...(process.arch === "x64" || process.env.PROCESSOR_ARCHITEW6432
-            ? ["/reg:64"]
-            : []),
-        ],
-        { encoding: "utf8", windowsHide: true, timeout: 5000 },
-      );
-      const der = Buffer.from(
-        result.match(/PlatformRoot\s+REG_SZ\s+(\S+)/i)[1],
-        "base64",
-      );
-      publicKey = createPublicKey({ key: der, type: "spki", format: "der" });
-      if (
-        publicKey.asymmetricKeyType !== "ed25519" ||
-        der.equals(trial.export({ format: "der", type: "spki" }))
-      )
-        throw Error();
-    } catch {
-      dialog.showErrorBox(
-        "حکمت آتلیه",
-        "مدیر دستگاه باید کلید عمومی پلتفرم را ثبت کند. برای اطلاعات ساختگی، HEKMAT Synthetic را از منوی شروع باز کنید.",
-      );
-      app.quit();
-      return;
-    }
-  }
+  const publicKey = platform ? platformRoot() : trial;
   if (process.platform === "win32" && !safeStorage.isEncryptionAvailable())
     throw Error();
   const protection = legacy
