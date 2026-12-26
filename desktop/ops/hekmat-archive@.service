@@ -1,0 +1,28 @@
+[Unit]
+Description=Archive approved HEKMAT snapshots for %i
+ConditionPathExists=/etc/hekmat/archive/%i.env
+[Service]
+Type=oneshot
+User=hekmat-%i
+WorkingDirectory=/opt/hekmat/%i/current
+EnvironmentFile=/etc/hekmat/archive/%i.env
+ExecStart=/usr/bin/flock -n -E 75 /run/hekmat-archive.lock /usr/bin/env node --import tsx desktop/archive.mjs
+SuccessExitStatus=75
+CPUAccounting=yes
+MemoryAccounting=yes
+IOAccounting=yes
+MemoryHigh=600M
+UMask=0077
+TimeoutStartSec=150
+CPUQuota=50%
+MemoryMax=768M
+TasksMax=160
+Nice=10
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/hekmat/keys
+ReadWritePaths=/var/lib/hekmat/%i/issued
+NoNewPrivileges=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
