@@ -14,9 +14,9 @@ describe("offline package history without PDFs", () => {
     const keys = generateKeyPairSync("ed25519");
     const user = randomUUID();
     const make = (id: string, time: string, name: string) => ({
-      version: 1 as const, reader: 1 as const, id, atelier: "demo-atlier",
+      version: 1, reader: 1, id, atelier: "demo-atlier",
       atelierName: "آزمایش", user, userName: "مدیر ساختگی", time,
-      scope: ["customers" as const], reports: false,
+      scope: ["customers"], reports: false,
       data: { customers: [{ id: randomUUID(), title: name, mobile: "09000000000" }] },
       pdfs: [],
     });
