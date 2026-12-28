@@ -1,10 +1,11 @@
+import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installKey, selectKey } from "../scripts/atelier-gemini-credential.mjs";
 
-const dir = mkdtempSync(join(tmpdir(), "atelier-gemini-handoff-"));
+describe("isolated Gemini credential handoff", () => {\n  it("rotates atomically and preserves the previous credential on rejection", () => {\n  const dir = mkdtempSync(join(tmpdir(), "atelier-gemini-handoff-"));
 try {
   const target = join(dir, "runtime-gemini");
   const first = "a".repeat(39);
@@ -27,6 +28,4 @@ try {
   writeFileSync(source, "GEMINI_API_KEY='" + first + "'\n", { mode: 0o600 });
   chmodSync(source, 0o600);
   assert.equal(selectKey(readFileSync(source, "utf8")), first);
-} finally {
-  rmSync(dir, { recursive: true, force: true });
-}
+} finally {\n    rmSync(dir, { recursive: true, force: true });\n  }\n  });\n});\n
