@@ -19,14 +19,25 @@ export function configuredKey() {
   } finally { closeSync(fd); }
 }
 
+export function installKey(key, target, uid = typeof process.getuid === "function" ? process.getuid() : -1) {
+  if (uid !== 0 || !/^[A-Za-z0-9._-]{16,256}$/.test(key)) throw Error("Unsafe Gemini credential");
+  const tmp = target + "." + randomUUID();
+  try {
+    writeFileSync(tmp, key, { flag: "wx", mode: 0o600, flush: true });
+    renameSync(tmp, target);
+  } catch (error) {
+    try { unlinkSync(tmp); } catch { /* No staging file */ }
+    throw error;
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const target = "/etc/hekmat-atelier-live/runtime-gemini";
   const tmp = target + "." + randomUUID();
   try {
     if (process.getuid() !== 0) throw Error();
     const key = configuredKey();
-    writeFileSync(tmp, key, { flag: "wx", mode: 0o600, flush: true });
-    renameSync(tmp, target);
+    installKey(key, target);
   } catch {
     try { unlinkSync(tmp); } catch { /* No staging file */ }
     console.error("Atelier Gemini credential installation failed. Check protected configuration.");
