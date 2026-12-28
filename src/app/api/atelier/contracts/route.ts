@@ -14,21 +14,22 @@ export async function GET(req: NextRequest) {
     const value = params.get("status");
     const status =
       value === "pending" || value === "approved" ? value : undefined;
+    const paginated = params.has("page") || params.has("pageSize") || params.has("search");
     const page = Math.max(1, Number(params.get("page") || "1") || 1);
     const requestedSize = Math.max(1, Number(params.get("pageSize") || "100") || 100);
     const pageSize = Math.min(requestedSize, 200);
-    const contracts = await listContracts(status, await getScopedProjectIds(["studio.contract.view"]), false, {
-      search: params.get("search")?.trim() || undefined,
-      limit: pageSize,
-      offset: (page - 1) * pageSize,
-    });
+    const contracts = paginated
+      ? await listContracts(status, await getScopedProjectIds(["studio.contract.view"]), false, {
+          search: params.get("search")?.trim() || undefined,
+          limit: pageSize,
+          offset: (page - 1) * pageSize,
+        })
+      : await listContracts(status, await getScopedProjectIds(["studio.contract.view"]));
     const visible = await Promise.all(contracts.map(async (contract) => await canAccessPermission(actor, "studio.finance.view", contract.project.projectId) ? contract : redactContractFinance(contract)));
     return NextResponse.json({
       success: true,
       contracts: visible,
-      page,
-      pageSize,
-      hasMore: Boolean((contracts as typeof contracts & { hasMore?: boolean }).hasMore),
+      ...(paginated ? { page, pageSize, hasMore: Boolean((contracts as typeof contracts & { hasMore?: boolean }).hasMore) } : {}),
     });
   } catch (error) {
     return apiError(error, "دریافت قراردادها");
