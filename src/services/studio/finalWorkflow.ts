@@ -1604,14 +1604,58 @@ export async function deleteDailyVisit(actor: EmployeeContext, id: string) {
   });
 }
 
-export async function listReservations(reporting = false, actor?: EmployeeContext) {
+export type ReservationListFilters = {
+  search?: string;
+  status?: string;
+  from?: Date;
+  to?: Date;
+  scope?: "all" | "mine" | "shared";
+  personnelId?: string;
+  ownerEmployeeId?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export async function listReservations(reporting = false, actor?: EmployeeContext, filters: ReservationListFilters = {}) {
   const { reservationScope } = await import("./reservationAccess");
-  const query = db.select().from(studioReservations).where(await reservationScope(actor)).orderBy(asc(studioReservations.reservedAt));
-  const rows = await (reporting ? query : query.limit(300));
-  if (!rows.length) return [];
-  const managerRows = await db.execute(sql`SELECT reservation_id, personnel_id FROM reservation_managers WHERE reservation_id IN (${sql.join(rows.map(row => sql`${row.id}::uuid`), sql`, `)})`);
+  const conditions = [await reservationScope(actor)];
+  if (filters.status && ["pending", "completed", "cancelled", "converted"].includes(filters.status)) {
+    conditions.push(eq(studioReservations.status, filters.status));
+  }
+  if (filters.from) conditions.push(gte(studioReservations.reservedAt, filters.from));
+  if (filters.to) conditions.push(lt(studioReservations.reservedAt, filters.to));
+  if (filters.search) {
+    const term = filters.search.trim();
+    if (term) conditions.push(or(
+      ilike(studioReservations.title, `%${term}%`),
+      ilike(studioReservations.customerName, `%${term}%`),
+      ilike(studioReservations.mobile, `%${term}%`),
+    )!);
+  }
+  if (filters.ownerEmployeeId) conditions.push(eq(studioReservations.ownerEmployeeId, filters.ownerEmployeeId));
+  if (filters.scope === "mine" && actor) conditions.push(eq(studioReservations.ownerEmployeeId, actor.employeeId));
+  if (filters.scope === "shared" && actor) conditions.push(ne(studioReservations.ownerEmployeeId, actor.employeeId));
+  if (filters.personnelId) {
+    conditions.push(or(
+      eq(studioReservations.assignedPersonnelId, filters.personnelId),
+      sql`${studioReservations.sharedPersonnelIds} @> ${JSON.stringify([filters.personnelId])}::jsonb`,
+      sql`exists (select 1 from reservation_managers m where m.reservation_id=${studioReservations.id} and m.personnel_id=${filters.personnelId}::uuid)`,
+    )!);
+  }
+  const pageSize = Math.max(1, Math.min(filters.limit ?? (reporting ? 10000 : 100), 200));
+  const offset = Math.max(0, filters.offset ?? 0);
+  const query = db.select().from(studioReservations)
+    .where(and(...conditions))
+    .orderBy(asc(studioReservations.reservedAt), asc(studioReservations.id))
+    .limit(pageSize + 1).offset(offset);
+  const rows = await query;
+  const hasMore = rows.length > pageSize;
+  const page = rows.slice(0, pageSize);
+  if (!page.length) return Object.assign([], { hasMore: false, pageSize, offset });
+  const managerRows = await db.execute(sql`SELECT reservation_id, personnel_id FROM reservation_managers WHERE reservation_id IN (${sql.join(page.map(row => sql`${row.id}::uuid`), sql`, `)})`);
   const assignments = (managerRows as unknown as { rows: { reservation_id: string; personnel_id: string }[] }).rows || [];
-  return rows.map(row => ({ ...row, managerPersonnelIds: assignments.filter(m => m.reservation_id === row.id).map(m => m.personnel_id) }));
+  const result = page.map(row => ({ ...row, managerPersonnelIds: assignments.filter(m => m.reservation_id === row.id).map(m => m.personnel_id) }));
+  return Object.assign(result, { hasMore, pageSize, offset });
 }
 export async function assertReservationTimeSlot(date: Date, client: typeof db | Transaction = db, excludeId?: string, until?: Date | null, strict = true) {
   if (until && (until <= date || +until - +date > 86400000)) throw new ApiError(422, "پایان رزرو باید بعد از شروع و در بازهٔ حداکثر ۲۴ ساعت باشد.");
