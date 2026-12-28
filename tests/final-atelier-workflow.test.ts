@@ -264,6 +264,23 @@ describe("Final Iranian atelier workflow", () => {
     expect(await db.select().from(studioCustomers).where(inArray(studioCustomers.customerId, simpleCustomers.map((row) => row.id)))).toHaveLength(0);
   });
 
+  it("converts one reservation exactly once under concurrent requests", async () => {
+    const reservation = await saveReservation(actor, {
+      title: "رزرو هم‌زمانی",
+      date: tomorrow(),
+      customerName: "هم‌زمانی تست",
+      mobile: `0988${Date.now().toString().slice(-7)}`,
+    });
+    const [first, second] = await Promise.all([
+      convertReservationToDailyVisit(actor, reservation.id, { price: 250_000, paidAmount: 0 }),
+      convertReservationToDailyVisit(actor, reservation.id, { price: 250_000, paidAmount: 0 }),
+    ]);
+    expect(first.id).toBe(second.id);
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id))).toHaveLength(0);
+    expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.id, first.id))).toHaveLength(1);
+    expect((await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, reservation.id), eq(auditLogs.action, "RESERVATION_CONVERTED_TO_DAILY_VISIT")))).length).toBe(1);
+  });
+
   it("shows only contract customers and counts approved contracts on the Jalali calendar", async () => {
     const clients = await listContractCustomers(null);
     expect(clients.some((client) => client.id === contract.customer.studioCustomerId && client.contractCount >= 1)).toBe(true);
