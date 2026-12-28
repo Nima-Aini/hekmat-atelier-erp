@@ -104,10 +104,10 @@ if (!staging) {
   const { contract } = await success(await request(contractPath, "POST", {
     idempotencyKey: randomBytes(16).toString("hex"), projectTypeId, customerName: "مشتری آزمایشی مستقل", mobile: "09000000277",
     contractDate: "2035-06-01T10:00:00Z", programDate: "2035-06-20T08:30:00Z",
-    executionLocation: "تالار نمونه", items: [{ title: "عکاسی", unitPrice: 10000000 }],
+    executionLocation: "تالار نمونه", items: [{ title: "عکاسی", notes: "افزوده‌شده از نقره‌ای", unitPrice: 10000000 }],
   }, alpha), "Create draft in independent atelier");
   const phonesPath = "/api/atelier/customers/phones";
-  const filters = { phone:"۰۹۰۰۰۰۰۰۲۷۷", category:"draft", service:"عکاسی", basis:"event",
+  const filters = { phone:"۰۹۰۰۰۰۰۰۲۷۷", category:"draft", service:"عکاسی", pack:"نقره‌ای", basis:"event",
     period:"custom", from:"1414/01/01", to:"1414/12/29" };
   const preview = await success(await request(phonesPath, "POST", {action:"preview",filters}, alpha), "Preview scoped phones");
   assert.equal(preview.counts.exported, 1);

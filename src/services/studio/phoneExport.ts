@@ -69,8 +69,9 @@ export function customerWhere(f: Filters) {
   if (f.event) contract.push(sql`(strpos(t.title,${f.event})>0 OR p.event_type=${f.event})`);
   if (f.service) contract.push(sql`exists (select 1 from studio_contract_items i where i.contract_id=k.id and strpos(i.title,${f.service})>0)`);
   if (f.pack) contract.push(sql`(strpos(k.package_snapshot->>'name',${f.pack})>0 OR strpos(p.package_type,${f.pack})>0
-    OR exists (select 1 from studio_contract_items i join studio_catalog cat on cat.kind='package' and cat.name=i.title
-      where i.contract_id=k.id and strpos(i.title,${f.pack})>0))`);
+    OR exists (select 1 from studio_contract_items i where i.contract_id=k.id and (
+      (starts_with(i.notes,'افزوده‌شده از ') and strpos(substr(i.notes,length('افزوده‌شده از ')+1),${f.pack})>0)
+      OR (strpos(i.title,${f.pack})>0 and exists (select 1 from studio_catalog cat where cat.kind='package' and cat.name=i.title)))))`);
   if (contract.length || category === "with" || category === "without") {
     conditions.push(sql`${category === "without" ? sql`not` : sql``} exists (
       select 1 from studio_customers s join studio_projects p on p.studio_customer_id=s.id
