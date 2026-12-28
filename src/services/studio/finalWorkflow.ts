@@ -1402,14 +1402,15 @@ export async function listDailyVisits(
     conditions.push(eq(studioDailyVisits.price, studioDailyVisits.paidAmount));
   if (filters.payment === "due")
     conditions.push(gt(studioDailyVisits.price, studioDailyVisits.paidAmount));
-  const rows = await db
+  const query = db
     .select({ record: studioDailyVisits, coreProjectId: invoices.projectId, invoicePaid: invoices.paidAmount, invoiceBalance: invoices.balanceDue })
     .from(studioDailyVisits)
     .leftJoin(invoices, eq(invoices.id, studioDailyVisits.invoiceId))
     .where(conditions.length ? and(...conditions) : undefined)
-    .orderBy(filters.createdFrom ? desc(studioDailyVisits.createdAt) : desc(studioDailyVisits.visitDate))
-    .limit(filters.limit ?? 300)
-    .offset(filters.offset ?? 0);
+    .orderBy(filters.createdFrom ? desc(studioDailyVisits.createdAt) : desc(studioDailyVisits.visitDate));
+  const rows = filters.limit === undefined
+    ? await query
+    : await query.limit(Math.max(1, filters.limit)).offset(Math.max(0, filters.offset ?? 0));
   const visitIds = rows.map(({ record }) => record.id);
   const invoiceIds = rows.map(({ record }) => record.invoiceId).filter((id): id is string => Boolean(id));
   const assignments = visitIds.length ? await db.select().from(studioDailyVisitPersonnel).where(and(inArray(studioDailyVisitPersonnel.dailyVisitId, visitIds), eq(studioDailyVisitPersonnel.status, "active"))).orderBy(asc(studioDailyVisitPersonnel.createdAt)) : [];
