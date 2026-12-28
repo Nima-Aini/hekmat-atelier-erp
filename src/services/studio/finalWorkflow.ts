@@ -1525,10 +1525,11 @@ export async function saveDailyVisit(
   actor: EmployeeContext,
   value: SimpleMoneyInput,
   id?: string,
+  client: typeof db | Transaction = db,
 ) {
   if (!await canAccessPermission(actor, "studio.daily_visits.manage")) throw new ApiError(403, "دسترسی مدیریت مراجعات روزانه وجود ندارد.", "PERMISSION_REQUIRED");
   await assertDailyVisitFinancialPermissions(actor, value as Record<string, unknown>, !id);
-  return db.transaction(async (tx) => {
+  const run = async (tx: Transaction) => {
     const key = id ? null : cleanText(value.idempotencyKey, "کلید درخواست", false, 160) || crypto.randomUUID();
     if (key) {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`daily-visit:${key}`}, 0))`);
@@ -1601,7 +1602,8 @@ export async function saveDailyVisit(
       remainingAmount: Number(row.price) - Number(row.paidAmount),
       ...personnel,
     };
-  });
+  };
+  return client === db ? db.transaction(run) : run(client as Transaction);
 }
 export async function deleteDailyVisit(actor: EmployeeContext, id: string) {
   assertUuid(id);
@@ -1831,26 +1833,37 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
   assertUuid(id);
   if (!await canAccessPermission(actor, "studio.reservations.edit")) throw new ApiError(403, "دسترسی ویرایش رزرو وجود ندارد.", "PERMISSION_REQUIRED");
   if (!await canAccessPermission(actor, "studio.daily_visits.manage")) throw new ApiError(403, "دسترسی مدیریت مراجعات روزانه وجود ندارد.", "PERMISSION_REQUIRED");
-  const [reservation] = await db.select().from(studioReservations).where(eq(studioReservations.id, id)).limit(1);
-  if (!reservation) {
-    const converted = (await listDailyVisits()).find(
-      (visit) => visit.idempotencyKey === `reservation-conversion:${id}`,
+  const { reservationScope } = await import("./reservationAccess");
+  const key = `reservation-conversion:${id}`;
+  return db.transaction(async (tx) => {
+    const [reservation] = await tx.select().from(studioReservations)
+      .where(and(eq(studioReservations.id, id), await reservationScope(actor))).for("update").limit(1);
+    if (!reservation) {
+      const [converted] = await tx.select().from(studioDailyVisits)
+        .where(eq(studioDailyVisits.idempotencyKey, key)).limit(1);
+      if (converted) return { ...converted, remainingAmount: Number(converted.price) - Number(converted.paidAmount) };
+      throw new ApiError(404, "رزرو یافت نشد.");
+    }
+    const visit = await saveDailyVisit(actor, {
+      ...value,
+      title: value.title ?? reservation.title,
+      date: value.date ?? reservation.reservedAt,
+      customerName: value.customerName ?? reservation.customerName,
+      mobile: value.mobile ?? reservation.mobile,
+      notes: value.notes ?? reservation.notes,
+      idempotencyKey: key,
+    }, undefined, tx);
+    await logAuditEvent(
+      "RESERVATION_CONVERTED_TO_DAILY_VISIT",
+      "studio_reservation",
+      id,
+      { before: reservation, dailyVisitId: visit.id, atomic: true },
+      { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName },
+      tx,
     );
-    if (converted) return converted;
-    throw new ApiError(404, "رزرو یافت نشد.");
-  }
-  await (await import("./reservationAccess")).assertReservationAccess(actor, id);
-  const visit = await saveDailyVisit(actor, {
-    ...value,
-    title: value.title ?? reservation.title,
-    date: value.date ?? reservation.reservedAt,
-    customerName: value.customerName ?? reservation.customerName,
-    mobile: value.mobile ?? reservation.mobile,
-    notes: value.notes ?? reservation.notes,
-    idempotencyKey: `reservation-conversion:${id}`,
+    await tx.delete(studioReservations).where(eq(studioReservations.id, id));
+    return visit;
   });
-  await hardDeleteReservation(actor, id, "RESERVATION_CONVERTED_TO_DAILY_VISIT");
-  return visit;
 }
 
 async function approvedItem(tx: Transaction, itemId: string) {
