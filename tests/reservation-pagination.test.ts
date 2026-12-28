@@ -23,10 +23,10 @@ beforeAll(async () => {
     const id = randomUUID(); ids.push(id);
     return {
       id,
-      title: index === 304 ? "رزرو خارج از صفحهٔ اول" : "رزرو " + index,
+      title: "رزرو صفحه‌بندی " + index,
       reservedAt: new Date(base + index * 3600000),
       ownerEmployeeId: index === 303 ? otherId : actorId,
-      customerName: index === 304 ? "مشتری جستجو" : "مشتری " + index,
+      customerName: index === 304 ? "مشتری صفحه‌بندی جستجو" : "مشتری صفحه‌بندی " + index,
       mobile: index === 304 ? "09120000000" : "0912000" + String(index).padStart(4, "0"),
       status: "pending",
       viewerEmployeeIds: [],
@@ -42,9 +42,10 @@ afterAll(async () => {
 });
 
 it("pages the full authorized dataset without a hidden 300-row ceiling", async () => {
-  const first = await listReservations(false, actor, { limit: 100, offset: 0 });
-  const second = await listReservations(false, actor, { limit: 100, offset: 100 });
-  const fourth = await listReservations(false, actor, { limit: 100, offset: 300 });
+  const filter = { search: "صفحه‌بندی" };
+  const first = await listReservations(false, actor, { ...filter, limit: 100, offset: 0 });
+  const second = await listReservations(false, actor, { ...filter, limit: 100, offset: 100 });
+  const fourth = await listReservations(false, actor, { ...filter, limit: 100, offset: 300 });
   expect(first).toHaveLength(100);
   expect(second).toHaveLength(100);
   expect(fourth).toHaveLength(5);
@@ -54,7 +55,7 @@ it("pages the full authorized dataset without a hidden 300-row ceiling", async (
 });
 
 it("applies search and ownership filters before pagination", async () => {
-  const found = await listReservations(false, actor, { search: "مشتری جستجو", limit: 10 });
+  const found = await listReservations(false, actor, { search: "مشتری صفحه‌بندی جستجو", limit: 10 });
   expect(found.map(row => row.customerName)).toEqual(["مشتری جستجو"]);
   const mine = await listReservations(false, actor, { scope: "mine", limit: 500 });
   expect(mine.every(row => row.ownerEmployeeId === actorId)).toBe(true);
