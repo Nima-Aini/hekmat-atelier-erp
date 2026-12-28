@@ -1,4 +1,4 @@
-import test from "node:test";
+import {test} from "vitest";
 import assert from "node:assert/strict";
 import {fresh} from "../../src/lib/offlineProof.mjs";
 const binding={id:"test-a",generation:"a".repeat(32),slot:1,fingerprint:"b".repeat(64)};
