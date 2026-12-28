@@ -206,6 +206,13 @@ if (!staging) {
     assert.equal((await request(api,"GET",undefined,platform)).status,403);
   }
   const receipt="/var/backups/hekmat-manager/verified-v2/"+ids[0]+"-"+prints[0];
+  const unchanged=()=>execFileSync("sudo",["sha256sum",receipt],{encoding:"utf8"});
+  const before=unchanged();
+  sudo("mv","/run/hakmat-only/password","/run/hakmat-only/locked");
+  try{
+    assert.throws(()=>sudo(process.execPath,"desktop/ops/fleet.mjs","backup"));
+    assert.equal(unchanged(),before);
+  }finally{sudo("mv","/run/hakmat-only/locked","/run/hakmat-only/password");}
   sudo("touch","-d","37 hours ago",receipt);
   assert.equal((await request(apiPath,"GET",undefined,alpha)).status,403);
   assert.equal((await request(apiPath,"GET",undefined,beta)).status,200);
