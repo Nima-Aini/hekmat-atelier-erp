@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import type { Transaction } from "@/services/product";
 import { db } from "@/db";
 import {
   studioCustomers,
@@ -5,8 +7,9 @@ import {
   studioProjects,
   studioContracts,
 } from "@/db/schema";
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
-import { ApiError, assertUuid, pageNumber } from "@/lib/apiError";
+import { and, desc, eq, exists, ilike, inArray, or, sql } from "drizzle-orm";
+import { ApiError, assertUuid, decimal, pageNumber } from "@/lib/apiError";
+import { logAuditEvent, type AuditContext } from "@/services/audit";
 
 export interface CreateStudioCustomerInput {
   customerId?: string | null;
@@ -16,7 +19,7 @@ export interface CreateStudioCustomerInput {
   address?: string | null;
   socialMedia?: string | null;
   referrer?: string | null;
-  customerType?: "wedding" | "portrait" | "commercial" | "family" | "industrial" | "event" | "child" | "modeling";
+  customerType?: string;
   groomName?: string | null;
   brideName?: string | null;
   contactPersonRole?: "groom" | "bride" | "father" | "mother" | "manager" | "self" | "other";
@@ -28,8 +31,20 @@ export interface CreateStudioCustomerInput {
 }
 
 export interface UpdateStudioCustomerInput {
+  expectedRevision?: { customer: string; studio: string };
+  latitude?: string | null;
+  longitude?: string | null;
+  paymentTermsDays?: string | number | null;
+  creditLimit?: string | number | null;
   name?: string;
   mobile?: string;
+  email?: string | null;
+  storeName?: string | null;
+  city?: string | null;
+  region?: string | null;
+  postalCode?: string | null;
+  customerNotes?: string | null;
+  studioNotes?: string | null;
   phone?: string | null;
   address?: string | null;
   socialMedia?: string | null;
@@ -37,7 +52,7 @@ export interface UpdateStudioCustomerInput {
   customerType?: "wedding" | "portrait" | "commercial" | "family" | "industrial" | "event" | "child" | "modeling";
   groomName?: string | null;
   brideName?: string | null;
-  contactPersonRole?: "groom" | "bride" | "father" | "mother" | "manager" | "self" | "other";
+  contactPersonRole?: "groom" | "bride" | "father" | "mother" | "manager" | "self" | "other" | null;
   anniversaryDate?: Date | string | null;
   specialPreferences?: any;
   socialConsent?: boolean;
@@ -51,6 +66,8 @@ export interface ListStudioCustomerFilter {
   vipLevel?: string;
   page?: number;
   pageSize?: number;
+  allowedCoreProjectIds?: string[] | null;
+  normalizeSearch?: boolean;
 }
 
 export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
@@ -59,6 +76,11 @@ export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
   const offset = (page - 1) * pageSize;
 
   const conditions = [];
+  if (filter.allowedCoreProjectIds !== undefined && filter.allowedCoreProjectIds !== null) {
+    conditions.push(filter.allowedCoreProjectIds.length
+      ? exists(db.select({ value: sql`1` }).from(studioProjects).where(and(eq(studioProjects.studioCustomerId, studioCustomers.id), inArray(studioProjects.projectId, filter.allowedCoreProjectIds))))
+      : sql`false`);
+  }
 
   if (filter.customerType && filter.customerType !== "all") {
     conditions.push(eq(studioCustomers.customerType, filter.customerType));
@@ -70,6 +92,13 @@ export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
 
   if (filter.search && filter.search.trim()) {
     const pattern = `%${filter.search.trim()}%`;
+    if (filter.normalizeSearch) {
+      const phrase = filter.search.trim();
+      const plain = (column: typeof customers.name | typeof customers.mobile | typeof customers.phone) =>
+        sql`lower(trim(regexp_replace(translate(${column}, 'يىك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩‌‍', 'ییک01234567890123456789  '), '[[:space:]]+', ' ', 'g')))`;
+      conditions.push(or(...[customers.name, customers.mobile, customers.phone].map(column =>
+        sql`strpos(${plain(column)}, lower(${phrase})) > 0`))!);
+    } else
     conditions.push(
       or(
         ilike(customers.name, pattern),
@@ -118,7 +147,7 @@ export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
     .from(studioCustomers)
     .innerJoin(customers, eq(studioCustomers.customerId, customers.id))
     .where(whereClause)
-    .orderBy(desc(studioCustomers.createdAt))
+    .orderBy(desc(studioCustomers.createdAt), desc(studioCustomers.id))
     .limit(pageSize)
     .offset(offset);
 
@@ -172,6 +201,7 @@ export async function getStudioCustomerById(id: string) {
   const projects = await db
     .select({
       id: studioProjects.id,
+      projectId: studioProjects.projectId,
       projectNumber: studioProjects.projectNumber,
       title: studioProjects.title,
       eventType: studioProjects.eventType,
@@ -190,7 +220,7 @@ export async function getStudioCustomerById(id: string) {
   };
 }
 
-export async function createStudioCustomer(input: CreateStudioCustomerInput) {
+export async function createStudioCustomer(input: CreateStudioCustomerInput, transaction?: Transaction, reuseExisting = false, requireNew = false) {
   if (!input.name || !input.name.trim()) {
     throw new ApiError(400, "نام مشتری الزامی است.");
   }
@@ -203,7 +233,8 @@ export async function createStudioCustomer(input: CreateStudioCustomerInput) {
     throw new ApiError(400, "فرمت شماره همراه معتبر نیست (مثال: 09121234567).");
   }
 
-  return db.transaction(async (tx) => {
+  const create = async (tx: Transaction) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"atelier-client:" + cleanMobile}, 0))`);
     let baseCustomerId = input.customerId;
 
     if (baseCustomerId) {
@@ -219,10 +250,11 @@ export async function createStudioCustomer(input: CreateStudioCustomerInput) {
         .limit(1);
 
       if (existingByMobile) {
+        if (requireNew) throw new ApiError(409, "این شماره همراه قبلاً برای مشتری ثبت شده است.");
         baseCustomerId = existingByMobile.id;
       } else {
         // Create new base customer
-        const code = `CUST-${Date.now().toString().slice(-6)}`;
+        const code = `CL-${crypto.randomUUID()}`;
         const [newCust] = await tx
           .insert(customers)
           .values({
@@ -232,6 +264,9 @@ export async function createStudioCustomer(input: CreateStudioCustomerInput) {
             phone: input.phone?.trim() || null,
             address: input.address?.trim() || null,
             notes: input.notes?.trim() || null,
+            city: null,
+            paymentTermsDays: null,
+            creditLimit: null,
           })
           .returning();
         baseCustomerId = newCust.id;
@@ -240,12 +275,13 @@ export async function createStudioCustomer(input: CreateStudioCustomerInput) {
 
     // Check if studio customer profile already exists for this customerId
     const [existingStudioCust] = await tx
-      .select({ id: studioCustomers.id })
+      .select()
       .from(studioCustomers)
       .where(eq(studioCustomers.customerId, baseCustomerId!))
       .limit(1);
 
     if (existingStudioCust) {
+      if (reuseExisting) return { ...existingStudioCust, name: input.name.trim(), mobile: cleanMobile };
       throw new ApiError(409, "پروفایل آتلیه برای این مشتری قبلاً ایجاد شده است.");
     }
 
@@ -258,9 +294,9 @@ export async function createStudioCustomer(input: CreateStudioCustomerInput) {
         customerType: input.customerType || "wedding",
         groomName: input.groomName?.trim() || null,
         brideName: input.brideName?.trim() || null,
-        contactPersonRole: input.contactPersonRole || "groom",
+        contactPersonRole: input.contactPersonRole || null,
         anniversaryDate: annDate,
-        specialPreferences: input.specialPreferences || {},
+        specialPreferences: typeof input.specialPreferences === "string" ? input.specialPreferences.trim() || null : null,
         socialConsent: input.socialConsent !== undefined ? Boolean(input.socialConsent) : false,
         socialMedia: input.socialMedia?.trim() || null,
         referrer: input.referrer?.trim() || null,
@@ -276,24 +312,43 @@ export async function createStudioCustomer(input: CreateStudioCustomerInput) {
       socialMedia: input.socialMedia?.trim() || null,
       referrer: input.referrer?.trim() || null,
     };
-  });
+  };
+  return transaction ? create(transaction) : db.transaction(create);
 }
 
-export async function updateStudioCustomer(id: string, input: UpdateStudioCustomerInput) {
+export async function updateStudioCustomer(id: string, input: UpdateStudioCustomerInput, audit?: AuditContext, canEditCredit = false) {
   assertUuid(id);
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new ApiError(400, "اطلاعات مشتری معتبر نیست.");
+
+  const optionalText = (value: unknown, max = 2000) => {
+    if (value === null) return null;
+    if (typeof value !== "string" || value.trim().length > max) throw new ApiError(400, "مقدار یکی از فیلدهای مشتری معتبر نیست.");
+    return value.trim() || null;
+  };
 
   return db.transaction(async (tx) => {
     const [existing] = await tx
       .select({
         id: studioCustomers.id,
         customerId: studioCustomers.customerId,
+        customerUpdatedAt: customers.updatedAt,
+        studioUpdatedAt: studioCustomers.updatedAt,
       })
       .from(studioCustomers)
+      .innerJoin(customers, eq(customers.id, studioCustomers.customerId))
       .where(eq(studioCustomers.id, id))
-      .limit(1);
+      .limit(1)
+      .for("update");
 
     if (!existing) {
       throw new ApiError(404, "مشتری آتلیه یافت نشد.");
+    }
+
+    if (input.expectedRevision && (
+      input.expectedRevision.customer !== existing.customerUpdatedAt.toISOString() ||
+      input.expectedRevision.studio !== existing.studioUpdatedAt.toISOString()
+    )) {
+      throw new ApiError(409, "پرونده پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه‌ای بگیرید.", "CUSTOMER_REVISION_CHANGED");
     }
 
     // Update base customer fields if provided
@@ -302,21 +357,48 @@ export async function updateStudioCustomer(id: string, input: UpdateStudioCustom
     };
 
     if (input.name !== undefined) {
-      if (!input.name.trim()) throw new ApiError(400, "نام مشتری نباید خالی باشد.");
-      baseCustUpdate.name = input.name.trim();
+      const name = optionalText(input.name, 200);
+      if (!name) throw new ApiError(400, "نام مشتری نباید خالی باشد.");
+      baseCustUpdate.name = name;
     }
 
     if (input.mobile !== undefined) {
-      const cleanMobile = input.mobile.trim();
-      if (!/^09\d{9}$/.test(cleanMobile)) {
+      const cleanMobile = optionalText(input.mobile, 11);
+      if (!cleanMobile || !/^09\d{9}$/.test(cleanMobile)) {
         throw new ApiError(400, "فرمت شماره همراه معتبر نیست.");
       }
       baseCustUpdate.mobile = cleanMobile;
     }
 
-    if (input.phone !== undefined) baseCustUpdate.phone = input.phone?.trim() || null;
-    if (input.address !== undefined) baseCustUpdate.address = input.address?.trim() || null;
-    if (input.notes !== undefined) baseCustUpdate.notes = input.notes?.trim() || null;
+    for (const key of ["phone", "address", "storeName", "city", "region", "postalCode"] as const) {
+      if (input[key] !== undefined) baseCustUpdate[key] = optionalText(input[key]);
+    }
+    if (input.email !== undefined) {
+      const email = optionalText(input.email, 254);
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, "ایمیل معتبر نیست.");
+      baseCustUpdate.email = email;
+    }
+    for (const key of ["latitude", "longitude"] as const) {
+      if (input[key] === undefined) continue;
+      const coordinate = optionalText(input[key], 30);
+      if (coordinate && (!Number.isFinite(Number(coordinate)) || Math.abs(Number(coordinate)) > (key === "latitude" ? 90 : 180))) {
+        throw new ApiError(400, "مختصات جغرافیایی معتبر نیست.");
+      }
+      baseCustUpdate[key] = coordinate;
+    }
+    if (input.paymentTermsDays !== undefined || input.creditLimit !== undefined) {
+      if (!canEditCredit) throw new ApiError(403, "ویرایش شرایط اعتباری پرونده به مجوز مدیر نیاز دارد.");
+      if (input.paymentTermsDays !== undefined) {
+        const terms = input.paymentTermsDays === null || input.paymentTermsDays === "" ? null : Number(input.paymentTermsDays);
+        if (terms !== null && (!Number.isInteger(terms) || terms < 0 || terms > 3650)) throw new ApiError(400, "مهلت پرداخت معتبر نیست.");
+        baseCustUpdate.paymentTermsDays = terms;
+      }
+      if (input.creditLimit !== undefined) {
+        baseCustUpdate.creditLimit = input.creditLimit === null || input.creditLimit === "" ? null : decimal(input.creditLimit, "سقف اعتبار", 2);
+      }
+    }
+    const customerNotes = input.customerNotes === undefined ? input.notes : input.customerNotes;
+    if (customerNotes !== undefined) baseCustUpdate.notes = optionalText(customerNotes);
 
     if (Object.keys(baseCustUpdate).length > 1) {
       await tx
@@ -331,18 +413,28 @@ export async function updateStudioCustomer(id: string, input: UpdateStudioCustom
     };
 
     if (input.customerType !== undefined) studioUpdate.customerType = input.customerType;
-    if (input.groomName !== undefined) studioUpdate.groomName = input.groomName?.trim() || null;
-    if (input.brideName !== undefined) studioUpdate.brideName = input.brideName?.trim() || null;
-    if (input.contactPersonRole !== undefined) studioUpdate.contactPersonRole = input.contactPersonRole;
-    if (input.socialMedia !== undefined) studioUpdate.socialMedia = input.socialMedia?.trim() || null;
-    if (input.referrer !== undefined) studioUpdate.referrer = input.referrer?.trim() || null;
-    if (input.notes !== undefined) studioUpdate.notes = input.notes?.trim() || null;
-    if (input.anniversaryDate !== undefined) {
-      studioUpdate.anniversaryDate = input.anniversaryDate ? new Date(input.anniversaryDate) : null;
+    for (const key of ["groomName", "brideName", "socialMedia", "referrer", "specialPreferences"] as const) {
+      if (input[key] !== undefined) studioUpdate[key] = optionalText(input[key]);
     }
-    if (input.specialPreferences !== undefined) studioUpdate.specialPreferences = input.specialPreferences;
-    if (input.socialConsent !== undefined) studioUpdate.socialConsent = Boolean(input.socialConsent);
-    if (input.vipLevel !== undefined) studioUpdate.vipLevel = input.vipLevel;
+    if (input.contactPersonRole !== undefined) {
+      if (input.contactPersonRole !== null && !["groom", "bride", "father", "mother", "manager", "self", "other"].includes(input.contactPersonRole)) throw new ApiError(400, "نقش مخاطب معتبر نیست.");
+      studioUpdate.contactPersonRole = input.contactPersonRole;
+    }
+    const studioNotes = input.studioNotes === undefined ? input.notes : input.studioNotes;
+    if (studioNotes !== undefined) studioUpdate.notes = optionalText(studioNotes);
+    if (input.anniversaryDate !== undefined) {
+      const anniversary = input.anniversaryDate ? new Date(input.anniversaryDate) : null;
+      if (anniversary && !Number.isFinite(anniversary.getTime())) throw new ApiError(400, "تاریخ مناسبت معتبر نیست.");
+      studioUpdate.anniversaryDate = anniversary;
+    }
+    if (input.socialConsent !== undefined) {
+      if (typeof input.socialConsent !== "boolean") throw new ApiError(400, "رضایت انتشار تصاویر معتبر نیست.");
+      studioUpdate.socialConsent = input.socialConsent;
+    }
+    if (input.vipLevel !== undefined) {
+      if (!["standard", "gold", "platinum", "vip"].includes(input.vipLevel)) throw new ApiError(400, "سطح مشتری معتبر نیست.");
+      studioUpdate.vipLevel = input.vipLevel;
+    }
 
     const [updated] = await tx
       .update(studioCustomers)
@@ -350,6 +442,11 @@ export async function updateStudioCustomer(id: string, input: UpdateStudioCustom
       .where(eq(studioCustomers.id, id))
       .returning();
 
+    const changedFields = [
+      ...Object.keys(baseCustUpdate).filter(key => key !== "updatedAt").map(key => `customer.${key}`),
+      ...Object.keys(studioUpdate).filter(key => key !== "updatedAt").map(key => `studio.${key}`),
+    ];
+    if (audit && changedFields.length) await logAuditEvent("STUDIO_CUSTOMER_UPDATED", "studio_customer", id, { changedFields }, audit, tx);
     return updated;
   });
 }

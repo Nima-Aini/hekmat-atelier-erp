@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,createPublicKey,randomBytes,createPrivateKey} from 'node:crypto';
+import {mkdtempSync,readFileSync,mkdirSync,writeFileSync,rmSync,renameSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {enrollment,attest} from '../../scripts/tenant-enrollment.ts';
+import {provisionPages} from '../../scripts/official-pages.ts';
+import tools from './approve.cjs';
+const sandbox=t=>{
+ const path=mkdtempSync(join(tmpdir(),'owner-'));
+ t.after(()=>rmSync(path,{recursive:true,force:true}));
+ return path;
+};
+test('offline encrypted owner approval, bound requests, retries and audit',async t=>{
+ const state=sandbox(t),file=join(state,'root.pem'),ledger=join(state,'ledger');
+ const {publicKey,privateKey}=generateKeyPairSync('ed25519'),pin=tools.pin(publicKey);
+ const password=randomBytes(32);
+ const encrypted=privateKey.export({format:'pem',type:'pkcs8',cipher:'aes-256-cbc',passphrase:password});
+ const key=createPrivateKey({key:encrypted,passphrase:password});
+ writeFileSync(file,publicKey.export({format:'pem',type:'spki'}));
+ const a=await enrollment(state,'alpha',file);
+ const signed=await attest(state,a,'آزمایش اول');
+ const op=createPublicKey({key:readFileSync(join(state,'operator-request.pub')),format:'der',type:'spki'});
+ const issue=req=>tools.issue(req,op,key,pin,ledger);
+ for(const change of [{label:'other'},{fingerprint:pin},{expires:1},{proof:'AA=='},{atelier:'ws-bravo'}])assert.throws(()=>issue({...signed,...change}));
+ assert.throws(()=>tools.issue(signed,publicKey,key,pin,ledger));
+ assert.throws(()=>tools.issue(signed,op,key,'0'.repeat(64),ledger));
+ const saved=issue(signed),cert=JSON.parse(readFileSync(saved)).cert;
+ assert.equal(issue(signed),saved);
+ await assert.rejects(enrollment(state,'bravo',file,cert));
+ const b=await enrollment(state,'bravo',file);
+ await assert.rejects(enrollment(state,'bravo',file,cert));
+ assert.notEqual(a.fingerprint,b.fingerprint);
+ const conflict=await attest(state,{...b,atelier:a.atelier},'آزمایش اول');
+ assert.throws(()=>issue(conflict));
+ for(let i=0;i<2;i++)assert((await enrollment(state,'alpha',file,cert)).issued);
+ const signedB=await attest(state,b,'آزمایش دوم');
+ assert((await enrollment(state,'bravo',file,JSON.parse(readFileSync(issue(signedB))).cert)).issued);
+ const d=join(state,'instances','alpha','offline');
+ renameSync(join(d,'sign.pem'),join(d,'missing'));
+ await assert.rejects(enrollment(state,'alpha',file));
+});
+test('recover interrupted key creation without generating replacement',async t=>{
+ const state=sandbox(t),dir=join(state,'instances','pilot','offline.preparing');
+ mkdirSync(dir,{recursive:true});
+ const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+ writeFileSync(join(dir,'sign.pem'),privateKey.export({type:'pkcs8',format:'pem'}));
+ const file=join(state,'pub');
+ writeFileSync(file,generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'pem'}));
+ assert.equal((await enrollment(state,'pilot',file)).fingerprint,tools.pin(publicKey));
+});
+test('invalid template pair is never published',async t=>{
+ const root=sandbox(t),dir=join(root,'pages');mkdirSync(dir);
+ writeFileSync(join(root,'1.jpg'),'invalid');
+ await assert.rejects(provisionPages(dir,root));
+ assert.throws(()=>readFileSync(join(dir,'1.jpg')));
+});
