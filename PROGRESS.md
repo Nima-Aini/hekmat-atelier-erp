@@ -134,3 +134,12 @@ SHA `e8f24ef24e5c828fce79a756133d876bd4b78b5c` با اجرای سرور در UTC
 در SHA f56c532f074abd81334f2ff3bf16b28bf747ed77 آزمون ساختگی PostgreSQL برای دو درخواست هم‌زمان تبدیل یک رزرو افزوده شد. هر دو پاسخ یک مراجعهٔ واحد برگرداندند، رزرو حذف شد، فقط یک ردیف مراجعه و فقط یک رخداد تبدیل ثبت شد. اجرای verify در UTC و Asia/Tehran، typecheck، lint، secrets scan، npm test و build موفق شد؛ سرویس‌های آزمایشی، restore-drill، dedicated-atelier-drill و مرورگر نیز سبز شدند. deploy-staging skipped ماند.
 
 مرحلهٔ ۷ از نظر atomicity، idempotency، rollback خطای ورودی و هم‌زمانی در محیط مجزای ساختگی تأیید شد. هنوز status/link دائمی در طرح برای تاریخچهٔ تبدیل و گزارش read-only مغایرت‌های قدیمی وجود ندارد؛ این‌ها گام مستقل بعدی هستند. هیچ انتشار یا تغییر تولیدی انجام نشده است.
+
+
+### مرحلهٔ ۸ — تشخیص امن خطای Gemini
+
+در SHA 58548bfb7324bf70378e4bdf08fed47037b0cbe9، وضعیت روتر Gemini فقط metadata امنِ خطا را برای تشخیص عملیاتی نگه می‌دارد: مدل، علت طبقه‌بندی‌شده، کد HTTP و زمان؛ کلید یا مقدار اعتبارنامه هرگز در status/log برگردانده نمی‌شود. ثبت شکست پیش از خطاهای غیرقابل‌بازیابی انجام می‌شود تا خطای access/quota/capability از مسیر systemd قابل تشخیص باشد. آزمون ساختگی خطای 403 این عدم افشا را بررسی می‌کند.
+
+CI همان SHA در UTC و Asia/Tehran، typecheck، lint، secrets scan، npm test، build، سرویس‌های آزمایشی، restore-drill، dedicated-atelier-drill و UX سبز شد؛ deploy-staging skipped ماند. هیچ اعتبارنامهٔ واقعی، دادهٔ واقعی یا سرویس تولیدی لمس نشد. بررسی end-to-end با systemd واقعی و ارائه‌دهنده هنوز مجوز و محیط عملیاتی جدا می‌خواهد.
+
+گام بعدی: تکمیل آزمون‌های credential handoff و restart/rotation فقط در محیط ساختگی، سپس بررسی مرحلهٔ ۹. انتشار بدون مجوز ممنوع است.
