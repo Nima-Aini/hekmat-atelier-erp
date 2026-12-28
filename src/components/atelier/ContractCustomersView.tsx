@@ -4,6 +4,7 @@ import { useUrlState } from "@/lib/useUrlState";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Edit3, Eye, Search, UsersRound } from "lucide-react";
 import { toJalaliDate } from "@/lib/dateUtils";
+import { CustomerPhoneExport } from "./CustomerPhoneExport";
 import { AtelierModal } from "./AtelierModal";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
 import { atelierToast } from "@/lib/atelierFeedback";
@@ -22,6 +23,7 @@ export function ContractCustomersView({ customerId = null, onViewCustomer, onNav
   onViewCustomer: (id: string | null) => void;
   onNavigate: (section: string, id: string | null) => void;
 }) {
+  const [allowPhones, setAllowPhones] = useState(false);
   const [revision, setRevision] = useState(0);
   const [customers, setCustomers] = useState<any[]>([]),
     [loading, setLoading] = useState(true),
@@ -36,6 +38,7 @@ export function ContractCustomersView({ customerId = null, onViewCustomer, onNav
       .then((data) => {
         if (!data.success)
           throw new Error(data.error || "دریافت مشتریان ممکن نشد.");
+        setAllowPhones(data.canExportPhones === true);
         setCustomers(data.customers || []);
         setError("");
       })
@@ -75,7 +78,10 @@ export function ContractCustomersView({ customerId = null, onViewCustomer, onNav
     <div className="space-y-5">
       <div>
         <p className="atelier-kicker">فقط مشتریان دارای قرارداد رسمی</p>
-        <h1 className="mt-1 text-2xl font-black">مشتریان</h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="mt-1 text-2xl font-black">مشتریان</h1>
+          {allowPhones && <CustomerPhoneExport />}
+        </div>
         <p className="mt-2 text-xs text-zinc-500">
           مشتری جدید فقط هنگام ثبت قرارداد ساخته یا به پرونده موجود متصل می‌شود.
         </p>
