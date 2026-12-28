@@ -26,8 +26,8 @@ describe("offline package history without PDFs", () => {
       writeFileSync(files[0], await seal(first, password, keys.privateKey));
       writeFileSync(files[1], await seal(second, password, keys.privateKey));
       const protection = {
-        encryptStringAsync: async (value: string) => Buffer.from(value),
-        decryptStringAsync: async (value: Buffer) => ({ result: value.toString() }),
+        encryptStringAsync: async (value) => Buffer.from(value),
+        decryptStringAsync: async (value) => ({ result: value.toString() }),
       };
       const vault = new Vault(join(dir, "vault"), protection, keys.publicKey);
       await vault.init();
