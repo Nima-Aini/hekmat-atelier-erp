@@ -56,7 +56,7 @@ it("pages the full authorized dataset without a hidden 300-row ceiling", async (
 
 it("applies search and ownership filters before pagination", async () => {
   const found = await listReservations(false, actor, { search: "مشتری صفحه‌بندی جستجو", limit: 10 });
-  expect(found.map(row => row.customerName)).toEqual(["مشتری جستجو"]);
+  expect(found.map(row => row.customerName)).toEqual(["مشتری صفحه‌بندی جستجو"]);
   const mine = await listReservations(false, actor, { scope: "mine", limit: 500 });
   expect(mine.every(row => row.ownerEmployeeId === actorId)).toBe(true);
   expect(mine.some(row => row.ownerEmployeeId === otherId)).toBe(false);
