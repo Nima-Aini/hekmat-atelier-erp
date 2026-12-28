@@ -1,3 +1,4 @@
+import {fresh,proofDir} from '../../src/lib/offlineProof.mjs';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 // Root-owned coordinator. No tenant input is evaluated as a command.
@@ -33,10 +34,16 @@ function job(slot){
  assert(db.host==='127.0.0.1:55432'&&db.pathname==='/hekmat_atelier_'+suffix&&db.username==='hekmat_role_'+suffix&&!db.search&&!db.hash);
  const home='/var/lib/hekmat-atelier-slot-'+slot+'/'+id;
  assert(Number.isFinite(Date.parse(info.since)));
- const proof=base+'/ready/' +id+'-'+info.fingerprint;
+ const proof=proofDir+'/'+id+'-'+info.fingerprint;
  const boot=fs.readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
  assert(/^[a-f0-9-]{36}$/.test(boot));
- const initial=!fs.existsSync(proof)||fs.readFileSync(proof,'utf8')!==boot;
+ const binding={id,slot,generation:spec.generation,fingerprint:info.fingerprint};
+ let initial=true;
+ try{
+  const stat=fs.lstatSync(proof);
+  initial=stat.uid!==0||stat.nlink!==1||(stat.mode&0o777)!==0o644||
+   !fresh(json(proof),binding,boot,stat.mtimeMs,Date.now(),30);
+ }catch{ /* Require authenticated recovery before replacing an invalid receipt. */ }
  if(action==='archive'){
   const chrome=fs.readFileSync('/etc/hekmat/archive/hakmat.env','utf8').match(/^HEKMAT_CHROMIUM=(.+)$/m);
   const browser=JSON.parse(chrome[1]);assert(/^\/[a-zA-Z0-9_./-]+$/.test(browser));
@@ -62,15 +69,19 @@ function job(slot){
  }
  // The same global lock and systemd budget cover first backup and restart recovery.
  if(action==='backup'||(action==='archive'&&initial)){
-  folder(base,0o711);folder(base+'/ready',0o711);
+  folder(base,0o711);folder(proofDir,0o711);
   assert(fs.existsSync('/'+copy.archive+'/scan.json'),'initial archival pass required');
   folder(copy.base,0o700);
-  copy.backup();
-  if(initial)copy.drill(path.join(copy.base,copy.snapshots()[0]),false);
+  const dest=copy.backup();
+  if(initial)copy.drill(dest,false);
+  const sha256=copy.sum(dest);
   const tmpProof=proof+'.'+crypto.randomUUID();
-  fs.writeFileSync(tmpProof,boot,{mode:0o600,flag:'wx',flush:true});
-  fs.chmodSync(tmpProof,0o644);
-  fs.renameSync(tmpProof,proof);
+  try{
+   fs.writeFileSync(tmpProof,JSON.stringify({...binding,boot,sha256,verifiedAt:Date.now()}),{mode:0o600,flag:'wx',flush:true});
+   fs.chmodSync(tmpProof,0o644);
+   fs.renameSync(tmpProof,proof);
+   const dir=fs.openSync(proofDir,'r');try{fs.fsyncSync(dir)}finally{fs.closeSync(dir)}
+  }finally{fs.rmSync(tmpProof,{force:true})}
  }
  console.log(action,id,'ok');
 }
@@ -79,7 +90,7 @@ if(action==='recover'){
  assert(path.isAbsolute(process.argv[5]));copy.drill(process.argv[5],true);
 }else{
  assert(['archive','backup'].includes(action));
- if(action==='backup'){folder(base,0o711);folder(base+'/ready',0o711)}
+ if(action==='backup'){folder(base,0o711);folder(proofDir,0o711)}
  for(const slot of [1,2]){
   try{job(slot)}catch{console.error(action,'slot',slot,'failed');process.exitCode=1}
  }

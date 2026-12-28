@@ -1,3 +1,4 @@
+import {grantPath,accessState} from "../src/lib/offlineGrant";
 import { enrollment, attest } from "./tenant-enrollment";
 import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -25,7 +26,7 @@ type Event = { status: LiveStatus; at: string };
 type Job = LiveAtelier & { slot: Slot; generation: string; history: Event[] };
 const jobs = new Map<string, Job>();
 const locks = new Set<string>();
-const desktop = new Map<string,Pick<LiveAtelier,"desktop"|"approval">>();
+const desktop = new Map<string,Pick<LiveAtelier,"desktop"|"approval"|"offlineAllowed"|"offlineReason">>();
 const running = new Set<string>();
 const checked = new Map<string,number>();
 async function prepareDesktop(job:Job,cert?:string,request=false){
@@ -45,10 +46,12 @@ async function prepareDesktop(job:Job,cert?:string,request=false){
     await writeAtomic(file,record,0o640);
     console.info("atelier.offline.enrolled",job.id,info.fingerprint,record.since);
   }
-  const proof=await lstat("/var/backups/hekmat-manager/ready/"+job.id+"-"+info.fingerprint).catch(()=>null);
-  const fresh=proof?.isFile()&&proof.uid===0&&!(proof.mode&0o022)&&proof.mtimeMs<=Date.now()&&Date.now()-proof.mtimeMs<36*3600000;
-  const status=fresh&&running.has(job.id)?"ready":!fresh&&Date.now()-stamp.mtimeMs<15*60000?"preparing":"review";
-  desktop.set(job.id,{desktop:status});
+  const access=await accessState({id:job.id,slot:job.slot,generation:job.generation,fingerprint:info.fingerprint},process.getuid!());
+  const status=access==="off"?"off":access==="ready"&&running.has(job.id)?"ready":
+    access!=="blocked"&&Date.now()-stamp.mtimeMs<15*60000?"preparing":"review";
+  desktop.set(job.id,{desktop:status,offlineAllowed:access!=="off",
+    offlineReason:access==="backup"?"در انتظار تأیید پشتیبان خودکار":access==="blocked"?"توقف اضطراری سرور":
+      access==="ready"&&!running.has(job.id)?"در انتظار بررسی نصاب و اجرای برنامه":undefined});
   if(request)console.info("atelier.offline.checked",job.id,info.fingerprint);
   return info;
 }
@@ -88,6 +91,7 @@ async function save(job: Job, status: LiveStatus, error?: string) {
 }
 
 async function releaseSlot(slot: Slot) {
+  await rm(grantPath(slot),{force:true});
   await unlink(slotSpec(slot)).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
@@ -256,6 +260,23 @@ async function operation(url: string | undefined, body: Record<string, unknown>)
   if (url === "/audit") return { history: job.history };
   if (url === "/accounts") return listWorkspaceAccounts(await configuration(job), job.id);
   return withJobLock(job.id, async () => {
+    if (url === "/offline-enable" || url === "/offline-disable") {
+      if(job.status!=="ACTIVE")throw new PlatformError(409,"آتلیه باید فعال باشد.");
+      const path=grantPath(job.slot);
+      if(url==="/offline-enable"){
+        await configuration(job);
+        const info=await prepareDesktop(job);
+        if(!("issued" in info) || !info.issued)throw new PlatformError(409,"ابتدا گواهی آتلیه را تأیید کنید.");
+        await writeAtomic(path,{id,slot:job.slot,generation:job.generation,fingerprint:info.fingerprint},0o640);
+        console.info("atelier.offline.enabled",job.id,job.generation);
+        await prepareDesktop(job);
+      }else{
+        await rm(path,{force:true});
+        console.info("atelier.offline.disabled",job.id,job.generation);
+        desktop.set(job.id,{desktop:"off",offlineAllowed:false});
+      }
+      return {request:view(job)};
+    }
     if (url === "/offline") {
       if (jobs.get(job.id)?.status !== "ACTIVE" || (body.cert !== undefined && typeof body.cert !== "string"))
         throw new PlatformError(409, "آتلیه باید فعال باشد.");

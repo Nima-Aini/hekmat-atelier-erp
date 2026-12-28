@@ -141,6 +141,17 @@ export default function PlatformConsole() {
             {liveProvision && "desktop" in req && req.desktop && <span className="text-sm" role="status">
               نسخه ویندوز · {({preparing:"در حال آماده‌سازی",ready:"آماده استفاده",review:"نیازمند بررسی",off:"غیرفعال"})[req.desktop]}
             </span>}
+            {liveProvision && req.status==="ACTIVE" && req.offlineAllowed!==undefined && <>
+              {req.offlineReason && <small>{req.offlineReason}</small>}
+              <button type="button" className="btn" onClick={()=>{
+                const enable=!req.offlineAllowed;
+                if(!window.confirm((enable?"فعال‌سازی":"قطع")+" خروجی ویندوز برای مدیر «"+req.label+"» ("+req.id+")؟"+(enable?"":" نسخه‌های قبلی روی رایانه باقی می‌مانند.")))return;
+                void request("provision-requests","PATCH",{id:req.id,action:enable?"offline-enable":"offline-disable"})
+                  .then(r=>{setRequests(items=>items.map(item=>item.id===req.id?r.request:item));
+                    setAlert(enable?"مجوز ثبت شد. پس از بررسی خودکار، وضعیت را تازه‌سازی کنید.":"خروجی جدید غیرفعال شد.");})
+                  .catch(e=>setAlert((e as Error).message));
+              }}>{req.offlineAllowed?"قطع خروجی ویندوز":"فعال‌سازی خروجی ویندوز"}</button>
+            </>}
             {liveProvision && req.status==="ACTIVE" && req.approval && <>
               <button type="button" className="atelier-button-secondary" disabled={busy} onClick={async()=>{
                 setBusy(true);

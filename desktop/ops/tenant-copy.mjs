@@ -121,6 +121,7 @@ function backup(){
   const all=snapshots();
   if(all.length>2){assert(unpack(join(base,all[1]),pw));for(const n of all.slice(2))fs.unlinkSync(join(base,n))}
   console.log('BACKUP AUTHENTICATED',dest);
+  return dest;
  }finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp)}
 }
 function drill(file,keep){

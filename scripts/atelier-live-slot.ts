@@ -1,3 +1,4 @@
+import {accessState} from "../src/lib/offlineGrant";
 import {checkInstaller,releaseDir,releaseHash} from "./common-installer";
 import { provisionPages } from "./official-pages";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -47,10 +48,8 @@ function stop() {
   }
 }
 
-async function managerConfig(id:string):Promise<Record<string,string>> {
+async function managerConfig(id:string,generation:string):Promise<Record<string,string>> {
   const file=join("/var/lib/hekmat-atelier-live/slots",slot,"offline.json");
-  const marker=await lstat("/etc/hekmat/managers.enabled");
-  if(!marker.isFile() || marker.uid!==0 || (marker.mode&0o022)) return {};
   const fd=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
     const s=await fd.stat();
@@ -58,13 +57,10 @@ async function managerConfig(id:string):Promise<Record<string,string>> {
        s.gid!==process.getgid?.() || (s.mode&0o777)!==0o640 || s.size>4096) return {};
     const item=JSON.parse(await fd.readFile("utf8"));
     if(item.id!==id || !/^[a-f0-9]{64}$/.test(item.fingerprint)) return {};
-    const proof=await lstat("/var/backups/hekmat-manager/ready/"+id+"-"+item.fingerprint);
-    if(proof.mtimeMs>Date.now()||!proof.isFile() || proof.uid!==0 || (proof.mode&0o022) || Date.now()-proof.mtimeMs>36*3600000) return {};
-    const receipt="/var/backups/hekmat-manager/ready/"+id+"-"+item.fingerprint;
-    if((await readFile(receipt,"utf8"))!== (await readFile("/proc/sys/kernel/random/boot_id","utf8")).trim())return {};
+    if(await accessState({id,slot:Number(slot),generation,fingerprint:item.fingerprint},s.uid)!=="ready")return {};
     await checkInstaller();
     return {
-      HEKMAT_OFFLINE_MANAGERS:"true", HEKMAT_OFFLINE_ENABLED:"true", HEKMAT_SLOT_ID:slot, HEKMAT_OPERATOR_UID:String(s.uid),
+      HEKMAT_OFFLINE_MANAGERS:"true", HEKMAT_OFFLINE_ENABLED:"true", HEKMAT_SLOT_ID:slot, HEKMAT_SLOT_GENERATION:generation, HEKMAT_OPERATOR_UID:String(s.uid),
       HEKMAT_OFFLINE_SIGNING_KEY_FILE:file, HEKMAT_TENANT_CERT:file,
       HEKMAT_OFFLINE_FINGERPRINT:item.fingerprint, HEKMAT_ROOT_PUBLIC_FILE:"/etc/hekmat/root.pem",
       HEKMAT_OFFLINE_PDF_ARCHIVE:join(data,id,"issued"),HEKMAT_INSTALLER_DIR:releaseDir,
@@ -90,7 +86,7 @@ async function apply() {
       if (error.code !== "ENOENT") console.error("Atelier slot received an invalid specification.");
       return null;
     });
-    const offline = spec ? await managerConfig(spec.id).catch(() => ({} as Record<string,string>)) : {};
+    const offline = spec ? await managerConfig(spec.id,spec.generation).catch(() => ({} as Record<string,string>)) : {};
     const wanted = spec && spec.id + ":" + spec.generation + ":" + (offline.HEKMAT_OFFLINE_FINGERPRINT || "off");
     if (active) {
       if (current !== wanted) stop();
