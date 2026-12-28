@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { contractCustomerFields } from "../src/lib/contractCustomerFields";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -11,7 +12,7 @@ import {
 } from "../src/db/schema";
 import type { EmployeeContext } from "../src/services/access";
 import {
-  addRentalRequirement, approveContract, assignEquipmentToItem, assignPersonnelToItem,
+  getAtelierConfig, saveAtelierConfig, addRentalRequirement, approveContract, assignEquipmentToItem, assignPersonnelToItem,
   completeReservation, convertReservationToDailyVisit, createPendingContract, getPlanning, listDailyVisits, listReservations,
   markRentalAsRented, saveDailyVisit, saveReservation, saveProjectType, getContractById, updateContract, updatePersonnelAssignment, deletePersonnelAssignment,
   updateEquipmentAssignment, deleteEquipmentAssignment,
@@ -32,9 +33,23 @@ describe("Final Iranian atelier workflow", () => {
   let accountId = "";
   let contract: any;
 
+  let original: Record<string, unknown>;
+  afterAll(async () => {
+    if (original) await saveAtelierConfig(actor, { ...original, contract: {
+      ...(original.contract as object), customerFields: contractCustomerFields(original),
+    } });
+  });
+
   beforeAll(async () => {
     await migrateDatabase();
     await db.insert(employees).values({ id: actorId, code: "FINAL-ATELIER-OWNER", name: actor.employeeName, mobile: "09000000017", status: "active" }).onConflictDoNothing();
+    original = await getAtelierConfig();
+    // This suite exercises an atelier that explicitly collects extended profile and finance fields.
+    const enabled = new Set(["phone","city","email","groomName","brideName","contactPersonRole","socialMedia","socialConsent","paymentTermsDays","creditLimit"]);
+    await saveAtelierConfig(actor, { ...original, contract: {
+      ...(original.contract as object),
+      customerFields: contractCustomerFields({}).map(field => ({ ...field, visible: enabled.has(field.key) })),
+    } });
     const [type] = await db.select().from(studioProjectTypes).where(eq(studioProjectTypes.code, "wedding")).limit(1);
     typeId = type.id;
     accountId = randomUUID();

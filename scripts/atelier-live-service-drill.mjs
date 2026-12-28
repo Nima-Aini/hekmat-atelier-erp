@@ -106,6 +106,21 @@ if (!staging) {
     contractDate: "2035-06-01T10:00:00Z", programDate: "2035-06-20T08:30:00Z",
     executionLocation: "تالار نمونه", items: [{ title: "عکاسی", unitPrice: 10000000 }],
   }, alpha), "Create draft in independent atelier");
+  const phonesPath = "/api/atelier/customers/phones";
+  const filters = { phone:"۰۹۰۰۰۰۰۰۲۷۷", category:"draft", service:"عکاسی", basis:"event",
+    period:"custom", from:"1414/01/01", to:"1414/12/29" };
+  const preview = await success(await request(phonesPath, "POST", {action:"preview",filters}, alpha), "Preview scoped phones");
+  assert.equal(preview.counts.exported, 1);
+  const download = {action:"download",filters,revision:preview.revision};
+  const text = await request(phonesPath,"POST",download,alpha);
+  assert.equal(text.status, 200);
+  assert.equal(await text.text(), "09000000277");
+  for (const outsider of [legacy,beta]) {
+    const other = await success(await request(phonesPath,"POST",{action:"preview",filters},outsider), "Independent phone preview");
+    assert.equal(other.counts.customers, 0);
+    assert.equal((await request(phonesPath,"POST",download,outsider)).status,409);
+  }
+  console.log("Verified isolated customer exports, combined event and service filters, and denied cross-workspace download.");
   const printPath = contractPath + "/" + contract.id + "/official";
   assert.equal((await request(printPath, "GET", undefined, alpha)).status, 409);
   for (const outsider of [legacy, beta]) {
@@ -201,6 +216,7 @@ if (!staging) {
     const bytes=Buffer.from(await pkg.arrayBuffer());
     assert.equal(bytes.subarray(9,1+bytes[0]-108).toString(),"ws-"+id);
     const sec=signedCookie(await login(id+":secretary-"+id,password),"__Host-hekmat_atelier_route");
+    assert.equal((await request("/api/atelier/customers/phones","POST",{action:"preview",filters:{}},sec)).status,403);
     assert.equal((await request(url,"GET",undefined,sec)).status,404);
     assert.equal((await request(api,"POST",payload,sec)).status,403);
     assert.equal((await request(api,"GET",undefined,platform)).status,403);
