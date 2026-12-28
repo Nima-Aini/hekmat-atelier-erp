@@ -123,7 +123,7 @@ try {
  await verifySectionRendering(page, "light");
  await page.goto(`${base}/settings`);
  await page.getByRole("button", {name:"تنظیمات قرارداد",exact:true}).click();
- const customerFieldsSettings = page.locator("summary").filter({hasText:"فیلدهای اطلاعات مشتری"});
+ const customerFieldsSettings = page.locator("summary").filter({hasText:"مدیریت فیلدهای پرونده مشتری"});
  await customerFieldsSettings.click();
  await page.getByRole("button", {name:"ذخیرهٔ فیلدهای مشتری",exact:true}).waitFor();
  await customerFieldsSettings.scrollIntoViewIfNeeded();
@@ -135,9 +135,22 @@ try {
  await projectType.locator('option[value]:not([value=""])').first().waitFor({state:"attached"});
  await projectType.selectOption({index:1});
  await newContractDialog.getByRole("heading", {name:"اطلاعات پرونده مشتری",exact:true}).waitFor();
+ await newContractDialog.getByLabel("شماره تماس دوم", {exact:true}).waitFor();
+ assert.equal(await newContractDialog.getByLabel("ایمیل", {exact:true}).count(), 0);
  const officialFields = page.locator("summary").filter({hasText:"اطلاعات تکمیلی چاپ رسمی"});
  await officialFields.click();
  await page.screenshot({path:"/tmp/atelier-new-contract-form.png"});
+ // Opt into the optional fields exercised by the profile and lookup regression below.
+ await page.goto(`${base}/settings`);
+ await page.getByRole("button", {name:"تنظیمات قرارداد",exact:true}).click();
+ await customerFieldsSettings.click();
+ for (const label of ["ایمیل","یادداشت مشتری","یادداشت آتلیه","شهر"]) {
+   const row = page.getByRole("button", {name:`انتقال ${label} به بالا`,exact:true}).locator("..");
+   await row.getByRole("checkbox",{name:"نمایش در فرم",exact:true}).check();
+ }
+ const savedLayout = page.waitForResponse(r => r.url().endsWith("/api/atelier/settings") && r.request().method() === "PUT");
+ await page.getByRole("button", {name:"ذخیرهٔ فیلدهای مشتری",exact:true}).click();
+ assert.equal((await (await savedLayout).json()).success, true);
  const settings = await (await page.request.get(`${base}/api/atelier/settings`)).json();
  assert.equal(settings.success, true, settings.error || "Settings request failed");
  // Use a fresh database before the broader application fixtures add customers.
@@ -775,6 +788,19 @@ try {
  await page.getByRole("button", { name: "بستن", exact: true }).first().click();
  await page.waitForURL(`${base}/contracts`);
  await page.getByRole("button", { name: /^مشتریان/ }).first().click(); await page.waitForURL(`${base}/customers`); await page.goBack(); await page.waitForURL(`${base}/contracts`); assert.equal(new URL(page.url()).pathname, "/contracts"); await page.goForward(); await page.waitForURL(`${base}/customers`); assert.equal(new URL(page.url()).pathname, "/customers");
+ {
+   await page.getByRole("button",{name:"دریافت شماره مشتریان",exact:true}).click();
+   const exportDialog = page.getByRole("dialog",{name:"دریافت شماره مشتریان"});
+   await exportDialog.getByRole("textbox",{name:"شماره تماس",exact:true}).fill("۰۹۱۲۰۰۰۰۶۶۶");
+   await exportDialog.getByRole("button",{name:"پیش‌نمایش",exact:true}).click();
+   const download = page.waitForEvent("download");
+   await exportDialog.getByRole("button",{name:"دانلود فایل متنی",exact:true}).click();
+   const file = await download;
+   assert.equal(file.suggestedFilename(),"group-send.txt");
+   const {readFile} = await import("node:fs/promises");
+   assert.deepEqual(await readFile(await file.path()),Buffer.from("09120000666","ascii"));
+   await page.reload();
+ }
  await page.getByRole("button", { name: "مشاهده مشتری تست مرورگر", exact: true }).click();
  await page.getByRole("button", { name: "ویرایش اطلاعات مشتری", exact: true }).click();
  await page.getByLabel("ایمیل", { exact: true }).fill("ux-customer@example.com");
@@ -1038,7 +1064,7 @@ try {
  await page.getByRole("button", { name: "قرارداد جدید", exact: true }).click();
  const dialog = page.locator(".app-modal");
  await dialog.locator("select").first().selectOption(settings.projectTypes[0].id);
- await dialog.getByLabel("شماره تماس", { exact: false }).fill("09120000667");
+ await dialog.getByLabel("شماره تماس اول", { exact: false }).fill("09120000667");
  const lookup = page.waitForResponse(response => response.url().includes("/api/studio/customers?search=09120000667"));
  await dialog.getByRole("button", { name: "بارگذاری پرونده با شماره تماس" }).click();
  const listing = await lookup;

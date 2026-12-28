@@ -836,6 +836,8 @@ function ContractCustomerFieldsSettings({value, set, save, saving}: {
   value?: ContractCustomerField[]; set: (fields: ContractCustomerField[]) => void; save: () => Promise<void>; saving: boolean;
 }) {
   const fields = (() => {
+    // Preserve uncommitted labels and option separators during typing.
+    if (value && !(value[0]?.label === "تلفن دوم" && value.every(field => field.visible))) return value;
     try { return contractCustomerFields({ contract: { customerFields: value } }); }
     catch { return value ?? contractCustomerFields({}); }
   })();

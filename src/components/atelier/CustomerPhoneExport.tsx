@@ -89,7 +89,7 @@ function PhoneDialog({ close }: { close: () => void }) {
       <p className="text-sm">تمام پرونده‌های آتلیه بررسی می‌شوند، حتی مشتریان بدون قرارداد.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         {dropdown("category","گروه مشتریان",{ all:"همه",with:"دارای قرارداد",without:"بدون قرارداد",signed:"قرارداد تأییدشده",draft:"پیش‌قرارداد",cancelled:"قرارداد لغوشده",reservation:"دارای رزرو",visit:"دارای مراجعه روزانه" })}
-        {dropdown("choice","شماره تماس",{ primary:"اول",secondary:"دوم",both:"هر دو" })}
+        {dropdown("choice","انتخاب شماره",{ primary:"اول",secondary:"دوم",both:"هر دو" })}
         {dropdown("period","بازه زمانی",{ all:"همه تاریخ‌ها",month:"ماه جاری",previous:"ماه قبل",year:"سال جاری",custom:"بازه دلخواه" })}
         {f.period !== "all" && dropdown("basis","مبنای تاریخ",{ registration:"ثبت مشتری",...(!without && {contract:"قرارداد",event:"مراسم یا برنامه"}),reservation:"رزرو",visit:"مراجعه روزانه",last:"آخرین مراجعه" })}
         {f.period === "custom" && (["from","to"] as const).map(key =>
