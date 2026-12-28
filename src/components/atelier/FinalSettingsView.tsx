@@ -835,7 +835,10 @@ function NumberField({
 function ContractCustomerFieldsSettings({value, set, save, saving}: {
   value?: ContractCustomerField[]; set: (fields: ContractCustomerField[]) => void; save: () => Promise<void>; saving: boolean;
 }) {
-  const fields = value ?? contractCustomerFields({});
+  const fields = (() => {
+    try { return contractCustomerFields({ contract: { customerFields: value } }); }
+    catch { return value ?? contractCustomerFields({}); }
+  })();
   const [preview, setPreview] = useState(false);
   const edit = (index: number, patch: Partial<ContractCustomerField>) =>
     set(fields.map((field, position) => position === index ? {...field, ...patch} : field));
@@ -845,7 +848,8 @@ function ContractCustomerFieldsSettings({value, set, save, saving}: {
     set(next);
   };
   return <details className="atelier-panel space-y-3 p-4 sm:col-span-2">
-    <summary className="cursor-pointer font-semibold">فیلدهای اطلاعات مشتری</summary>
+    <summary className="cursor-pointer font-semibold">مدیریت فیلدهای پرونده مشتری</summary>
+    <p className="text-xs">نام مشتری و شماره تماس اول همیشه الزامی هستند. تغییر نمایش فیلدها داده‌های قبلی را حذف نمی‌کند.</p>
     {fields.map((field, index) => {
       const custom = isCustomCustomerField(field.key);
       return <div key={field.key} className="grid gap-2 rounded border border-zinc-500/30 p-3 md:grid-cols-2">
@@ -866,6 +870,7 @@ function ContractCustomerFieldsSettings({value, set, save, saving}: {
       </div>;
     })}
     {preview && <ul className="grid gap-2 p-3 sm:grid-cols-2">
+      <li>نام مشتری (الزامی)</li><li>شماره تماس اول (الزامی)</li>
       {fields.filter(field => field.visible).map(field => <li key={field.key}>{field.label}{field.required && " (الزامی برای تأیید)"}</li>)}
     </ul>}
     <div className="flex flex-wrap gap-2">
@@ -875,7 +880,7 @@ function ContractCustomerFieldsSettings({value, set, save, saving}: {
       <button type="button" className="atelier-button-secondary" onClick={() => setPreview(!preview)}>{preview ? "بستن پیش‌نمایش" : "پیش‌نمایش فرم"}</button>
       <button type="button" className="atelier-button-secondary" onClick={() => set([
         ...contractCustomerFields({}), ...fields.filter(field => isCustomCustomerField(field.key) && field.label.trim()).map(field => ({...field, visible: false, required: false})),
-      ])}>بازگردانی پیش‌فرض‌ها</button>
+      ])}>بازگردانی فرم سه‌فیلدی</button>
       <button type="button" className="atelier-button" disabled={saving} onClick={() => void save()}>{saving ? "در حال ذخیره…" : "ذخیرهٔ فیلدهای مشتری"}</button>
     </div>
   </details>;

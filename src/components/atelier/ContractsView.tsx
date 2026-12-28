@@ -641,7 +641,7 @@ function ContractForm({
                 onChange={setCustomerName}
               />
               <Field
-                label="شماره تماس"
+                label="شماره تماس اول"
                 required
                 value={mobile}
                 onChange={changeMobile}

@@ -1,7 +1,9 @@
+import { contractCustomerFields, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
 import crypto from "node:crypto";
 import type { Transaction } from "@/services/product";
 import { db } from "@/db";
 import {
+  systemSettings,
   studioCustomers,
   customers,
   studioProjects,
@@ -31,6 +33,7 @@ export interface CreateStudioCustomerInput {
 }
 
 export interface UpdateStudioCustomerInput {
+  profileChanges?: Record<string, unknown>;
   expectedRevision?: { customer: string; studio: string };
   latitude?: string | null;
   longitude?: string | null;
@@ -331,6 +334,7 @@ export async function updateStudioCustomer(id: string, input: UpdateStudioCustom
       .select({
         id: studioCustomers.id,
         customerId: studioCustomers.customerId,
+        contractFieldValues: studioCustomers.contractFieldValues,
         customerUpdatedAt: customers.updatedAt,
         studioUpdatedAt: studioCustomers.updatedAt,
       })
@@ -349,6 +353,30 @@ export async function updateStudioCustomer(id: string, input: UpdateStudioCustom
       input.expectedRevision.studio !== existing.studioUpdatedAt.toISOString()
     )) {
       throw new ApiError(409, "پرونده پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه‌ای بگیرید.", "CUSTOMER_REVISION_CHANGED");
+    }
+
+    let customPatch: Record<string, string | boolean> | undefined;
+    if (input.profileChanges !== undefined) {
+      const patch = input.profileChanges;
+      if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new ApiError(400, "تغییرات پرونده معتبر نیست.");
+      const [settings] = await tx.select({ config: systemSettings.atelierConfig }).from(systemSettings)
+        .where(eq(systemSettings.id, "main_config")).limit(1);
+      const fields = contractCustomerFields(settings?.config).filter(field => field.visible);
+      const changes: Record<string, unknown> = {};
+      for (const [key, raw] of Object.entries(patch)) {
+        const field = fields.find(item => item.key === key);
+        if (!field) throw new ApiError(409, "تنظیمات پرونده تغییر کرده است. دوباره پرونده را باز کنید.");
+        if (field.required && (raw == null || String(raw).trim() === "")) throw new ApiError(422, `«${field.label}» الزامی است.`);
+        if (isCustomCustomerField(key)) {
+          customPatch ??= { ...existing.contractFieldValues };
+          try {
+            const value = normalizeCustomCustomerValue(field, raw);
+            if (value === null) delete customPatch[key];
+            else customPatch[key] = value;
+          } catch (error) { throw new ApiError(422, (error as Error).message); }
+        } else changes[key] = raw;
+      }
+      input = { name: input.name, mobile: input.mobile, ...changes };
     }
 
     // Update base customer fields if provided
@@ -412,6 +440,7 @@ export async function updateStudioCustomer(id: string, input: UpdateStudioCustom
       updatedAt: new Date(),
     };
 
+    if (customPatch) studioUpdate.contractFieldValues = customPatch;
     if (input.customerType !== undefined) studioUpdate.customerType = input.customerType;
     for (const key of ["groomName", "brideName", "socialMedia", "referrer", "specialPreferences"] as const) {
       if (input[key] !== undefined) studioUpdate[key] = optionalText(input[key]);

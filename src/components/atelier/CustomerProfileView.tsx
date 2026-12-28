@@ -6,6 +6,7 @@ import { ArrowRight, CalendarDays, Edit3, FileSignature, RefreshCw, UsersRound, 
 import { TimePicker } from "@/components/ui/TimePicker";
 import { getBusinessDateTimeParts, tehranDateTimeToUtc, toJalaliDate } from "@/lib/dateUtils";
 import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
+import { customerOptionLabels, isCustomCustomerField } from "@/lib/contractCustomerFields";
 import { customerPaymentMethods, customerProfileStatus, customerProfileTabs, type CustomerProfileData } from "@/lib/customerProfile";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
 import { MetricCard, OverviewCard, overviewMoney } from "./OverviewUi";
@@ -40,7 +41,7 @@ export function CustomerProfileView({ id, revision = 0, onBack, onNavigate, onEd
   useEffect(() => { void load(); return () => request.current?.abort(); }, [load, revision]);
   const back = <button type="button" className="atelier-button-secondary inline-flex items-center gap-2" onClick={onBack}><ArrowRight className="h-4 w-4" />بازگشت به مشتریان</button>;
   if (!profile || profile.customer.studio.id !== id) return <div className="space-y-4">{back}{error ? <ErrorState text={error} retry={load} /> : <LoadingState />}</div>;
-  const c = profile.customer, s = c.studio, finance = profile.financial;
+  const c = profile.customer, finance = profile.financial;
   return <div className="overview-page min-w-0 space-y-5 [overflow-wrap:anywhere]">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0"><p className="atelier-kicker">پرونده مشتری</p><h1 className="mt-1 break-words text-2xl font-black">{c.name}</h1>
@@ -67,23 +68,19 @@ export function CustomerProfileView({ id, revision = 0, onBack, onNavigate, onEd
       {tab === 0 && <>
         <OverviewCard title="اطلاعات مشتری" icon={UsersRound}>
           <dl className="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-3">
-            {([
-              ["نام", c.name], ["کد مشتری", c.code], ["شماره همراه", c.mobile], ["تلفن دوم", c.phone], ["ایمیل", c.email], ["نام مجموعه", c.storeName],
-              ["شهر", c.city], ["منطقه", c.region], ["کد پستی", c.postalCode], ["آدرس", c.address], ["عرض جغرافیایی", c.latitude], ["طول جغرافیایی", c.longitude],
-              ["مسئول مشتری", c.assignedEmployeeName], ["وضعیت", status(c.status)], ["امتیاز ارتباط با مشتری", count(c.healthScore)],
-              ["وضعیت ارتباط", ({ green: "مناسب", yellow: "نیازمند توجه", red: "نیازمند پیگیری" } as Record<string, string>)[c.healthStatus] || c.healthStatus],
-              ["نوع مشتری", ({ wedding: "عروسی", portrait: "پرتره", commercial: "تجاری", family: "خانوادگی", industrial: "صنعتی", event: "مراسم", child: "کودک", modeling: "مدلینگ" } as Record<string, string>)[s.customerType] || s.customerType],
-              ["نام داماد", s.groomName], ["نام عروس", s.brideName], ["نقش مخاطب", ({ groom: "داماد", bride: "عروس", father: "پدر", mother: "مادر", manager: "مدیر", self: "خود مشتری", other: "سایر" } as Record<string, string>)[s.contactPersonRole || ""]],
-              ["تاریخ مناسبت", s.anniversaryDate ? date(s.anniversaryDate) : null], ["شبکه اجتماعی", s.socialMedia], ["منبع آشنایی", s.referrer],
-              ["سطح مشتری", ({ standard: "استاندارد", gold: "طلایی", platinum: "پلاتینیوم", vip: "ویژه" } as Record<string, string>)[s.vipLevel] || s.vipLevel],
-              ["رضایت انتشار تصاویر", s.socialConsent ? "بله" : "خیر"], ["ترجیحات ویژه", s.specialPreferences], ["یادداشت مشتری", c.notes], ["یادداشت آتلیه", s.notes],
-              ["مهلت پرداخت", c.paymentTermsDays === null ? null : `${count(c.paymentTermsDays)} روز`], ["سقف اعتبار", c.creditLimit === null ? null : overviewMoney(c.creditLimit)],
-              ["ثبت مشتری", dateTime(c.createdAt)], ["ثبت پرونده آتلیه", dateTime(s.createdAt)], ["آخرین تغییر مشتری", dateTime(c.updatedAt)], ["آخرین تغییر پرونده", dateTime(s.updatedAt)],
-            ] as Array<[string, string | null | undefined]>).filter(([, value]) => value != null && value.trim() !== "" && value !== "{}" && value !== "[]").map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-xs text-zinc-500">{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-zinc-200">{value}</dd></div>)}
-            {(c.customFields ?? []).map(field => <div key={field.key} className="min-w-0">
-              <dt className="text-xs text-zinc-500">{field.label}</dt>
-              <dd className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-zinc-200">{typeof field.value === "boolean" ? field.value ? "بله" : "خیر" : field.value}</dd>
-            </div>)}
+            <Detail label="نام مشتری">{c.name}</Detail>
+            <Detail label="شماره تماس اول">{c.mobile}</Detail>
+            {c.profileFields.map(field => {
+              const raw = field.value;
+              const value = typeof raw === "boolean" ? (raw ? "بله" : "خیر")
+                : !raw ? "—" : field.key === "anniversaryDate" ? date(raw)
+                : field.type === "select" && !isCustomCustomerField(field.key) && Object.hasOwn(customerOptionLabels, raw)
+                  ? customerOptionLabels[raw] : raw;
+              return <div key={field.key} className="min-w-0">
+                <dt className="text-xs text-zinc-500">{field.label}</dt>
+                <dd className="mt-1 whitespace-pre-wrap break-words text-sm">{value}</dd>
+              </div>;
+            })}
           </dl>
         </OverviewCard>
         <Projects profile={profile} onNavigate={onNavigate} />
