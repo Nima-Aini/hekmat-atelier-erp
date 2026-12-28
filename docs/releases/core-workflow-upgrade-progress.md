@@ -110,3 +110,10 @@ SHA نهایی 823c7a4616c45ef84aee963a9bdd8a99631499cf با دو اجرای ک�
 دو اجرای CI کامل سبز بودند: verify UTC/Asia/Tehran شامل typecheck/lint/secrets-scan/npm-test/build، live-services، restore-drill، dedicated-atelier-drill و UX. deploy-staging عمداً skipped ماند. این مرحله فقط در PostgreSQL و provider fixture ساختگی آزموده شد؛ اعتبارنامه واقعی و systemd تولیدی بررسی یا تغییر داده نشد.
 
 کنترل تعارض: کد فقط diagnostics امن و آزمون مربوط را اضافه کرد؛ داده، گواهی، پشتیبان و سایر سایت‌ها حفظ شدند. مانع باقیمانده برای پذیرش کامل مرحلهٔ ۸، اجرای credential handoff/restart/rotation در محیط ساختگی ایزوله است و نیاز به انتشار یا دسترسی تولیدی ندارد.
+
+
+### تکمیل handoff/rotation مرحلهٔ ۸ — SHA نهایی
+
+در SHA db1393ac884edbf595d6e1aef1f802965daa6d89 تابع `installKey` اعتبارنامه را با فایل موقت `O_EXCL` و rename اتمی نصب می‌کند؛ آزمون ساختگی چرخش، mode 0600، حذف نشدن فایل موقت، رد کلید نامعتبر و رد UID غیر root را ثابت کرد و مقدار قبلی در خطا حفظ شد. CI verify UTC/Asia/Tehran، typecheck، lint، secrets scan، npm test، build، live-services، restore-drill، dedicated-atelier-drill و UX موفق شد؛ deploy-staging عمداً skipped ماند.
+
+کنترل تعارض: فقط مسیر handoff قابل آزمون و suite مستقل افزوده شد؛ systemd و provider واقعی، داده، گواهی، پشتیبان و سایت‌ها لمس نشدند. مرحلهٔ ۸ تأییدشده است. گام بعدی مستقل: شروع مرحلهٔ ۹ (آفلاین/قالب مشترک/تاریخچه) در محیط ساختگی.
