@@ -5,7 +5,7 @@ import { AIProposalValidationError } from "./aiProposalSchema";
 
 const origin = "https://generativelanguage.googleapis.com";
 type Model = { name: string; input: number; output: number };
-type Health = { failures: number; until: number; latency?: number; success?: number; failedAt?: number; reason?: string };
+type Health = { failures: number; until: number; latency?: number; success?: number; failedAt?: number; reason?: string; status?: number };
 type Catalog = { models: Model[]; expires: number; refreshed?: Promise<Model[]>; health: Map<string, Health> };
 const catalogs = new Map<string, Catalog>();
 const transient = new Set([408, 429, 500, 502, 503, 504]);
@@ -89,7 +89,9 @@ export class GeminiRouter {
 
   status() {
     const latest = [...this.catalog.health.entries()].filter(([, h]) => h.success).sort((a,b)=>(b[1].success ?? 0)-(a[1].success ?? 0))[0];
-    return { automatic: true, lastModel: latest?.[0] ?? null, lastSuccess: latest?.[1].success ? new Date(latest[1].success).toISOString() : null };
+    const failed = [...this.catalog.health.entries()].filter(([, h]) => h.failedAt).sort((a,b)=>(b[1].failedAt ?? 0)-(a[1].failedAt ?? 0))[0];
+    return { automatic: true, lastModel: latest?.[0] ?? null, lastSuccess: latest?.[1].success ? new Date(latest[1].success).toISOString() : null,
+      lastFailure: failed ? { model: failed[0], reason: failed[1].reason ?? "provider", status: failed[1].status ?? 0, at: new Date(failed[1].failedAt!).toISOString() } : null };
   }
 
   async generate<T>(request: GeminiRequest, prompt: string, instructions: string, parse: (value: string) => T, schema?: Record<string, unknown>, stage = "answer") {
@@ -139,14 +141,15 @@ export class GeminiRouter {
           const malformed = error instanceof AIProposalValidationError;
           const failure = malformed ? { status: 0, retryMs: 0, recoverable: true, reason: error.reason } : providerFailure(error);
           console.warn("ai.generation_attempt_failed", { requestId: request.requestId, stage, model: model.name, attempts, ...failure, elapsedMs: Date.now()-started });
-          if (!failure.recoverable) throw new ApiError(503, "دستیار موقتاً در دسترس نیست. کمی بعد دوباره تلاش کنید.", failure.reason === "access" ? "AI_PROVIDER_ACCESS" : failure.reason === "global_quota" ? "AI_PROVIDER_QUOTA" : "AI_PROVIDER_UNAVAILABLE");
+          const old = this.catalog.health.get(model.name);
+          const failures = (old?.failures ?? 0) + 1;
+          const failedAt = Date.now();
+          this.catalog.health.set(model.name, { ...old, failures, until: failedAt + Math.max(Math.min(120_000, 8000 * 2 ** Math.min(failures - 1, 4)), Math.min(failure.retryMs, 300_000)), failedAt, reason: failure.reason, status: failure.status });
+          if (!failure.recoverable) throw new ApiError(503, "دستیار موقتاً در دسترس نیست. لطفاً دوباره تلاش کنید.", failure.reason === "access" ? "AI_PROVIDER_ACCESS" : failure.reason === "global_quota" ? "AI_PROVIDER_QUOTA" : "AI_PROVIDER_UNAVAILABLE");
           if (malformed) {
             invalid = error;
             if (!corrected && request.remaining > 0) { corrected = true; tryModel = true; continue; }
           }
-          const old = this.catalog.health.get(model.name);
-          const failures = (old?.failures ?? 0) + 1;
-          this.catalog.health.set(model.name, { ...old, failures, until: Date.now() + Math.max(Math.min(120_000, 8000 * 2 ** Math.min(failures - 1, 4)), Math.min(failure.retryMs, 300_000)), failedAt: Date.now(), reason: failure.reason });
           if (failure.status === 404 || failure.reason === "capability") this.catalog.expires = 0;
           const delay = Math.min(350, 50*2**Math.min(attempts,3)) + Math.floor(Math.random()*60);
           if (request.remaining && request.deadline-Date.now()>delay) await new Promise(resolve=>setTimeout(resolve,delay));

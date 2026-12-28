@@ -95,3 +95,12 @@ it("prefers the default and accepts a server configured model", async () => {
   vi.stubEnv("GEMINI_MODEL", `models/${lite}`);
   await expect(run(create())).resolves.toMatchObject({ model: lite });
 });
+
+it("exposes only safe provider failure metadata for operational diagnosis", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => catalog(flash)));
+  generateContent.mockRejectedValue(rejected(403));
+  const router = create();
+  await expect(run(router)).rejects.toMatchObject({ code: "AI_PROVIDER_ACCESS" });
+  expect(router.status()).toMatchObject({ automatic: true, lastModel: null, lastSuccess: null, lastFailure: { model: flash, reason: "access", status: 403 } });
+  expect(JSON.stringify(router.status())).not.toContain("test-key");
+});
