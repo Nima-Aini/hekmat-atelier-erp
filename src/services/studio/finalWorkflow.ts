@@ -1642,14 +1642,13 @@ export async function listReservations(reporting = false, actor?: EmployeeContex
       sql`exists (select 1 from reservation_managers m where m.reservation_id=${studioReservations.id} and m.personnel_id=${filters.personnelId}::uuid)`,
     )!);
   }
-  const pageSize = Math.max(1, Math.min(filters.limit ?? (reporting ? 10000 : 100), 200));
-  const offset = Math.max(0, filters.offset ?? 0);
+  const pageSize = reporting ? 10000 : Math.max(1, Math.min(filters.limit ?? 100, 200));
+  const offset = reporting ? 0 : Math.max(0, filters.offset ?? 0);
   const query = db.select().from(studioReservations)
     .where(and(...conditions))
-    .orderBy(asc(studioReservations.reservedAt), asc(studioReservations.id))
-    .limit(pageSize + 1).offset(offset);
-  const rows = await query;
-  const hasMore = rows.length > pageSize;
+    .orderBy(asc(studioReservations.reservedAt), asc(studioReservations.id));
+  const rows = reporting ? await query : await query.limit(pageSize + 1).offset(offset);
+  const hasMore = !reporting && rows.length > pageSize;
   const page = rows.slice(0, pageSize);
   if (!page.length) return Object.assign([], { hasMore: false, pageSize, offset });
   const managerRows = await db.execute(sql`SELECT reservation_id, personnel_id FROM reservation_managers WHERE reservation_id IN (${sql.join(page.map(row => sql`${row.id}::uuid`), sql`, `)})`);

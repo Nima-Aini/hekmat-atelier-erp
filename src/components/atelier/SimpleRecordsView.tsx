@@ -55,7 +55,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
   const canReceive = hasPermission("studio.finance.create_receipt") || hasPermission("studio.finance.manage");
   const visitStart = reservation ? "" : toBusinessGregorianDateString(visitSelection.range.start);
   const visitEnd = reservation ? "" : toBusinessGregorianDateString(visitSelection.range.end);
-  const serverSearch = reservation ? "" : query.trim();
+  const serverSearch = query.trim();
   const serverPayment = reservation ? "" : payment;
   const load = useCallback((page = 1) => {
     recordsController.current?.abort();
@@ -64,7 +64,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
     if (page === 1) setLoading(true);
     else setLoadingMore(true);
     setError("");
-    const params = reservation ? `?scope=${reservationFilter}&personnel=${encodeURIComponent(reservationPerson)}` : `?from=${encodeURIComponent(visitStart)}&to=${encodeURIComponent(visitEnd)}&page=${page}&pageSize=100&search=${encodeURIComponent(serverSearch)}&payment=${encodeURIComponent(serverPayment)}`;
+    const params = reservation ? `?scope=${reservationFilter}&personnel=${encodeURIComponent(reservationPerson)}&page=${page}&pageSize=100&search=${encodeURIComponent(serverSearch)}` : `?from=${encodeURIComponent(visitStart)}&to=${encodeURIComponent(visitEnd)}&page=${page}&pageSize=100&search=${encodeURIComponent(serverSearch)}&payment=${encodeURIComponent(serverPayment)}`;
     fetch(`/api/atelier/${kind}${params}`, { cache: "no-store", signal: controller.signal })
       .then((r) => r.json())
       .then((data) => {
@@ -75,7 +75,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
           if (reservation && data.personnelOptions) setPersonnel(data.personnelOptions);
           setRecords(current => page === 1 ? next : [...current, ...next]);
           setLoadedPage(page);
-          setHasMore(!reservation && Boolean(data.hasMore));
+          setHasMore(Boolean(data.hasMore));
         }
       })
       .catch((reason) => { if (!controller.signal.aborted) setError(reason.message); })
@@ -257,7 +257,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
           ))}
         </div>
       )}
-      {!reservation && hasMore && !loading && <button type="button" className="atelier-button-secondary mx-auto" disabled={loadingMore} onClick={() => load(loadedPage + 1)}>{loadingMore ? "در حال بارگذاری…" : "نمایش مراجعات بیشتر"}</button>}
+      {hasMore && !loading && <button type="button" className="atelier-button-secondary mx-auto" disabled={loadingMore} onClick={() => load(loadedPage + 1)}>{loadingMore ? "در حال بارگذاری…" : "نمایش مراجعات بیشتر"}</button>}
       {editing && (
         <RecordForm
           reservation={reservation}

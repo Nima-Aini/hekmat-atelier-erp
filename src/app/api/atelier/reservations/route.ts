@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { apiError } from "@/lib/apiError";
+import { ApiError, apiError } from "@/lib/apiError";
 import { db } from "@/db";
 import { studioPersonnel } from "@/db/schema";
 import { requireAnyPermission, requirePermission } from "@/services/access";
@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
       const value = params.get(key);
       if (!value) return undefined;
       const parsed = new Date(value);
-      if (Number.isNaN(parsed.getTime())) throw new Error("تاریخ فیلتر رزرو معتبر نیست.");
+      if (Number.isNaN(parsed.getTime())) throw new ApiError(400, "تاریخ فیلتر رزرو معتبر نیست.");
       return parsed;
     };
     const scope = params.get("scope");
