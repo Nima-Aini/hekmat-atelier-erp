@@ -13,7 +13,7 @@ describe("offline package history without PDFs", () => {
     const password = "Synthetic-offline-passphrase";
     const keys = generateKeyPairSync("ed25519");
     const user = randomUUID();
-    const make = (id: string, time: string, name: string) => ({
+    const make = (id, time, name) => ({
       version: 1, reader: 1, id, atelier: "demo-atlier",
       atelierName: "آزمایش", user, userName: "مدیر ساختگی", time,
       scope: ["customers"], reports: false,
