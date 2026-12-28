@@ -3,7 +3,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { seal } from "../src/lib/offlinePackage";
+import { seal } from "../src/lib/offlinePackage.ts";
 import { Vault } from "../desktop/vault.mjs";
 
 describe("offline package history without PDFs", () => {
