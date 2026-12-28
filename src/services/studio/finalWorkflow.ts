@@ -1109,10 +1109,17 @@ async function getContractRecords(ids: string[], client: typeof db | Transaction
   });
 }
 
+export type ContractListFilters = {
+  search?: string;
+  limit?: number;
+  offset?: number;
+};
+
 export async function listContracts(
   status?: "pending" | "approved",
   allowedCoreProjectIds: string[] | null = null,
   reporting = false,
+  filters: ContractListFilters = {},
 ) {
   const statusCondition =
     status === "pending"
@@ -1129,6 +1136,17 @@ export async function listContracts(
       : allowedCoreProjectIds.length
         ? inArray(studioProjects.projectId, allowedCoreProjectIds)
         : sql`false`;
+  const conditions = [statusCondition, scopeCondition];
+  if (filters.search?.trim()) {
+    const term = filters.search.trim();
+    conditions.push(or(
+      ilike(studioContracts.contractNumber, `%${term}%`),
+      ilike(studioProjects.title, `%${term}%`),
+      ilike(customers.name, `%${term}%`),
+      ilike(customers.mobile, `%${term}%`),
+      ilike(studioProjectTypes.title, `%${term}%`),
+    )!);
+  }
   const query = db
     .select({
       id: studioContracts.id,
@@ -1137,20 +1155,26 @@ export async function listContracts(
       programDate: studioContracts.programDate,
     })
     .from(studioContracts)
-    .innerJoin(
-      studioProjects,
-      eq(studioProjects.id, studioContracts.studioProjectId),
-    )
-    .where(and(statusCondition, scopeCondition))
+    .innerJoin(studioProjects, eq(studioProjects.id, studioContracts.studioProjectId))
+    .innerJoin(studioCustomers, eq(studioCustomers.id, studioProjects.studioCustomerId))
+    .innerJoin(customers, eq(customers.id, studioCustomers.customerId))
+    .leftJoin(studioProjectTypes, eq(studioProjectTypes.id, studioContracts.projectTypeId))
+    .where(and(...conditions))
     .orderBy(
       status === "approved"
         ? asc(studioContracts.programDate)
         : desc(studioContracts.createdAt),
+      asc(studioContracts.id),
     );
-  const rows = reporting ? await query : await query.limit(300);
-  const records = await getContractRecords(rows.map((row) => row.id));
+  const paged = filters.limit !== undefined;
+  const pageSize = paged ? Math.max(1, Math.min(filters.limit || 100, 200)) : 1000000;
+  const offset = paged ? Math.max(0, filters.offset || 0) : 0;
+  const rows = paged ? await query.limit(pageSize + 1).offset(offset) : await query;
+  const hasMore = paged && rows.length > pageSize;
+  const page = rows.slice(0, pageSize);
+  const records = await getContractRecords(page.map((row) => row.id));
   const byId = new Map(records.map((row) => [row.id, row]));
-  const contracts = rows.flatMap((row) => byId.has(row.id) ? [byId.get(row.id)!] : []);
+  const contracts = page.flatMap((row) => byId.has(row.id) ? [byId.get(row.id)!] : []);
   if (status === "approved") {
     const now = Date.now();
     contracts.sort((a, b) => {
@@ -1162,7 +1186,7 @@ export async function listContracts(
       return aFuture ? aTime - bTime : bTime - aTime;
     });
   }
-  return contracts;
+  return Object.assign(contracts, { hasMore, pageSize, offset });
 }
 
 export async function updateContract(

@@ -63,6 +63,8 @@ const mergeTime = (date: Date, time: string) => {
 export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (contractId: string) => void }) {
   const [status, setStatus] = useUrlState<"pending" | "approved">("status", "pending");
   const [contracts, setContracts] = useState<any[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadedPage, setLoadedPage] = useState(1);
   const [types, setTypes] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [config, setConfig] = useState<any>({});
@@ -95,18 +97,20 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
   const [sort, setSort] = useState("date_desc");
   const visibleContracts = useMemo(() => contracts.filter((contract) => `${contract.contractNumber} ${contract.customer.name} ${contract.customer.mobile} ${contract.projectType.title}`.includes(query.trim())).sort((a, b) => sort === "date_asc" ? +new Date(a.programDate) - +new Date(b.programDate) : sort === "amount_desc" ? Number(b.totalAmount) - Number(a.totalAmount) : +new Date(b.programDate) - +new Date(a.programDate)), [contracts, query, sort]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (page = 1) => {
     setLoading(true);
     setError("");
     try {
       const [contractData, settingsData, accountData] = await Promise.all([
-        fetch(`/api/atelier/contracts?status=${status}`).then((r) => r.json()),
+        fetch(`/api/atelier/contracts?status=${status}&page=${page}&pageSize=100&search=${encodeURIComponent(query.trim())}`).then((r) => r.json()),
         fetch("/api/atelier/settings").then((r) => r.json()),
         fetch("/api/accounts").then((r) => r.json()),
       ]);
       if (!contractData.success)
         throw new Error(contractData.error || "دریافت قراردادها ممکن نشد.");
-      setContracts(contractData.contracts || []);
+      setContracts(current => page === 1 ? (contractData.contracts || []) : [...current, ...(contractData.contracts || [])]);
+      setHasMore(Boolean(contractData.hasMore));
+      setLoadedPage(page);
       setTypes(settingsData.projectTypes || []);
       setConfig(settingsData.config || {});
       setCatalog(settingsData.catalog || []);
@@ -116,7 +120,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
     } finally {
       setLoading(false);
     }
-  }, [status]);
+  }, [status, query]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -321,6 +325,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
             ))}
           </div>
         )}
+        {hasMore && !loading && <button type="button" className="atelier-button-secondary mx-auto block" onClick={() => void load(loadedPage + 1)}>بارگذاری قراردادهای بیشتر</button>}
         {cancelling && <ContractCancellationDialog contract={cancelling} onClose={() => setCancelling(null)} onSaved={() => { setCancelling(null); void load(); }} />}
         {editing && (
           <ContractForm
