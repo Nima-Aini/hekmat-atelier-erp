@@ -259,6 +259,14 @@ async function operation(url: string | undefined, body: Record<string, unknown>)
   if (!job) throw new PlatformError(404, "آتلیه یافت نشد.");
   if (url === "/audit") return { history: job.history };
   if (url === "/accounts") return listWorkspaceAccounts(await configuration(job), job.id);
+  // A routine readiness probe briefly owns the same lock. Wait within the
+  // request deadline, then reject a lifecycle transition instead of using stale state.
+  if(url==="/offline" || url==="/offline-enable" || url==="/offline-disable"){
+    for(let i=0;i<80 && locks.has(job.id);i++)
+      await new Promise<void>(resolve=>setTimeout(resolve,25));
+    if(jobs.get(job.id)!==job || job.status!=="ACTIVE")
+      throw new PlatformError(409,"وضعیت آتلیه تغییر کرد. صفحه را تازه‌سازی کنید.");
+  }
   return withJobLock(job.id, async () => {
     if (url === "/offline-enable" || url === "/offline-disable") {
       if(job.status!=="ACTIVE")throw new PlatformError(409,"آتلیه باید فعال باشد.");
