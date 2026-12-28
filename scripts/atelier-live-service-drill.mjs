@@ -150,10 +150,12 @@ if (!staging) {
   execFileSync("sudo",["tee","/etc/hekmat/root.pem"],{input:pair.publicKey.export({format:"pem",type:"spki"}),stdio:["pipe","ignore","ignore"]});
   sudo("chmod","644","/etc/hekmat/root.pem");
   const enroll=(id,cert)=>request(base,"PATCH",{id,action:"offline",cert},platform);
+  const prints=[];
   let other;
   for(const id of ids){
     const info=await success(await enroll(id),"Enrollment request");
     assert.equal(info.atelier,"ws-"+id);
+    prints.push(info.fingerprint);
     assert(!info.pem);
     if(other)assert.equal((await enroll(id,other)).status,409);
     const der=createPublicKey(info.publicPem).export({format:"der",type:"spki"});
@@ -170,6 +172,17 @@ if (!staging) {
   sudo("touch","/etc/hekmat/managers.enabled");
   await sleep(10000);
   await waitFor("ACTIVE",ids);
+  const apiPath="/api/atelier/offline";
+  const policy=(id,action,auth=platform)=>request(base,"PATCH",{id,action},auth);
+  assert.equal((await request(apiPath,"GET",undefined,alpha)).status,403);
+  assert((await policy(ids[0],"offline-enable",alpha)).status>=400);
+  for(const id of ids){
+    const changed=await success(await policy(id,"offline-enable"),"Grant Windows access");
+    assert.equal(changed.request.offlineAllowed,true);
+    await sleep(10000);
+    await waitFor("ACTIVE",ids);
+    if(id===ids[0]) assert.equal((await request(apiPath,"GET",undefined,beta)).status,403);
+  }
   let downloads;
   for(const [index,id] of ids.entries()){
     const api="/api/atelier/offline";
@@ -192,6 +205,26 @@ if (!staging) {
     assert.equal((await request(api,"POST",payload,sec)).status,403);
     assert.equal((await request(api,"GET",undefined,platform)).status,403);
   }
+  const receipt="/var/backups/hekmat-manager/verified-v2/"+ids[0]+"-"+prints[0];
+  const unchanged=()=>execFileSync("sudo",["sha256sum",receipt],{encoding:"utf8"});
+  const before=unchanged();
+  sudo("mv","/run/hakmat-only/password","/run/hakmat-only/locked");
+  try{
+    assert.throws(()=>sudo(process.execPath,"desktop/ops/fleet.mjs","backup"));
+    assert.equal(unchanged(),before);
+  }finally{sudo("mv","/run/hakmat-only/locked","/run/hakmat-only/password");}
+  sudo("touch","-d","37 hours ago",receipt);
+  assert.equal((await request(apiPath,"GET",undefined,alpha)).status,403);
+  assert.equal((await request(apiPath,"GET",undefined,beta)).status,200);
+  sudo(process.execPath,"desktop/ops/fleet.mjs","backup");
+  await sleep(10000);
+  await waitFor("ACTIVE",ids);
+  assert.equal((await request(apiPath,"GET",undefined,alpha)).status,200);
+  await success(await policy(ids[1],"offline-disable"),"Revoke Windows access");
+  assert.equal((await request(apiPath,"GET",undefined,beta)).status,403);
+  assert.equal((await request(apiPath,"GET",undefined,alpha)).status,200);
+  await sleep(10000);
+  await waitFor("ACTIVE",ids);
 }
 const lists = await Promise.all(ids.map(async id => success(await request(accountPath(id), "GET", undefined, platform), "List scoped workspace accounts")));
 for (let index = 0; index < lists.length; index++) {

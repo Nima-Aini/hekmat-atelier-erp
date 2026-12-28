@@ -48,7 +48,7 @@ export async function PATCH(req: NextRequest) {
     if (liveProvisionEnabled() && typeof id === "string" && action === "offline")
       return await livePlatformResponse("offline", {id, cert});
     if (!liveProvisionEnabled() || typeof id !== "string" ||
-      (action !== "activate" && action !== "suspend" && action !== "retry" && action !== "audit")) {
+      (action !== "activate" && action !== "suspend" && action !== "retry" && action !== "audit" && action !== "offline-enable" && action !== "offline-disable")) {
       throw new PlatformError(400, "عملیات راه‌اندازی معتبر نیست.");
     }
     return await livePlatformResponse(action, { id });

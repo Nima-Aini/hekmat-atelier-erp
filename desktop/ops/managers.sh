@@ -8,6 +8,7 @@ prefix=/opt/hekmat-atelier-live
 job=hekmat-fleet
 case "$1" in
 stop)
+ install -m644 /dev/null /etc/hekmat/managers.disabled
  if [[ -f $flag ]]; then mv "$flag" "$flag.disabled"; fi
  systemctl disable --now "$job-archive.timer" "$job-backup.timer"
  exit;;
@@ -56,14 +57,6 @@ EOF
  systemctl start "$job-archive.service"
  systemctl start "$job-backup.service"
  systemctl enable --now "$job-archive.timer" "$job-backup.timer"
- ;;
-enable)
- for action in archive backup; do
-   systemctl is-active --quiet "$job-$action.timer"
-   [[ $(systemctl show "$job-$action.service" -p Result --value) = success ]]
- done
- [[ $2 = APPROVED ]]
- install -m644 /dev/null "$flag"
  ;;
 *) exit 2;;
 esac

@@ -1,3 +1,4 @@
+import {accessState} from "../lib/offlineGrant";
 import { certificate, wrap } from "@/lib/offlineTrust";
 import { createPublicKey, createPrivateKey, randomUUID } from "node:crypto";
 import { stat, open, readFile, realpath } from "node:fs/promises";
@@ -146,6 +147,10 @@ async function authorized(client: PoolClient) {
   }
   const actor = await getEmployeeContext(drizzle(client));
   if (!actor || !enabledFor(actor.roleCode)) throw forbidden();
+  if (process.env.HEKMAT_SLOT_ID && (!bound || await accessState({
+    id:process.env.ATELIER_WORKSPACE_ID ?? "", slot:Number(process.env.HEKMAT_SLOT_ID),
+    generation:process.env.HEKMAT_SLOT_GENERATION ?? "", fingerprint:process.env.HEKMAT_OFFLINE_FINGERPRINT ?? ""
+  },Number(process.env.HEKMAT_OPERATOR_UID))!=="ready")) throw forbidden();
   const [settings] = (
     await client.query(
       "SELECT business_name FROM system_settings WHERE id='main_config'",
