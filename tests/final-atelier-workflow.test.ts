@@ -1,5 +1,5 @@
 import { contractCustomerFields } from "../src/lib/contractCustomerFields";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -314,6 +314,37 @@ describe("Final Iranian atelier workflow", () => {
       }
       await tx.update(studioContracts).set({ status: "signed" }).where(eq(studioContracts.id, contract.id));
     });
+  });
+
+  it.each(["DAILY_VISIT_CREATED", "RESERVATION_CONVERTED_TO_DAILY_VISIT"])("rolls back a paid conversion at %s", async failure => {
+    const audit = await import("@/services/audit");
+    const originalLog = audit.logAuditEvent;
+    const reservation = await saveReservation(actor, { title: "بازگشت تراکنش", date: tomorrow(), customerName: "آزمایش خطا", mobile: "0993" + Date.now().toString().slice(-7) });
+    const key = "reservation-conversion:" + reservation.id;
+    const balance = async () => (await db.select().from(accounts).where(eq(accounts.id, accountId)))[0].balance;
+    const before = await balance();
+    const spy = vi.spyOn(audit, "logAuditEvent").mockImplementation(async (...args) => {
+      await originalLog(...args);
+      if (args[0] === failure) throw new Error("synthetic audit interruption");
+    });
+    try {
+      await expect(convertReservationToDailyVisit(actor, reservation.id, { price: 250000, paidAmount: 100000, accountId })).rejects.toThrow("synthetic audit interruption");
+    } finally { spy.mockRestore(); }
+    expect(await balance()).toBe(before);
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id))).toHaveLength(1);
+    expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key))).toHaveLength(0);
+    expect(await db.select().from(invoices).where(eq(invoices.requestKey, "atelier-daily_visit:" + key))).toHaveLength(0);
+    expect(await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, reservation.id), eq(auditLogs.action, "RESERVATION_CONVERTED_TO_DAILY_VISIT")))).toHaveLength(0);
+  });
+
+  it("reports incomplete historical links without repairing them or revealing them to limited roles", async () => {
+    const { reservationConversionIssues } = await import("../src/services/studio/reconciliation");
+    const id = randomUUID();
+    await expect(reservationConversionIssues({ ...actor, permissions: new Set(["studio.finance.view"]) })).rejects.toMatchObject({ status: 403 });
+    await db.insert(auditLogs).values([1, 2].map(() => ({ entityType: "studio_reservation", entityId: id, action: "RESERVATION_CONVERTED_TO_DAILY_VISIT", details: { dailyVisitId: randomUUID() } })));
+    const issues = await reservationConversionIssues(actor);
+    expect(issues.find(row => row.reservation_id === id)).toMatchObject({ events: 2, visit_id: null, invoice_id: null, link_mismatch: true });
+    expect(await db.select().from(auditLogs).where(eq(auditLogs.entityId, id))).toHaveLength(2);
   });
 
   it("shows only contract customers and counts approved contracts on the Jalali calendar", async () => {

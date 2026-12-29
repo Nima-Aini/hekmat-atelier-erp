@@ -1844,14 +1844,24 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
       .where(and(eq(studioReservations.id, id), await reservationScope(actor))).for("update").limit(1);
     if (!reservation) {
       const [converted] = await tx.select().from(studioDailyVisits)
-        .where(eq(studioDailyVisits.idempotencyKey, key)).limit(1);
-      if (converted && (actor.permissions.has("*") || converted.createdById === actor.employeeId)) return { ...converted, remainingAmount: Number(converted.price) - Number(converted.paidAmount) };
+        .where(and(eq(studioDailyVisits.idempotencyKey, key),
+          actor.permissions.has("*") ? undefined : and(
+            eq(studioDailyVisits.createdById, actor.employeeId),
+            sql`exists (select 1 from audit_logs a where a.entity_id=${id}::uuid and a.entity_type='studio_reservation'
+              and a.action='RESERVATION_CONVERTED_TO_DAILY_VISIT' and a.actor_employee_id=${actor.employeeId}::uuid
+              and a.details->>'dailyVisitId'=${studioDailyVisits.id}::text
+              and a.details->'before'->>'ownerEmployeeId'=${actor.employeeId})`,
+          ))).limit(1);
+      if (converted) return { ...converted, remainingAmount: Number(converted.price) - Number(converted.paidAmount) };
       throw new ApiError(404, "رزرو یافت نشد.");
     }
     if (!actor.permissions.has("*")) {
       if (reservation.ownerEmployeeId !== actor.employeeId) throw new ApiError(403, "دسترسی حذف رزرو وجود ندارد.");
       await (await import("./reservationAccess")).assertReservationManage(actor, id, tx);
     }
+    const [existingInvoice] = await tx.select({ id: invoices.id }).from(invoices)
+      .where(eq(invoices.requestKey, "atelier-daily_visit:" + key)).limit(1);
+    if (existingInvoice) throw new ApiError(409, "برای این تبدیل قبلاً سند مالی ثبت شده است و نیاز به بررسی دارد.");
     const visit = await saveDailyVisit(actor, {
       ...value,
       title: value.title ?? reservation.title,
