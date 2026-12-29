@@ -344,6 +344,23 @@ describe("Final Iranian atelier workflow", () => {
     }
   });
 
+  it("lists customers from signed, running and completed contracts only", async () => {
+    const setStatus = (status: string) => db.update(studioContracts).set({ status }).where(eq(studioContracts.id, contract.id));
+    try {
+      for (const status of ["signed", "in_progress", "completed"]) {
+        await setStatus(status);
+        const row = (await listContractCustomers(null)).find(client => client.id === contract.customer.studioCustomerId);
+        expect(row?.contractCount, status).toBeGreaterThanOrEqual(1);
+      }
+      for (const status of ["draft", "cancelled"]) {
+        await setStatus(status);
+        expect((await listContractCustomers(null)).some(client => client.id === contract.customer.studioCustomerId), status).toBe(false);
+      }
+    } finally {
+      await setStatus("signed");
+    }
+  });
+
   it.each(["DAILY_VISIT_CREATED", "RESERVATION_CONVERTED_TO_DAILY_VISIT"])("rolls back a paid conversion at %s", async failure => {
     const audit = await import("@/services/audit");
     const originalLog = audit.logAuditEvent;
