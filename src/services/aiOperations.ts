@@ -3,7 +3,7 @@ import { approveContract, assertReservationTimeSlot } from "./studio/finalWorkfl
 import { requireStudioResourceAccess } from "./studio/access";
 import { formatMoney } from "@/lib/dateUtils";
 import { getCreationPreview, isCreation, readCreationDate, verifyCreationCustomer } from "./aiCreations";
-import { createStudioCustomer, getStudioCustomerById } from "./studio/customerService";
+import { assistantCustomerContact, createStudioCustomer, getStudioCustomerById } from "./studio/customerService";
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { sql } from "drizzle-orm";
@@ -553,7 +553,7 @@ async function verifyCommittedAction(operation: string, tool: Operation, paramet
   if (operation === "customer_create") {
     assertUuidWithMessage(result.customer?.id);
     const saved = await getStudioCustomerById(result.customer.id);
-    return saved.name === input.name && saved.mobile === input.mobile;
+    return saved.name === input.name && saved.mobile === input.mobile && (saved.phone ?? null) === (input.phone ?? null);
   }
   if (operation === "contract_create" || operation === "reservation_create") {
     const isContract = operation === "contract_create";
@@ -661,7 +661,11 @@ export async function executeAIOperation(actor: EmployeeContext, id: unknown, co
     if (isCreation(row.operation)) await verifyCreationCustomer(row.parameters.input ?? {});
     if (row.operation === "customer_create") {
       const input = row.parameters.input ?? {};
-      result = { customer: await createStudioCustomer({ name: String(input.name), mobile: String(input.mobile) }, undefined, false, true) };
+      const customer = await db.transaction(async tx => {
+        const second = await assistantCustomerContact(input.phone, tx);
+        return createStudioCustomer({ name: String(input.name), mobile: String(input.mobile), phone: second?.phone }, tx, false, true);
+      });
+      result = { customer };
     } else if (row.operation === "contract_approve") {
       const contractId = row.parameters.targetId;
       assertUuidWithMessage(contractId);

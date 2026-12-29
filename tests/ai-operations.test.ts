@@ -34,14 +34,17 @@ describe("authenticated AI operations", () => {
   it("binds confirmation to actor, payload and one execution; audits success", async () => {
     const admin = { ...actor, permissions: new Set(["*"]) };
     const mobile = "09000007183";
-    const prepared = await prepareAIOperation(admin, "customer_create", { input: { name: "Original synthetic customer", mobile } });
+    const contact = { name: "Original synthetic customer", mobile };
+    await expect(prepareAIOperation(admin, "customer_create", { input: { ...contact, phone: "invalid" } })).rejects.toMatchObject({ status: 422 });
+    const prepared = await prepareAIOperation(admin, "customer_create", { input: { ...contact, phone: "۰۲۱-۱۲۳۴۵۶۷۸" } });
+    expect(prepared.confirmation!.comparison).toContainEqual({ field: "شماره تماس دوم", before: null, after: "02112345678" });
     const id = prepared.confirmation!.id;
     const persisted = () => db.select().from(customers).where(eq(customers.mobile, mobile));
     expect(await persisted()).toEqual([]);
     await expect(executeAIOperation(admin, id, false)).rejects.toThrow("تأیید");
     await expect(executeAIOperation({ ...admin, employeeId: "00000000-0000-4000-8000-000000000072" }, id, true)).rejects.toMatchObject({ code: "AI_CONFIRMATION_UNAVAILABLE" });
     await executeAIOperation(admin, id, true);
-    expect(await persisted()).toMatchObject([{ name: "Original synthetic customer", mobile }]);
+    expect(await persisted()).toMatchObject([{ ...contact, phone: "02112345678" }]);
     await expect(executeAIOperation(admin, id, true)).rejects.toThrow("قبلاً");
     const audits = await db.select().from(auditLogs).where(eq(auditLogs.entityId, id));
     expect(audits.some(row => row.action === "AI_OPERATION_SUCCEEDED")).toBe(true);

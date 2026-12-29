@@ -223,6 +223,32 @@ export async function getStudioCustomerById(id: string) {
   };
 }
 
+export async function assistantCustomerContact(raw: unknown, tx?: Transaction) {
+  const query = (tx ?? db).select({ config: systemSettings.atelierConfig }).from(systemSettings)
+    .where(eq(systemSettings.id, "main_config")).limit(1);
+  const [settings] = await (tx ? query.for("share") : query);
+  const fields = contractCustomerFields(settings?.config).filter(field => field.visible);
+  if (fields.some(field => field.required && field.key !== "phone")) {
+    throw new ApiError(422, "برای تکمیل فیلدهای الزامی از فرم مشتری استفاده کنید.");
+  }
+  const field = fields.find(entry => entry.key === "phone");
+  if (!field) {
+    if (raw != null) throw new ApiError(422, "شماره تماس دوم در تنظیمات فعال نیست.");
+    return null;
+  }
+  if (raw == null || raw === "") {
+    if (field.required) throw new ApiError(422, `«${field.label}» الزامی است.`);
+    return null;
+  }
+  try {
+    const phone = normalizeCustomCustomerValue(field, raw);
+    if (typeof phone === "string" && phone) return { phone, label: field.label };
+  } catch {
+    throw new ApiError(422, `«${field.label}» معتبر نیست.`);
+  }
+  throw new ApiError(422, "شماره تماس دوم معتبر نیست.");
+}
+
 export async function createStudioCustomer(input: CreateStudioCustomerInput, transaction?: Transaction, reuseExisting = false, requireNew = false) {
   if (!input.name || !input.name.trim()) {
     throw new ApiError(400, "نام مشتری الزامی است.");

@@ -1,3 +1,4 @@
+import { assistantCustomerContact } from "./studio/customerService";
 import { expandPackageToContractItems, packageComponentIds } from "@/lib/atelierCatalog";
 import { listAtelierCatalog } from "./studio/catalog";
 import { and, eq, sql } from "drizzle-orm";
@@ -137,8 +138,10 @@ export async function getCreationPreview(operation: CreationOperation, provided:
     if (!/^09\d{9}$/.test(mobile)) throw new ApiError(422, "شماره همراه مشتری معتبر نیست.");
     const [existing] = await db.select({ id: customers.id }).from(customers).where(eq(customers.mobile, mobile)).limit(1);
     if (existing) throw new ApiError(409, "این شماره همراه قبلاً برای مشتری ثبت شده است.");
-    input = { name: provided.name, mobile };
-    comparison = [item("نام مشتری", String(provided.name)), item("شماره همراه", mobile)];
+    const second = await assistantCustomerContact(provided.phone);
+    input = { name: provided.name, mobile, ...(second ? { phone: second.phone } : {}) };
+    comparison = [item("نام مشتری", String(provided.name)), item("شماره تماس اول", mobile)];
+    if (second) comparison.push(item(second.label, second.phone));
   } else if (operation === "personnel_create") {
     const mobile = normalizeIranianPhone(String(provided.mobile));
     if (!/^09\d{9}$/.test(mobile)) throw new ApiError(422, "شماره همراه پرسنل معتبر نیست.");
