@@ -139,6 +139,27 @@ describe("Final Iranian atelier workflow", () => {
     contract = approved;
   });
 
+  it("previews contract credit from posted receipts without posting a refund or changing the invoice", async () => {
+    const { previewAmendmentAmounts, amendmentAmounts } = await import("../src/services/studio/contractAmendment");
+    const proposal = { items: [{ quantity: "2.50", unitPrice: "10000000" }], discountAmount: "5000000", expectedDeposit: "1000000" };
+    const snapshot = () => db.select().from(invoices).where(eq(invoices.id, contract.invoiceId!));
+    const before = await snapshot();
+    await expect(previewAmendmentAmounts({ ...actor, permissions: new Set(["studio.finance.view"]) }, contract.id, proposal)).rejects.toMatchObject({ status: 403 });
+    expect(await previewAmendmentAmounts(actor, contract.id, proposal)).toMatchObject({
+      previous: "90000000.00", subtotal: "25000000.00", total: "20000000.00", difference: "-70000000.00",
+      received: "30000000.00", credit: "10000000.00", outstanding: "0.00", expectedDeposit: "1000000.00",
+    });
+    const increase = { ...proposal, items: [{ quantity: "10", unitPrice: "10000000" }] };
+    expect(await previewAmendmentAmounts(actor, contract.id, increase)).toMatchObject({
+      difference: "5000000.00", credit: "0.00", outstanding: "65000000.00",
+    });
+    expect(await snapshot()).toEqual(before);
+    expect(amendmentAmounts("1", [], proposal).outstanding).toBe("20000000.00");
+    expect(amendmentAmounts("20000000", ["10000000", "10000000"], proposal).outstanding).toBe("0.00");
+    expect(() => amendmentAmounts("1", [], { ...proposal, expectedDeposit: "20000000.01" })).toThrow();
+    expect(() => amendmentAmounts("1", [], { ...proposal, items: [{ quantity: "0.01", unitPrice: "0.01" }], discountAmount: "0", expectedDeposit: "0" })).toThrow();
+  });
+
   it("plans every contract item with wage snapshots and conflict protection", async () => {
     const person = await createStudioPersonnel({ fullName: "عکاس تست نهایی", mobile: `0935${Date.now().toString().slice(-7)}`, personnelType: "temporary_worker", primaryRole: "photographer", status: "active", skills: [{ skillTitle: "عکاسی", skillCategory: "shooting" }] });
     const equipment = await createStudioEquipment({ title: "دوربین تست نهایی", category: "camera", serialNumber: randomUUID(), currentHealthStatus: "healthy", locationType: "in_studio" });
