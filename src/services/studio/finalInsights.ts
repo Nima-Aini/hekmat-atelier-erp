@@ -162,7 +162,7 @@ export async function listContractCustomers(
   financeProjectIds: string[] | null = null,
   editableProjectIds?: string[] | null,
 ) {
-  const contracts = await listContracts(undefined, allowedCoreProjectIds);
+  const contracts = await listContracts("active", allowedCoreProjectIds);
   const grouped = new Map<
     string,
     {
