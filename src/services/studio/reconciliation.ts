@@ -61,18 +61,7 @@ export async function reservationConversionIssues(actor: import("@/services/acce
       SELECT split_part(request_key, ':', 3) AS rid, id FROM invoices
       WHERE request_key LIKE 'atelier-daily_visit:reservation-conversion:%' AND starts_with(request_key, 'atelier-daily_visit:reservation-conversion:')
     )
-    SELECT CASE WHEN rid ~ '^[0-9a-fA-F-]{36}, v.id AS visit_id, d.id AS invoice_id,
-      r.id IS NOT NULL AS reservation_present, coalesce(e.n,0) AS events,
-      (e.linked IS DISTINCT FROM v.id::text OR v.invoice_id IS DISTINCT FROM d.id) AS link_mismatch
-    FROM events e FULL JOIN visits v USING (rid) FULL JOIN docs d USING (rid)
-    LEFT JOIN studio_reservations r ON r.id::text = rid
-    WHERE r.id IS NOT NULL OR e.n IS DISTINCT FROM 1 OR v.id IS NULL OR d.id IS NULL
-      OR e.linked IS DISTINCT FROM v.id::text OR v.invoice_id IS DISTINCT FROM d.id
-    ORDER BY rid
-  `);
-  return result.rows;
-}
- THEN rid ELSE 'invalid' END AS reservation_id, v.id AS visit_id, d.id AS invoice_id,
+    SELECT CASE WHEN rid ~ '^[0-9a-fA-F-]{36}$' THEN rid ELSE 'invalid' END AS reservation_id, v.id AS visit_id, d.id AS invoice_id,
       r.id IS NOT NULL AS reservation_present, coalesce(e.n,0) AS events,
       (e.linked IS DISTINCT FROM v.id::text OR v.invoice_id IS DISTINCT FROM d.id) AS link_mismatch
     FROM events e FULL JOIN visits v USING (rid) FULL JOIN docs d USING (rid)
