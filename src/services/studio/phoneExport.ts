@@ -65,7 +65,8 @@ export function customerWhere(f: Filters) {
   if (range && basis === "registration") conditions.push(during(sql`c.created_at`));
   if (range && basis === "contract") contract.push(during(sql`k.contract_date`));
   if (range && basis === "event") contract.push(during(sql`coalesce(k.program_date,p.event_date)`));
-  if (["draft","signed","cancelled"].includes(category)) contract.push(sql`k.status = ${category}`);
+  if (category === "signed") contract.push(sql`k.status in ('signed','in_progress','completed')`);
+  else if (["draft","cancelled"].includes(category)) contract.push(sql`k.status = ${category}`);
   if (f.event) contract.push(sql`(strpos(t.title,${f.event})>0 OR p.event_type=${f.event})`);
   if (f.service) contract.push(sql`exists (select 1 from studio_contract_items i where i.contract_id=k.id and strpos(i.title,${f.service})>0)`);
   if (f.pack) contract.push(sql`(strpos(k.package_snapshot->>'name',${f.pack})>0 OR strpos(p.package_type,${f.pack})>0

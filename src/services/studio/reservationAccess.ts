@@ -16,9 +16,9 @@ export async function reservationOwnership(actor: EmployeeContext, input: Record
   for (const id of new Set(ids)) { assertUuid(id); if (!(await db.select({ id: studioPersonnel.id }).from(studioPersonnel).where(eq(studioPersonnel.id, id)).limit(1)).length) throw new ApiError(400, "پرسنل یافت نشد."); }
   return existingId ? {} : { ownerEmployeeId: actor.employeeId };
 }
-export async function assertReservationManage(actor: EmployeeContext, id: string) {
+export async function assertReservationManage(actor: EmployeeContext, id: string, client: Pick<typeof db, 'execute'> = db) {
   if (isReservationAdmin(actor)) return;
-  const result = await db.execute(sql`SELECT 1 FROM reservation_managers m JOIN studio_personnel p ON p.id=m.personnel_id WHERE m.reservation_id=${id}::uuid AND p.employee_id=${actor.employeeId}::uuid AND p.status='active'`);
+  const result = await client.execute(sql`SELECT 1 FROM reservation_managers m JOIN studio_personnel p ON p.id=m.personnel_id WHERE m.reservation_id=${id}::uuid AND p.employee_id=${actor.employeeId}::uuid AND p.status='active' FOR SHARE OF m, p`);
   if (!(result as unknown as { rows: unknown[] }).rows?.length) throw new ApiError(403, "مدیریت این رزرو به شما واگذار نشده است.");
 }
 export async function saveReservationManagers(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], actor: EmployeeContext, id: string, input: Record<string, unknown>) {

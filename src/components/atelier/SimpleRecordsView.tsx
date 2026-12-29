@@ -245,7 +245,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
                   ویرایش
                 </button>}
                 {!reservation && canReceive && Number(row.remainingAmount) > 0 && <button onClick={() => setPaying(row)} className="atelier-button flex-1"><Banknote className="h-4 w-4" />ثبت پرداخت</button>}
-                {reservation && canEdit && hasPermission("studio.daily_visits.manage") && <button onClick={() => setConverting(row)} className="atelier-button flex-1">انتقال به مراجعه روزانه</button>}
+                {reservation && canEdit && canDelete && hasPermission("studio.daily_visits.manage") && <button onClick={() => setConverting(row)} className="atelier-button flex-1">انتقال به مراجعه روزانه</button>}
                 {canDelete && <button
                   onClick={() => void remove(row)}
                   className={reservation ? "atelier-button-secondary flex-1 !border-red-900 text-red-300" : "atelier-icon-button text-red-400"}
@@ -374,7 +374,7 @@ function RecordForm({
       accountId: !reservation && paidAmount > 0 ? accountId : undefined,
       paymentMethod: reservation ? undefined : "card_transfer",
       notes,
-      personnelAssignments: reservation ? undefined : assignments,
+      personnelAssignments: reservation || (!assignments.length && !initial?.personnelAssignments?.length) ? undefined : assignments,
     });
   };
   return (

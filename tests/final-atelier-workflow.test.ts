@@ -281,6 +281,41 @@ describe("Final Iranian atelier workflow", () => {
     expect((await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, reservation.id), eq(auditLogs.action, "RESERVATION_CONVERTED_TO_DAILY_VISIT")))).length).toBe(1);
   });
 
+  it("requires ownership, active delegation and delete permission even for a visible reservation", async () => {
+    const role = (...permissions: string[]) => ({ ...actor, permissions: new Set(["studio.daily_visits.manage", "studio.reservations.edit", ...permissions]) });
+    const limited = role("studio.reservations.delete");
+    const reservation = await saveReservation(actor, { title: "آزمون مجوز تبدیل", date: tomorrow(), customerName: "آزمون محدود", mobile: "0997" + Date.now().toString().slice(-7) });
+    const input = { price: 250000, paidAmount: 0 };
+    const convert = (user: EmployeeContext) => convertReservationToDailyVisit(user, reservation.id, input);
+    await expect(convert(limited)).rejects.toMatchObject({ status: 403 });
+    const [person] = await db.insert(studioPersonnel).values({ fullName: "مسئول آزمایشی", employeeId: actorId, mobile: "0996" + Date.now().toString().slice(-7), primaryRole: "photographer" }).returning();
+    await db.execute(sql`INSERT INTO reservation_managers(reservation_id,personnel_id) VALUES(${reservation.id},${person.id})`);
+    await expect(convert(role())).rejects.toMatchObject({ status: 403 });
+    await db.update(studioReservations).set({ ownerEmployeeId: null }).where(eq(studioReservations.id, reservation.id));
+    await expect(convert(limited)).rejects.toMatchObject({ status: 403 });
+    await db.update(studioReservations).set({ ownerEmployeeId: actorId }).where(eq(studioReservations.id, reservation.id));
+    const key = "reservation-conversion:" + reservation.id;
+    await expect(saveDailyVisit(limited, { ...input, idempotencyKey: key })).rejects.toMatchObject({ status: 400 });
+    expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key))).toHaveLength(0);
+    const visit = await convert(limited);
+    expect((await convert(limited)).id).toBe(visit.id);
+    await expect(convert(role())).rejects.toMatchObject({ status: 403 });
+    await expect(convert({ ...limited, employeeId: randomUUID() })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("includes signed, running and completed contracts in approved phone selection", async () => {
+    const { filters, customerWhere } = await import("../src/services/studio/phoneExport");
+    const condition = customerWhere(filters({ category: "signed" }));
+    await db.transaction(async tx => {
+      for (const status of ["signed", "in_progress", "completed", "draft", "cancelled"]) {
+        await tx.update(studioContracts).set({ status }).where(eq(studioContracts.id, contract.id));
+        const result = await tx.execute(sql`select c.id from customers c where c.mobile = ${contract.customer.mobile} and ${condition}`);
+        expect(result.rows, status).toHaveLength(["draft", "cancelled"].includes(status) ? 0 : 1);
+      }
+      await tx.update(studioContracts).set({ status: "signed" }).where(eq(studioContracts.id, contract.id));
+    });
+  });
+
   it("shows only contract customers and counts approved contracts on the Jalali calendar", async () => {
     const clients = await listContractCustomers(null);
     expect(clients.some((client) => client.id === contract.customer.studioCustomerId && client.contractCount >= 1)).toBe(true);

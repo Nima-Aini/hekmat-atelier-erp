@@ -1532,9 +1532,11 @@ export async function saveDailyVisit(
   const run = async (tx: Transaction) => {
     const key = id ? null : cleanText(value.idempotencyKey, "کلید درخواست", false, 160) || crypto.randomUUID();
     if (key) {
+      if (client === db && key.startsWith("reservation-conversion:")) throw new ApiError(400, "کلید تبدیل رزرو مخصوص عملیات انتقال است.");
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`daily-visit:${key}`}, 0))`);
       const [prior] = await tx.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key)).limit(1);
       if (prior) {
+        if (key.startsWith("reservation-conversion:")) throw new ApiError(409, "این رزرو سابقه مراجعه دارد و نیازمند بررسی است.");
         const personnel = await syncDailyVisitPersonnel(tx, actor, prior, undefined);
         return { ...prior, remainingAmount: Number(prior.price) - Number(prior.paidAmount), ...personnel };
       }
@@ -1834,6 +1836,8 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
   if (!await canAccessPermission(actor, "studio.reservations.edit")) throw new ApiError(403, "دسترسی ویرایش رزرو وجود ندارد.", "PERMISSION_REQUIRED");
   if (!await canAccessPermission(actor, "studio.daily_visits.manage")) throw new ApiError(403, "دسترسی مدیریت مراجعات روزانه وجود ندارد.", "PERMISSION_REQUIRED");
   const { reservationScope } = await import("./reservationAccess");
+  if (!await canAccessPermission(actor, "studio.reservations.delete")) throw new ApiError(403, "حذف رزرو مجاز نیست.");
+  await assertDailyVisitFinancialPermissions(actor, value as Record<string, unknown>, true);
   const key = `reservation-conversion:${id}`;
   return db.transaction(async (tx) => {
     const [reservation] = await tx.select().from(studioReservations)
@@ -1841,8 +1845,12 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
     if (!reservation) {
       const [converted] = await tx.select().from(studioDailyVisits)
         .where(eq(studioDailyVisits.idempotencyKey, key)).limit(1);
-      if (converted) return { ...converted, remainingAmount: Number(converted.price) - Number(converted.paidAmount) };
+      if (converted && (actor.permissions.has("*") || converted.createdById === actor.employeeId)) return { ...converted, remainingAmount: Number(converted.price) - Number(converted.paidAmount) };
       throw new ApiError(404, "رزرو یافت نشد.");
+    }
+    if (!actor.permissions.has("*")) {
+      if (reservation.ownerEmployeeId !== actor.employeeId) throw new ApiError(403, "دسترسی حذف رزرو وجود ندارد.");
+      await (await import("./reservationAccess")).assertReservationManage(actor, id, tx);
     }
     const visit = await saveDailyVisit(actor, {
       ...value,
