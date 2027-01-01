@@ -7,7 +7,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../src/db";
 import { migrateDatabase } from "../src/db/migrate";
 import {
-  accountBalanceAdjustments, accounts, atelierExpenseSources, auditLogs, customers, employees, equipmentReservations, expenses, invoices, rentalEquipment,
+  accountBalanceAdjustments, accounts, atelierExpenseSources, auditLogs, customers, employees, payments, equipmentReservations, expenses, invoices, rentalEquipment,
   studioCalendarEvents, studioContracts, studioCustomers, studioDailyVisits, studioEquipment,
   studioInstallmentAllocations, studioInstallments, studioPersonnel, studioPlanningPersonnel, studioProjectTypes, studioReservations,
 } from "../src/db/schema";
