@@ -14,12 +14,13 @@ export default function OfflineExport() {
   const [password, setPassword] = useState(""),
     [again, setAgain] = useState(""),
     [archive, setArchive] = useState(false),
-    [pdfs, setPdfs] = useState(false);
+    [documentMode, setDocumentMode] = useState<"none" | "pdf" | "structured">("none");
   const [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
     [name, setName] = useState("");
   const [serials, setSerials] = useState("");
   const canInclude = archive && selected.includes("finance");
+  const canStructure = selected.includes("contracts") && selected.includes("finance");
   useEffect(() => {
     const ctrl = new AbortController();
     fetch("/api/atelier/offline", { cache: "no-store", signal: ctrl.signal })
@@ -53,7 +54,8 @@ export default function OfflineExport() {
           modules: selected,
           password,
           ...(serials ? { serials } : {}),
-          pdfs: canInclude && pdfs,
+          pdfs: canInclude && documentMode === "pdf",
+          ...(canStructure && documentMode === "structured" ? { structured: true } : {}),
         }),
       });
       if (!response.ok) throw Error((await response.json()).message);
@@ -166,28 +168,23 @@ export default function OfflineExport() {
                 <input
                   type="checkbox"
                   checked={selected.includes(k)}
-                  onChange={(e) =>
-                    setSelected(
-                      e.target.checked
-                        ? [...selected, k]
-                        : selected.filter((v) => v !== k),
-                    )
-                  }
+                  onChange={e => {
+                    if (!e.target.checked && (k === "finance" || (k === "contracts" && documentMode === "structured"))) {
+                      setDocumentMode("none");
+                    }
+                    setSelected(e.target.checked ? [...selected, k] : selected.filter(v => v !== k));
+                  }}
                 />{" "}
                 {modules[k]}
               </label>
             ))}
           </fieldset>
-          {canInclude && (
-            <label className="block">
-              <input
-                type="checkbox"
-                checked={pdfs}
-                onChange={(e) => setPdfs(e.target.checked)}
-              />{" "}
-              افزودن PDFهای صادرشده و مجاز موجود در بایگانی
-            </label>
-          )}
+          {(canInclude || canStructure) && <fieldset disabled={busy} className="space-y-2">
+            <legend>سند رسمی همراه بسته</legend>
+            <label className="block"><input type="radio" name="documentMode" checked={documentMode === "none"} onChange={() => setDocumentMode("none")} /> بدون سند رسمی</label>
+            {canInclude && <label className="block"><input type="radio" name="documentMode" checked={documentMode === "pdf"} onChange={() => setDocumentMode("pdf")} /> PDFهای صادرشده و مجاز موجود در بایگانی</label>}
+            {canStructure && <label className="block"><input type="radio" name="documentMode" checked={documentMode === "structured"} onChange={() => setDocumentMode("structured")} /> نسخه‌های رسمی قابل چاپ در خوانندهٔ جدید ویندوز</label>}
+          </fieldset>}
           <label className="block">
             رمز جدید بسته (حداقل ۱۲ نویسه)
             <input

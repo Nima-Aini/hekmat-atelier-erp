@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { PoolClient } from "pg";
-import { allowed, collect, parseExport } from "../src/services/offlineExport";
+import { allowed, collect, collectStructuredOfficial, parseExport } from "../src/services/offlineExport";
 import { enabledFor } from "../src/services/offlineConfig";
 import { POST } from "../src/app/api/atelier/offline/route";
 vi.mock("@/db", () => ({ pool: {}, activeDatabaseDriver: "postgres" }));
@@ -138,4 +138,53 @@ it("binds both access lists before restricting serials", async () => {
     "c.official_serial BETWEEN $2 AND $3",
   );
   expect(query.mock.calls[1][1]).toEqual([[id], "1101", "1104", [id]]);
+});
+
+it("accepts a structured-only document request with both contract and finance modules", () => {
+  const valid = { ...input, modules: ["contracts", "finance"], structured: true };
+  expect(parseExport(valid)).toEqual(valid);
+  expect(() => parseExport({ ...valid, pdfs: true })).toThrow();
+  expect(() => parseExport({ ...valid, modules: ["contracts"] })).toThrow();
+  expect(() => parseExport({ ...valid, structured: false })).toThrow();
+});
+
+it("collects current and historical documents only for contracts in both allowed datasets", async () => {
+  const [id, excluded, revision] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const data = {
+    contracts: [{ id, status: "signed", serial: "0018" }, { id: excluded, status: "signed", serial: "0022" }],
+    finance: [{ id, kind: "contract" }],
+  };
+  const snapshot = { templateVersion: "fardis-v1", customerName: "نسخهٔ جاری ساختگی" };
+  const first = { id, serial: "0018", revision: "current", snapshot };
+  const history = { id, serial: "0017", revision, snapshot: { ...snapshot, customerName: "نسخهٔ تاریخی ساختگی" } };
+  const query = vi.fn().mockResolvedValueOnce({ rows: [first] }).mockResolvedValueOnce({ rows: [history] });
+  const photo = Buffer.from([255, 216, 128, 255, 217]);
+  const loadTemplate = vi.fn<() => Promise<[Buffer, Buffer]>>().mockResolvedValue([photo, photo]);
+  const record = await collectStructuredOfficial({ query } as unknown as PoolClient, data, 5000, loadTemplate);
+  expect(record.documents).toEqual([
+    { contractId: id, serial: "0018", revision: "current", values: first.snapshot },
+    { contractId: id, serial: "0017", revision, values: history.snapshot },
+  ]);
+  expect(record.template.pages).toHaveLength(2);
+  expect(query.mock.calls[0][1]).toEqual([[id]]);
+  expect(query.mock.calls[1][1]).toEqual([[id], 100]);
+  expect(query.mock.calls.every(([sql]) => !sql.includes("issued.json"))).toBe(true);
+  expect(loadTemplate).toHaveBeenCalledOnce();
+});
+
+it("fails closed on absent, mismatched and over-budget structured documents", async () => {
+  const id = crypto.randomUUID();
+  const data = { contracts: [{ id, status: "signed", serial: "0018" }], finance: [{ id, kind: "contract" }] };
+  const first = { id, serial: "0018", revision: "current", snapshot: { templateVersion: "fardis-v1" } };
+  const loadTemplate = vi.fn<() => Promise<[Buffer, Buffer]>>();
+  for (const [rows, budget, status] of [
+    [[], 5000, 409],
+    [[{ ...first, serial: "0999" }], 5000, 409],
+    [[first], 1, 413],
+  ] as const) {
+    const query = vi.fn().mockResolvedValueOnce({ rows }).mockResolvedValueOnce({ rows: [] });
+    await expect(collectStructuredOfficial({ query } as unknown as PoolClient, data, budget, loadTemplate))
+      .rejects.toMatchObject({ status });
+  }
+  expect(loadTemplate).not.toHaveBeenCalled();
 });

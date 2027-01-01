@@ -21,6 +21,8 @@ import {
   type Row,
   type Data,
   type Pdf,
+  type StructuredOfficialArchive,
+  type StructuredOfficialDocument,
 } from "@/lib/offlineFields";
 import { seal, digest } from "@/lib/offlinePackage";
 
@@ -51,12 +53,14 @@ export function parseExport(v: unknown) {
     modules: Module[];
     serials?: string;
     pdfs: boolean;
+    structured?: true;
     password: string;
   };
   if (
     !req ||
     Object.keys(req).sort().join() !==
-      "modules,password,pdfs" + (req.serials !== undefined ? ",serials" : "") ||
+      "modules,password,pdfs" + (req.serials !== undefined ? ",serials" : "") +
+      (req.structured !== undefined ? ",structured" : "") ||
     (req.serials !== undefined &&
       (typeof req.serials !== "string" ||
         !/^\d{4}-\d{4}$/.test(req.serials) ||
@@ -72,6 +76,10 @@ export function parseExport(v: unknown) {
     req.modules.some((k) => typeof k !== "string" || !Object.hasOwn(modules, k))
   )
     throw new ApiError(400, "بخش‌های انتخابی یا رمز بسته معتبر نیست.");
+  if (req.structured !== undefined && (req.structured !== true || req.pdfs ||
+    !req.modules.includes("contracts") || !req.modules.includes("finance"))) {
+    throw new ApiError(400, "برای نسخهٔ رسمی ساختاریافته، قراردادها و امور مالی را انتخاب کنید و PDF بایگانی را غیرفعال کنید.");
+  }
   if (
     req.serials &&
     (!req.modules.includes("contracts") ||
@@ -84,6 +92,56 @@ export function parseExport(v: unknown) {
       "برای بازهٔ سریال فقط قراردادها و در صورت نیاز مشتریان و مالی را انتخاب کنید.",
     );
   return req;
+}
+
+export async function collectStructuredOfficial(
+  client: Pick<PoolClient, "query">,
+  data: Data,
+  budget: number,
+  loadTemplate: () => Promise<[Buffer, Buffer]>,
+): Promise<StructuredOfficialArchive> {
+  const financialIds = new Set((data.finance ?? []).filter(row => row.kind === "contract").map(row => row.id));
+  const allowed = new Map((data.contracts ?? [])
+    .filter(row => row.status === "signed" && row.serial && financialIds.has(row.id))
+    .map(row => [row.id, row.serial]));
+  if (!allowed.size) throw new ApiError(422, "سند رسمی قابل‌صدور در محدودهٔ انتخابی پیدا نشد.");
+  const maxDocuments = 100;
+  if (allowed.size > maxDocuments) throw limit();
+
+  const ids = [...allowed.keys()];
+  type DocumentRow = { id: string; serial: string; revision: string; snapshot: Record<string, string> | null };
+  const current = await client.query<DocumentRow>(`
+    SELECT id, official_serial AS serial, 'current' AS revision,
+      CASE WHEN octet_length(official_snapshot::text) <= 131072 THEN official_snapshot END AS snapshot
+    FROM studio_contracts WHERE id = ANY($1::uuid[]) AND status='signed' ORDER BY id
+  `, [ids]);
+  if (current.rows.length !== ids.length) throw new ApiError(409, "نسخهٔ جاری یک قرارداد در دسترس نیست.");
+  const history = await client.query<DocumentRow>(`
+    SELECT entity_id AS id, details->>'serial' AS serial, id AS revision,
+      CASE WHEN octet_length((details->'nextSnapshot')::text) <= 131072 THEN details->'nextSnapshot' END AS snapshot
+    FROM audit_logs WHERE entity_type='studio_contract' AND action='ATELIER_OFFICIAL_PRESENTATION_CORRECTED'
+      AND entity_id = ANY($1::uuid[]) AND details->>'schema'='atelier-official-revision-v1'
+    ORDER BY created_at DESC, id DESC LIMIT $2
+  `, [ids, maxDocuments - ids.length + 1]);
+  if (current.rows.length + history.rows.length > maxDocuments) throw limit();
+  const version = "fardis-v1";
+  const documents: StructuredOfficialDocument[] = [];
+  for (const row of [...current.rows, ...history.rows]) {
+    if (!allowed.has(row.id) || !/^\d{4}$/.test(row.serial) ||
+      (row.revision === "current" && row.serial !== allowed.get(row.id)) ||
+      row.snapshot?.templateVersion !== version) {
+      throw new ApiError(409, "شماره، نسخه یا دادهٔ رسمی یک قرارداد برای بازتولید معتبر نیست.");
+    }
+    const document = { contractId: row.id, revision: row.revision, serial: row.serial, values: row.snapshot };
+    budget -= Buffer.byteLength(JSON.stringify(document)) + 1;
+    if (budget <= 0) throw limit();
+    documents.push(document);
+  }
+  const [first, second] = await loadTemplate();
+  const page = (bytes: Buffer) => ({ sha256: digest(bytes), bytes: bytes.toString("base64") });
+  const template: StructuredOfficialArchive["template"] = { version, pages: [page(first), page(second)] };
+  if (Buffer.byteLength(JSON.stringify(template)) >= budget) throw limit();
+  return { template, documents };
 }
 const projects =
   " FROM studio_contracts c JOIN studio_projects p ON p.id=c.studio_project_id ";
@@ -568,10 +626,9 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
             20 * 1024 * 1024 - bytes,
           )
         : [];
-      return {
+      const base = {
         access,
         version: 1 as const,
-        reader: 1 as const,
         id: randomUUID(),
         atelier,
         atelierName,
@@ -584,6 +641,11 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
         data,
         pdfs,
       };
+      if (!input.structured) return { ...base, reader: 1 as const };
+      const { readOfficialTemplate } = await import("./studio/officialTemplate");
+      const officialDocuments = await collectStructuredOfficial(client, data, 20 * 1024 * 1024 - bytes,
+        () => readOfficialTemplate(drizzle(client)));
+      return { ...base, reader: 2 as const, officialDocuments };
     });
     const keyFile = process.env.HEKMAT_OFFLINE_SIGNING_KEY_FILE;
     if (!keyFile) throw new ApiError(503, "کلید امضای خروجی تنظیم نشده است.");
@@ -614,6 +676,7 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
         JSON.stringify({
           modules: snapshot.scope,
           pdfCount: snapshot.pdfs.length,
+          ...(snapshot.reader === 2 ? { officialCount: snapshot.officialDocuments.documents.length } : {}),
         }),
       ],
     );

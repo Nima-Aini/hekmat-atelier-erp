@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { db } from "../src/db";
+import { db, pool } from "../src/db";
 import { migrateDatabase } from "../src/db/migrate";
 import {
   accountBalanceAdjustments, accounts, atelierExpenseSources, auditLogs, customers, employees, payments, equipmentReservations, expenses, invoices, rentalEquipment,
@@ -646,12 +646,12 @@ describe("Final Iranian atelier workflow", () => {
     await db.insert(auditLogs).values([
       {
         entityType: "studio_contract", entityId: contract.id, action: "ATELIER_OFFICIAL_PRESENTATION_CORRECTED",
-        details: { schema: "atelier-official-revision-v1", serial: "0101", previousSnapshot: { studioName: "قدیم" }, nextSnapshot: { studioName: "میانی" }, changedFields: ["studioName"] },
+        details: { schema: "atelier-official-revision-v1", serial: "0101", previousSnapshot: { templateVersion: "fardis-v1", studioName: "قدیم" }, nextSnapshot: { templateVersion: "fardis-v1", studioName: "میانی" }, changedFields: ["studioName"] },
         createdAt: new Date("2027-01-01T10:00:00.000Z"),
       },
       {
         entityType: "studio_contract", entityId: contract.id, action: "ATELIER_OFFICIAL_PRESENTATION_CORRECTED",
-        details: { schema: "atelier-official-revision-v1", serial: "0101", previousSnapshot: { studioName: "میانی" }, nextSnapshot: { studioName: "جدید" }, changedFields: ["studioName"] },
+        details: { schema: "atelier-official-revision-v1", serial: "0101", previousSnapshot: { templateVersion: "fardis-v1", studioName: "میانی" }, nextSnapshot: { templateVersion: "fardis-v1", studioName: "جدید" }, changedFields: ["studioName"] },
         createdAt: new Date("2027-01-01T11:00:00.000Z"),
       },
     ]);
@@ -716,6 +716,40 @@ describe("Final Iranian atelier workflow", () => {
     expect(selectedHtml).toContain("آتلیه نسخه دوم");
     expect(selectedHtml).not.toContain("آتلیه قدیم");
     expect(selectedHtml).toContain('data-field="studioName"');
+  });
+
+  it("collects issued structured documents with versioned history from the isolated database", async () => {
+    const { collectStructuredOfficial } = await import("../src/services/offlineExport");
+    const [existing] = await db.select().from(studioContracts).where(eq(studioContracts.id, contract.id));
+    const stored = { templateVersion: "fardis-v1", customerName: "فعلی ساختگی" };
+    const historyId = randomUUID();
+    const serial = existing.officialSerial ?? "9371";
+    await db.update(studioContracts).set({ officialSerial: serial, officialSnapshot: stored })
+      .where(eq(studioContracts.id, existing.id));
+    await db.insert(auditLogs).values({
+      id: historyId, entityType: "studio_contract", entityId: existing.id, action: "ATELIER_OFFICIAL_PRESENTATION_CORRECTED",
+      details: { schema: "atelier-official-revision-v1", serial, nextSnapshot: { ...stored, customerName: "تاریخی ساختگی" } },
+    });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const data = {
+        contracts: [{ id: existing.id, status: "signed", serial }],
+        finance: [{ id: existing.id, kind: "contract" }],
+      };
+      const jpeg = Buffer.from([255, 216, 128, 255, 217]);
+      const archive = await collectStructuredOfficial(client, data, 5000, async () => [jpeg, jpeg]);
+      expect(archive.documents[0]).toMatchObject({ contractId: existing.id, revision: "current", values: stored });
+      expect(archive.documents.find(row => row.revision === historyId)?.values.customerName).toBe("تاریخی ساختگی");
+      expect(archive.template.pages).toHaveLength(2);
+      await client.query("COMMIT");
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+      await db.delete(auditLogs).where(eq(auditLogs.id, historyId));
+      await db.update(studioContracts).set({ officialSerial: existing.officialSerial, officialSnapshot: existing.officialSnapshot })
+        .where(eq(studioContracts.id, existing.id));
+    }
   });
 
   it("uses shared name-based financial controls and a portal calendar", () => {
