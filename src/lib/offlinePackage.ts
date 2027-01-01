@@ -8,7 +8,7 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
-import { fields, modules, type Snapshot, type Module } from "./offlineFields";
+import { fields, modules, type Snapshot, type Module, type StructuredOfficialArchive } from "./offlineFields";
 
 export const maxSize = 24 * 1024 * 1024;
 const magic = Buffer.from("HEKMAT01");
@@ -34,6 +34,48 @@ function validDate(v: string) {
     new Date(v).toISOString() === v
   );
 }
+function checkOfficialDocuments(archive: StructuredOfficialArchive, s: Snapshot) {
+  exact(archive, "template documents");
+  exact(archive.template, "version pages");
+  const { version, pages } = archive.template;
+  check(version === "fardis-v1" && Array.isArray(pages) && pages.length === 2);
+  for (const page of pages) {
+    exact(page, "sha256 bytes");
+    check(typeof page.bytes === "string" && page.bytes.length <= 3_333_336);
+    const bytes = Buffer.from(page.bytes, "base64");
+    check(bytes.length >= 4 && bytes.length <= 2_500_000 &&
+      bytes[0] === 255 && bytes[1] === 216 && bytes.at(-2) === 255 && bytes.at(-1) === 217 &&
+      bytes.toString("base64") === page.bytes && digest(bytes) === page.sha256);
+    Object.freeze(page);
+  }
+  check(Array.isArray(archive.documents) && archive.documents.length > 0 && archive.documents.length <= 100);
+  const contracts = new Map((s.data.contracts ?? []).filter(row => row.status === "signed" && row.serial)
+    .map(row => [row.id, row.serial]));
+  const finance = new Set((s.data.finance ?? []).filter(row => row.kind === "contract").map(row => row.id));
+  const revisions = new Set<string>();
+  for (const document of archive.documents) {
+    exact(document, "contractId revision serial values");
+    check(typeof document.contractId === "string" && contracts.has(document.contractId) && finance.has(document.contractId));
+    check(typeof document.revision === "string" && (document.revision === "current" || uid.test(document.revision)));
+    check(typeof document.serial === "string" && /^\d{4}$/.test(document.serial));
+    if (document.revision === "current") check(contracts.get(document.contractId) === document.serial);
+    const key = `${document.contractId}:${document.revision.toLowerCase()}`;
+    check(!revisions.has(key));
+    revisions.add(key);
+    check(document.values && typeof document.values === "object" && !Array.isArray(document.values));
+    check(document.values.templateVersion === version);
+    const fields = Object.entries(document.values);
+    check(fields.length <= 100 && fields.every(([key, value]) =>
+      /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key) && typeof value === "string" && value.length <= 8192));
+    Object.freeze(document.values);
+    Object.freeze(document);
+  }
+  Object.freeze(pages);
+  Object.freeze(archive.template);
+  Object.freeze(archive.documents);
+  Object.freeze(archive);
+}
+
 export function checkSnapshot(s: Snapshot) {
   if (s?.access !== undefined)
     check(typeof s.access === "string" && /^[a-f0-9]{64}$/.test(s.access));
@@ -41,11 +83,12 @@ export function checkSnapshot(s: Snapshot) {
     s,
     "version reader id atelier atelierName user userName time scope reports data pdfs" +
       (s?.access !== undefined ? " access" : "") +
-      (s?.serials !== undefined ? " serials" : ""),
+      (s?.serials !== undefined ? " serials" : "") +
+      (s?.reader === 2 ? " officialDocuments" : ""),
   );
   check(
     s.version === 1 &&
-      s.reader === 1 &&
+      (s.reader === 1 || s.reader === 2) &&
       typeof s.id === "string" &&
       uid.test(s.id) &&
       typeof s.user === "string" &&
@@ -187,6 +230,7 @@ export function checkSnapshot(s: Snapshot) {
     );
     Object.freeze(doc);
   }
+  if (s.reader === 2) checkOfficialDocuments(s.officialDocuments, s);
   Object.freeze(s.pdfs);
   Object.freeze(s.scope);
   Object.freeze(s.data);

@@ -20,10 +20,22 @@ export type Pdf = {
   sha256: string;
   bytes: string;
 };
+export type StructuredOfficialDocument = {
+  contractId: string;
+  revision: string;
+  serial: string;
+  values: Record<string, string>;
+};
+export type StructuredOfficialArchive = {
+  template: {
+    version: "fardis-v1";
+    pages: [{ sha256: string; bytes: string }, { sha256: string; bytes: string }];
+  };
+  documents: StructuredOfficialDocument[];
+};
 export type Snapshot = {
   access?: string;
   version: 1;
-  reader: 1;
   serials?: string;
   id: string;
   atelier: string;
@@ -35,7 +47,10 @@ export type Snapshot = {
   reports: boolean;
   data: Data;
   pdfs: Pdf[];
-};
+} & (
+  | { reader: 1; officialDocuments?: never }
+  | { reader: 2; officialDocuments: StructuredOfficialArchive }
+);
 export const fields: Record<Module, string> = {
   customers: "mobile phone address city notes",
   contracts:

@@ -71,7 +71,7 @@ function trusted(event) {
 }
 function view() {
   if (!vault.active) return null;
-  const { pdfs, ...s } = vault.active;
+  const { pdfs, officialDocuments: _officialDocuments, ...s } = vault.active;
   return {
     ...s,
     archives: vault.archives,
