@@ -961,7 +961,7 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
     throw new ApiError(403, "اصلاح نسخهٔ رسمی به دسترسی مدیر نیاز دارد.");
   }
   const body = recordOf(input);
-  const note = cleanText(body.reason, "دلیل اصلاح نسخهٔ رسمی", true, 250);
+  const note = cleanText(body.reason, "دلیل اصلاح نسخهٔ رسمی", true, 250) ?? "";
   if (typeof body.revision !== "string" || body.confirmed !== true) {
     throw new ApiError(422, "پیش‌نمایش اصلاح را بررسی و تأیید کنید.");
   }
