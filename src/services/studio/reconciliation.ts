@@ -46,7 +46,7 @@ export async function getStudioReconciliationReport(allowedCoreProjectIds: strin
 // Match only durable conversion keys and recorded links. Names and phone numbers are ambiguous.
 export async function reservationConversionIssues(actor: import("@/services/access").EmployeeContext) {
   if (!actor.permissions.has("*")) throw new ApiError(403, "دسترسی بررسی تبدیل رزرو وجود ندارد.");
-  const result = await db.execute<{
+  const result = await db.transaction(tx => tx.execute<{
     reservation_id: string; visit_id: string | null; invoice_id: string | null;
     reservation_present: boolean; events: number; link_mismatch: boolean;
   }>(sql`
@@ -69,6 +69,6 @@ export async function reservationConversionIssues(actor: import("@/services/acce
     WHERE r.id IS NOT NULL OR e.n IS DISTINCT FROM 1 OR v.id IS NULL OR d.id IS NULL
       OR e.linked IS DISTINCT FROM v.id::text OR v.invoice_id IS DISTINCT FROM d.id
     ORDER BY rid
-  `);
+  `), { accessMode: "read only" });
   return result.rows;
 }

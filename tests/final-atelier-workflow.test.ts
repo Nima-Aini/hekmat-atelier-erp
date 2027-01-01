@@ -451,6 +451,32 @@ describe("Final Iranian atelier workflow", () => {
     }
   });
 
+  it("preserves an authorized reservation and a preexisting unlinked visit for reconciliation", async () => {
+    const employeeId = randomUUID();
+    const mobile = "0998" + String(Date.now()).slice(-7);
+    const limited: EmployeeContext = {
+      employeeId, employeeName: "آزمایش تطبیق رزرو", roleCode: "staff",
+      permissions: new Set(["studio.daily_visits.manage", "studio.reservations.edit", "studio.reservations.delete"]),
+    };
+    await db.insert(employees).values({ id: employeeId, code: randomUUID(), name: limited.employeeName, mobile });
+    const [person] = await db.insert(studioPersonnel).values({ fullName: limited.employeeName, employeeId, mobile, primaryRole: "photographer" }).returning();
+    const reservation = await saveReservation(limited, {
+      title: "رزرو مغایر ساختگی", date: tomorrow(), customerName: "مراجعهٔ قدیمی", mobile,
+    });
+    await db.execute(sql`INSERT INTO reservation_managers(reservation_id,personnel_id) VALUES(${reservation.id},${person.id})`);
+    const key = "reservation-conversion:" + reservation.id;
+    const [historical] = await db.insert(studioDailyVisits).values({
+      title: reservation.title, visitDate: reservation.reservedAt, customerName: reservation.customerName,
+      mobile, idempotencyKey: key, createdById: employeeId,
+    }).returning();
+    await expect(convertReservationToDailyVisit(limited, reservation.id, { price: 250000, paidAmount: 0 }))
+      .rejects.toMatchObject({ status: 409, code: "RESERVATION_CONVERSION_REQUIRES_RECONCILIATION" });
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id))).toHaveLength(1);
+    expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key))).toEqual([historical]);
+    expect(await db.select().from(invoices).where(eq(invoices.requestKey, "atelier-daily_visit:" + key))).toHaveLength(0);
+    expect(await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, reservation.id), eq(auditLogs.action, "RESERVATION_CONVERTED_TO_DAILY_VISIT")))).toHaveLength(0);
+  });
+
   it("combines approved status, service, package, contact and manual selection on the same contract", async () => {
     const { filters, collectPhones } = await import("../src/services/studio/phoneExport");
     const pack = "پکیج آزمون " + randomUUID();

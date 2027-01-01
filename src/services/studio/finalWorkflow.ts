@@ -2009,6 +2009,11 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
       if (reservation.ownerEmployeeId !== actor.employeeId) throw new ApiError(403, "دسترسی حذف رزرو وجود ندارد.");
       await (await import("./reservationAccess")).assertReservationManage(actor, id, tx);
     }
+    const [existingVisit] = await tx.select({ id: studioDailyVisits.id }).from(studioDailyVisits)
+      .where(eq(studioDailyVisits.idempotencyKey, key)).limit(1);
+    if (existingVisit) {
+      throw new ApiError(409, "برای این رزرو از قبل مراجعه‌ای وجود دارد و پیوند آن نیاز به بررسی دارد.", "RESERVATION_CONVERSION_REQUIRES_RECONCILIATION");
+    }
     const [existingInvoice] = await tx.select({ id: invoices.id }).from(invoices)
       .where(eq(invoices.requestKey, "atelier-daily_visit:" + key)).limit(1);
     if (existingInvoice) throw new ApiError(409, "برای این تبدیل قبلاً سند مالی ثبت شده است و نیاز به بررسی دارد.");
