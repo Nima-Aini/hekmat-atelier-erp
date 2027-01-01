@@ -20,6 +20,7 @@ import {
 } from "../src/services/studio/finalWorkflow";
 import { getFinalCalendar, getFinalDashboard, getFinalNotifications, listContractCustomers, setNotificationArchived } from "../src/services/studio/finalInsights";
 import { createOfficialRevision } from "../src/services/studio/officialContract";
+import { renderOfficialContract } from "../src/lib/officialContractPrint";
 import { parseDashboardRange } from "../src/lib/dashboardRange";
 import { toBusinessGregorianDateString } from "../src/lib/dateUtils";
 import { createStudioEquipment } from "../src/services/studio/equipmentService";
@@ -657,6 +658,22 @@ describe("Final Iranian atelier workflow", () => {
     expect(hidden.overview.finance).toBeNull();
     expect(hidden.overview.recentContracts.every((row) => row.totalAmount === null)).toBe(true);
     expect(hidden.overview.activities.some((row) => row.id.startsWith("receipt:"))).toBe(false);
+  });
+
+
+  it("reproduces official HTML from a selected immutable snapshot", () => {
+    const base = {
+      templateVersion: "fardis-v1", studioName: "آتلیه قدیم", studioManager: "", license: "",
+      studioContact: "", customerName: "مشتری تست", customerAddress: "", customerMobile: "09120000000",
+      contractDate: "۱۴۰۳/۰۱/۰۱", totalNumber: "۱۰۰٬۰۰۰", totalWords: "صد هزار ریال",
+    } as any;
+    const selected = { ...base, studioName: "آتلیه نسخه دوم" };
+    const previousHtml = renderOfficialContract(base, "0101", ["aW1hZ2Ux", "aW1hZ2Uy"], "synthetic-contract");
+    const selectedHtml = renderOfficialContract(selected, "0101", ["aW1hZ2Ux", "aW1hZ2Uy"], "synthetic-contract");
+    expect(selectedHtml).not.toBe(previousHtml);
+    expect(selectedHtml).toContain("آتلیه نسخه دوم");
+    expect(selectedHtml).not.toContain("آتلیه قدیم");
+    expect(selectedHtml).toContain('data-field="studioName"');
   });
 
   it("uses shared name-based financial controls and a portal calendar", () => {
