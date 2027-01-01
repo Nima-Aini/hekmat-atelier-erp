@@ -213,6 +213,25 @@ export async function generate(dir) {
   );
   const admin = sample(),
     other = sample();
+  const image = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Af3//2Q==";
+  const page = { bytes: image, sha256: digest(Buffer.from(image, "base64")) };
+  const contract = admin.data.contracts[0];
+  const structured = {
+    ...admin,
+    id: randomUUID(),
+    reader: 2,
+    time: new Date(Date.parse(admin.time) + 30000).toISOString(),
+    pdfs: [],
+    officialDocuments: {
+      template: { version: "fardis-v1", pages: [page, page] },
+      documents: [
+        { contractId: contract.id, revision: "current", serial: contract.serial,
+          values: { templateVersion: "fardis-v1", customerName: "مشتری نسخهٔ جاری ساختگی" } },
+        { contractId: contract.id, revision: randomUUID(), serial: "1099",
+          values: { templateVersion: "fardis-v1", customerName: "مشتری نسخهٔ تاریخی ساختگی" } },
+      ],
+    },
+  };
   other.atelier = "demo-b";
   other.atelierName = "آتلیه آزمایشی ب";
   other.user = admin.user;
@@ -225,6 +244,7 @@ export async function generate(dir) {
   };
   for (const [name, info] of Object.entries({
     admin,
+    structured,
     secretary: restrict(admin),
     "other-atelier": other,
     "reduced-access": updated,

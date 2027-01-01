@@ -12,8 +12,9 @@ import {
 } from "electron";
 import { join, basename, extname } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { createPublicKey } from "node:crypto";
+import { createPublicKey, randomUUID } from "node:crypto";
 import { InvalidPackage } from "../src/lib/offlinePackage.ts";
+import { renderActiveOfficialDocument } from "../src/lib/offlineOfficialDocument.ts";
 import { Vault } from "./vault.mjs";
 const legacy = Number(process.versions.electron.split(".")[0]) === 22;
 const home = "hekmat://viewer/index.html";
@@ -46,6 +47,7 @@ let vault,
   last = Date.now(),
   prefs = { theme: "dark", accent: colors[0], minutes: 10 };
 let epoch = 0;
+let officialPreview;
 function valid(p) {
   return (
     p &&
@@ -57,8 +59,14 @@ function valid(p) {
 function lock() {
   epoch++;
   selected = null;
+  closeOfficialPreview();
   vault.lock();
   if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache();
+}
+function closeOfficialPreview() {
+  const active = officialPreview;
+  officialPreview = undefined;
+  if (active && !active.window.isDestroyed()) active.window.destroy();
 }
 function trusted(event) {
   return (
@@ -71,11 +79,12 @@ function trusted(event) {
 }
 function view() {
   if (!vault.active) return null;
-  const { pdfs, officialDocuments: _officialDocuments, ...s } = vault.active;
+  const { pdfs, officialDocuments, ...s } = vault.active;
   return {
     ...s,
     archives: vault.archives,
     pdfs: pdfs.map(({ kind, id }) => ({ kind, id })),
+    officialRevisions: officialDocuments?.documents.map(({ contractId, revision, serial }) => ({ contractId, revision, serial })) ?? [],
   };
 }
 async function loadJSON(file, fallback) {
@@ -133,6 +142,17 @@ async function start() {
     ".wasm": "application/wasm",
   };
   const serve = async (request) => {
+    if (request.method === "GET" && officialPreview?.url === request.url) {
+      return {
+        statusCode: 200,
+        data: officialPreview.html,
+        mimeType: mime[".html"],
+        headers: {
+          "Content-Type": mime[".html"], "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+        },
+      };
+    }
     const url = new URL(request.url),
       file = url.pathname.slice(1);
     if (
@@ -169,7 +189,8 @@ async function start() {
       cancel:
         !d.url.startsWith("hekmat://viewer/") &&
         !d.url.startsWith("blob:hekmat://viewer/") &&
-        !d.url.startsWith("data:"),
+        !d.url.startsWith("data:") &&
+        d.url !== officialPreview?.url,
     }),
   );
   ses.setPermissionRequestHandler((_w, _p, cb) => cb(false));
@@ -209,6 +230,7 @@ async function start() {
     if (input.type === "keyDown") last = Date.now();
   });
   win.webContents.on("render-process-gone", lock);
+  win.on("closed", closeOfficialPreview);
   win.once("ready-to-show", () => win.show());
   powerMonitor.on("lock-screen", lock);
   powerMonitor.on("suspend", lock);
@@ -243,6 +265,7 @@ async function start() {
       return basename(selected);
     },
     select: async (id) => {
+      closeOfficialPreview();
       await vault.select(id);
       return view();
     },
@@ -255,6 +278,7 @@ async function start() {
         throw new InvalidPackage("بسته و رمز آن را وارد کنید.");
       if (!vault.active && password === local)
         throw new InvalidPackage("برای این دستگاه رمز دیگری انتخاب کنید.");
+      closeOfficialPreview();
       await vault.importFile(selected, password, local, keep, label);
       selected = null;
       last = Date.now();
@@ -298,6 +322,35 @@ async function start() {
       if (result.response === 1) {
         await vault.erase();
         lock();
+      }
+    },
+    openOfficial: async (contractId, revision) => {
+      const html = Buffer.from(renderActiveOfficialDocument(vault.active, contractId, revision));
+      closeOfficialPreview();
+      const url = `hekmat://print/${randomUUID()}/document.html`;
+      const window = new BrowserWindow({
+        title: "چاپ نسخهٔ رسمی قرارداد",
+        parent: win, modal: true, show: false, width: 900, height: 900,
+        webPreferences: {
+          session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false,
+          webSecurity: true, webviewTag: false, devTools: false,
+        },
+      });
+      officialPreview = { url, html, window };
+      window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      for (const event of ["will-navigate", "will-redirect", "will-attach-webview", "will-frame-navigate"]) {
+        window.webContents.on(event, e => e.preventDefault());
+      }
+      window.on("closed", () => { if (officialPreview?.window === window) officialPreview = undefined; });
+      try {
+        await window.loadURL(url);
+        if (officialPreview?.window !== window || window.isDestroyed()) return false;
+        last = Date.now();
+        window.show();
+        return true;
+      } catch (error) {
+        if (officialPreview?.window === window) closeOfficialPreview();
+        throw error;
       }
     },
     pdf: async (kind, id) => {

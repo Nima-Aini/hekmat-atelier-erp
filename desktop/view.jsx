@@ -617,6 +617,7 @@ function Records({ section, rows, open, reports, customer }) {
   );
 }
 function Detail({ section: k, row: r, s, open, showPdf }) {
+  const [printError, setPrintError] = useState(null);
   const contracts = (s.data.contracts || []).filter((c) =>
     k === "customers" ? c.customerId === r.id : c.id === (r.contractId || r.id),
   );
@@ -633,6 +634,14 @@ function Detail({ section: k, row: r, s, open, showPdf }) {
       ((k === "contracts" && d.kind === "official") ||
         (k === "finance" && d.kind === "invoice")),
   );
+  const officialRevisions = k === "contracts"
+    ? (s.officialRevisions ?? []).filter(version => version.contractId === r.id)
+    : [];
+  const showOfficial = async version => {
+    setPrintError(null);
+    try { await api.openOfficial(version.contractId, version.revision); }
+    catch { setPrintError(r.id); }
+  };
   return (
     <div className="space-y-4">
       <OverviewCard title={fa(enumNames[r.title] || r.title)}>
@@ -654,13 +663,20 @@ function Detail({ section: k, row: r, s, open, showPdf }) {
             <ChevronLeft size={16} />
           </button>
         )}
+        {officialRevisions.length > 0 && <div className="space-y-2" aria-label="نسخه‌های رسمی قرارداد">
+          {officialRevisions.map(version => <button key={version.revision} className="primary" onClick={() => void showOfficial(version)}>
+            <Printer size={16} />
+            {version.revision === "current" ? "مشاهده و چاپ نسخهٔ جاری" : "مشاهده و چاپ نسخهٔ تاریخی"} · {fa(version.serial)}
+          </button>)}
+          {printError === r.id && <p role="alert" className="hint">بازکردن نسخهٔ رسمی ممکن نشد.</p>}
+        </div>}
         {doc ? (
           <button className="primary" onClick={() => showPdf(doc)}>
             <Printer size={16} />
             مشاهده و چاپ سند
           </button>
         ) : (
-          k === "contracts" && (
+          k === "contracts" && !officialRevisions.length && (
             <p className="hint">
               فایل رسمی در این بسته موجود نیست. از سایت بسته‌ای شامل PDF صادرشدهٔ
               این قرارداد دریافت کنید.

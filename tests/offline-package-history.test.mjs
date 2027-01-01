@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkSnapshot, digest, seal } from "../src/lib/offlinePackage.ts";
-import { renderOfflineOfficialContract } from "../src/lib/officialContractPrint.ts";
+import { renderActiveOfficialDocument } from "../src/lib/offlineOfficialDocument.ts";
 import { Vault } from "../desktop/vault.mjs";
 
 describe("offline package history without PDFs", () => {
@@ -94,17 +94,22 @@ it("keeps a legacy PDF package alongside signed structured history and renders t
     await vault.init();
     await vault.importFile(oldFile, password, password);
     await vault.importFile(newFile, password, password, true, "نسخهٔ ساختاریافته");
-    const { template, documents } = vault.active.officialDocuments;
+    const { documents } = vault.active.officialDocuments;
     expect(vault.active.pdfs).toEqual([]);
     expect(documents).toHaveLength(2);
     const historical = documents[1];
-    const html = renderOfflineOfficialContract(historical.values, historical.serial, template.pages.map(page => page.bytes));
+    const html = renderActiveOfficialDocument(vault.active, historical.contractId, historical.revision);
     expect(html).toContain("۰۰۱۷");
     expect(html).toContain("نسخهٔ تاریخی");
     expect(html).not.toContain("نسخهٔ جاری");
+    expect(() => renderActiveOfficialDocument(vault.active, randomUUID(), historical.revision)).toThrow();
+    expect(() => renderActiveOfficialDocument(vault.active, historical.contractId, randomUUID())).toThrow();
     await vault.select(legacy.id);
     expect(vault.active.pdfs).toEqual(legacy.pdfs);
     expect(vault.active.officialDocuments).toBeUndefined();
+    expect(() => renderActiveOfficialDocument(vault.active, historical.contractId, historical.revision)).toThrow();
+    vault.lock();
+    expect(() => renderActiveOfficialDocument(vault.active, historical.contractId, historical.revision)).toThrow();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
