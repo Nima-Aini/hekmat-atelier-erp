@@ -2,6 +2,7 @@ import { readOfficialTemplate } from "@/services/studio/officialTemplate";
 import { NextResponse } from "next/server";
 import { ApiError, apiError } from "@/lib/apiError";
 import { renderOfficialContract } from "@/lib/officialContractPrint";
+import type { OfficialValues } from "@/lib/officialContract";
 import { requirePermission } from "@/services/access";
 import { requireStudioResourceAccess } from "@/services/studio/access";
 import { changeOfficialContractSerial, correctOfficialPresentation, getOfficialContractForPrint, issueApprovedOfficialContract } from "@/services/studio/finalWorkflow";
@@ -15,7 +16,7 @@ export async function GET(req: Request, {params}: Args) {
     const revisionId = new URL(req.url).searchParams.get("revision") || undefined;
     const contract = await getOfficialContractForPrint((await requireStudioResourceAccess("contract", id, "studio.contract.view")).actor, id, revisionId);
     const [one,two] = await readOfficialTemplate(undefined, contract.snapshot.templateVersion);
-    const html = renderOfficialContract(contract.snapshot,contract.serial,[one.toString("base64"),two.toString("base64")],id);
+    const html = renderOfficialContract(contract.snapshot as OfficialValues,String(contract.serial),[one.toString("base64"),two.toString("base64")],id);
     return new Response(html,{headers:{
       "Content-Type":"text/html; charset=utf-8", "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff",
       "Referrer-Policy":"no-referrer",
