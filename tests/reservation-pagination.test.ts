@@ -3,14 +3,18 @@ import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
-import { employees, studioReservations } from "@/db/schema";
+import { employees, studioPersonnel, studioReservations } from "@/db/schema";
 import { listReservations } from "@/services/studio/finalWorkflow";
 import type { EmployeeContext } from "@/services/access";
 
 const actorId = randomUUID();
 const otherId = randomUUID();
 const actor: EmployeeContext = { employeeId: actorId, employeeName: "مدیر صفحه‌بندی", permissions: new Set(["*"]) };
+const limitedActor: EmployeeContext = { ...actor, permissions: new Set(["studio.reservations.view"]) };
 const ids: string[] = [];
+const personnelId = randomUUID();
+const base = Date.parse("2038-01-01T08:00:00Z");
+const hour = 3600000;
 
 beforeAll(async () => {
   await migrateDatabase();
@@ -18,19 +22,22 @@ beforeAll(async () => {
     { id: actorId, code: "PAGING-OWNER", name: actor.employeeName, mobile: "09000007111" },
     { id: otherId, code: "PAGING-OTHER", name: "مالک دیگر", mobile: "09000007112" },
   ]).onConflictDoNothing();
-  const base = Date.parse("2038-01-01T08:00:00Z");
-  const rows = Array.from({ length: 305 }, (_, index) => {
+  await db.insert(studioPersonnel).values({
+    id: personnelId, employeeId: actorId, fullName: "پرسنل صفحه‌بندی", mobile: "09000007113", primaryRole: "photographer",
+  });
+  const rows = Array.from({ length: 1005 }, (_, index) => {
     const id = randomUUID(); ids.push(id);
     return {
       id,
       title: "رزرو صفحه‌بندی " + index,
-      reservedAt: new Date(base + index * 3600000),
-      ownerEmployeeId: index === 303 ? otherId : actorId,
+      reservedAt: new Date(base + index * hour),
+      ownerEmployeeId: [303, 1000, 1001].includes(index) ? otherId : actorId,
       customerName: index === 304 ? "مشتری صفحه‌بندی جستجو" : "مشتری صفحه‌بندی " + index,
-      mobile: index === 304 ? "09120000000" : "0912000" + String(index).padStart(4, "0"),
+      mobile: index === 304 ? "09900072304" : "0912000" + String(index).padStart(4, "0"),
       status: "pending",
+      assignedPersonnelId: index === 1000 ? personnelId : null,
       viewerEmployeeIds: [],
-      sharedPersonnelIds: [],
+      sharedPersonnelIds: index === 1001 ? [personnelId] : [],
     };
   });
   await db.insert(studioReservations).values(rows);
@@ -38,20 +45,43 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await db.delete(studioReservations).where(inArray(studioReservations.id, ids));
+  await db.delete(studioPersonnel).where(eq(studioPersonnel.id, personnelId));
   await db.delete(employees).where(inArray(employees.id, [actorId, otherId]));
 });
 
 it("pages the full authorized dataset without a hidden 300-row ceiling", async () => {
   const filter = { search: "صفحه‌بندی" };
-  const first = await listReservations(false, actor, { ...filter, limit: 100, offset: 0 });
-  const second = await listReservations(false, actor, { ...filter, limit: 100, offset: 100 });
-  const fourth = await listReservations(false, actor, { ...filter, limit: 100, offset: 300 });
-  expect(first).toHaveLength(100);
-  expect(second).toHaveLength(100);
-  expect(fourth).toHaveLength(5);
-  expect((first as typeof first & { hasMore?: boolean }).hasMore).toBe(true);
-  expect((fourth as typeof fourth & { hasMore?: boolean }).hasMore).toBe(false);
-  expect(new Set([...first, ...second, ...fourth].map(row => row.id)).size).toBe(205);
+  const seen: string[] = [];
+  for (let offset = 0; offset <= 1000; offset += 200) {
+    const page = await listReservations(false, actor, { ...filter, limit: 200, offset });
+    expect(page.total).toBe(1005);
+    expect(page.hasMore).toBe(offset < 1000);
+    seen.push(...page.map(row => row.id));
+  }
+  expect(seen).toEqual(ids);
+  const empty = await listReservations(false, actor, { ...filter, limit: 200, offset: 1200 });
+  expect(empty).toHaveLength(0);
+  expect(empty.total).toBe(1005);
+  expect(empty.hasMore).toBe(false);
+});
+
+it("counts only visible reservations and applies date, assignment and normalized phone filters", async () => {
+  const filter = { search: "صفحه‌بندی", status: "pending" };
+  const limited = await listReservations(false, limitedActor, { ...filter, limit: 1 });
+  expect(limited.total).toBe(1004);
+  const owner = await listReservations(false, limitedActor, { ...filter, ownerEmployeeId: otherId });
+  expect(owner.total).toBe(2);
+  expect(owner.map(row => row.id)).toEqual([ids[1000], ids[1001]]);
+  const shared = await listReservations(false, limitedActor, {
+    ...filter, scope: "shared", personnelId, from: new Date(base + 1001 * hour), to: new Date(base + 1002 * hour),
+  });
+  expect(shared.total).toBe(1);
+  expect(shared.map(row => row.id)).toEqual([ids[1001]]);
+  for (const search of ["09900072304", "۰۹۹۰۰۰۷۲۳۰۴", "٠٩٩٠٠٠٧٢٣٠٤"]) {
+    const match = await listReservations(false, limitedActor, { search });
+    expect(match.total).toBe(1);
+    expect(match.map(row => row.id)).toEqual([ids[304]]);
+  }
 });
 
 it("applies search and ownership filters before pagination", async () => {

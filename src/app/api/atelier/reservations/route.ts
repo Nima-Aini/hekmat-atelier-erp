@@ -38,7 +38,8 @@ export async function GET(req: NextRequest) {
       reservations: rows,
       page,
       pageSize,
-      hasMore: Boolean((rows as typeof rows & { hasMore?: boolean }).hasMore),
+      hasMore: rows.hasMore,
+      total: rows.total,
       canManagePermissions: actor.permissions.has("*"),
       personnelOptions: await db.select({ id: studioPersonnel.id, fullName: studioPersonnel.fullName, employeeId: studioPersonnel.employeeId, status: studioPersonnel.status }).from(studioPersonnel),
     });

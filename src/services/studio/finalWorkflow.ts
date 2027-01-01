@@ -1775,7 +1775,7 @@ export async function listReservations(reporting = false, actor?: EmployeeContex
     if (term) conditions.push(or(
       ilike(studioReservations.title, `%${term}%`),
       ilike(studioReservations.customerName, `%${term}%`),
-      ilike(studioReservations.mobile, `%${term}%`),
+      sql`translate(${studioReservations.mobile}, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') ILIKE ${`%${toLatinDigits(term)}%`}`,
     )!);
   }
   if (filters.ownerEmployeeId) conditions.push(eq(studioReservations.ownerEmployeeId, filters.ownerEmployeeId));
@@ -1790,17 +1790,29 @@ export async function listReservations(reporting = false, actor?: EmployeeContex
   }
   const pageSize = reporting ? 10000 : Math.max(1, Math.min(filters.limit ?? 100, 200));
   const offset = reporting ? 0 : Math.max(0, filters.offset ?? 0);
-  const query = db.select().from(studioReservations)
-    .where(and(...conditions))
-    .orderBy(asc(studioReservations.reservedAt), asc(studioReservations.id));
-  const rows = reporting ? await query : await query.limit(pageSize + 1).offset(offset);
-  const hasMore = !reporting && rows.length > pageSize;
-  const page = rows.slice(0, pageSize);
-  if (!page.length) return Object.assign([], { hasMore: false, pageSize, offset });
-  const managerRows = await db.execute(sql`SELECT reservation_id, personnel_id FROM reservation_managers WHERE reservation_id IN (${sql.join(page.map(row => sql`${row.id}::uuid`), sql`, `)})`);
-  const assignments = (managerRows as unknown as { rows: { reservation_id: string; personnel_id: string }[] }).rows || [];
-  const result = page.map(row => ({ ...row, managerPersonnelIds: assignments.filter(m => m.reservation_id === row.id).map(m => m.personnel_id) }));
-  return Object.assign(result, { hasMore, pageSize, offset });
+  const where = and(...conditions);
+  const read = async (client: typeof db | Transaction) => {
+    const query = client.select().from(studioReservations).where(where)
+      .orderBy(asc(studioReservations.reservedAt), asc(studioReservations.id));
+    const rows = reporting ? await query : await query.limit(pageSize + 1).offset(offset);
+    const [count] = reporting ? [] : await client.select({ total: sql<number>`count(*)::int` })
+      .from(studioReservations).where(where);
+    const page = rows.slice(0, pageSize);
+    const managers = new Map<string, string[]>();
+    if (page.length) {
+      const { rows: assignments } = await client.execute<{ reservation_id: string; personnel_id: string }>(
+        sql`SELECT reservation_id, personnel_id FROM reservation_managers WHERE reservation_id IN (${sql.join(page.map(row => sql`${row.id}::uuid`), sql`, `)})`,
+      );
+      for (const assignment of assignments) {
+        const ids = managers.get(assignment.reservation_id);
+        if (ids) ids.push(assignment.personnel_id);
+        else managers.set(assignment.reservation_id, [assignment.personnel_id]);
+      }
+    }
+    const result = page.map(row => ({ ...row, managerPersonnelIds: managers.get(row.id) ?? [] }));
+    return Object.assign(result, { hasMore: !reporting && rows.length > pageSize, pageSize, offset, total: count?.total ?? rows.length });
+  };
+  return reporting ? read(db) : db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 export async function assertReservationTimeSlot(date: Date, client: typeof db | Transaction = db, excludeId?: string, until?: Date | null, strict = true) {
   if (until && (until <= date || +until - +date > 86400000)) throw new ApiError(422, "پایان رزرو باید بعد از شروع و در بازهٔ حداکثر ۲۴ ساعت باشد.");
@@ -1862,7 +1874,7 @@ export async function saveReservation(
       const [existing] = await tx.select().from(studioReservations).where(and(eq(studioReservations.id, id), await (await import("./reservationAccess")).reservationScope(actor))).for("update").limit(1);
       if (!existing || existing.status === "cancelled") throw new ApiError(404, "رزرو یافت نشد.");
       if (value.expectedRevision !== undefined && value.expectedRevision !== existing.updatedAt.toISOString()) throw new ApiError(409, "رزرو پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه بگیرید.", "AI_RECORD_REVISION_CHANGED");
-      await (await import("./reservationAccess")).assertReservationManage(actor, id);
+      await (await import("./reservationAccess")).assertReservationManage(actor, id, tx);
       if (requestedDuration === null && existing.reservedUntil) reservedUntil = new Date(+vals.reservedAt + (+existing.reservedUntil - +existing.reservedAt));
       if (requestedPersonnel === undefined) personnelId = existing.assignedPersonnelId && existing.reservedUntil ? existing.assignedPersonnelId : null;
       if (newEquipment === undefined) equipmentIds = (await tx.select({ id: equipmentReservations.equipmentId }).from(equipmentReservations).where(eq(equipmentReservations.studioReservationId,id))).map(row => row.id);
