@@ -1,6 +1,6 @@
 import { beforeAll, afterAll, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
 import { employees, studioPersonnel, studioReservations } from "@/db/schema";
@@ -83,6 +83,22 @@ it("counts only visible reservations and applies date, assignment and normalized
     expect(match.map(row => row.id)).toEqual([ids[304]]);
   }
 });
+
+it("reports beyond 10000 rows without losing or repeating equal-time reservations", async () => {
+  const search = "رزرو گزارش حجیم";
+  const rows = Array.from({ length: 10002 }, (_, index) => ({
+    id: randomUUID(), title: search, customerName: "آزمایشی",
+    reservedAt: sql`timestamp '2039-01-01 08:00:00.123456'`,
+    mobile: "09000007119", ownerEmployeeId: index === 0 ? otherId : actorId,
+  }));
+  for (let offset = 0; offset < rows.length; offset += 500) {
+    await db.insert(studioReservations).values(rows.slice(offset, offset + 500));
+    ids.push(...rows.slice(offset, offset + 500).map(row => row.id));
+  }
+  const report = await listReservations(true, limitedActor, { search });
+  expect(report.total).toBe(10001);
+  expect(report.map(row => row.id)).toEqual(rows.slice(1).map(row => row.id).sort());
+}, 30000);
 
 it("applies search and ownership filters before pagination", async () => {
   const found = await listReservations(false, actor, { search: "مشتری صفحه‌بندی جستجو", limit: 10 });

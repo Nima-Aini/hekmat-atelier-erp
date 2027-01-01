@@ -1792,31 +1792,48 @@ export async function listReservations(reporting = false, actor?: EmployeeContex
       sql`exists (select 1 from reservation_managers m where m.reservation_id=${studioReservations.id} and m.personnel_id=${filters.personnelId}::uuid)`,
     )!);
   }
-  const pageSize = reporting ? 10000 : Math.max(1, Math.min(filters.limit ?? 100, 200));
+  const pageSize = reporting ? 512 : Math.max(1, Math.min(filters.limit ?? 100, 200));
   const offset = reporting ? 0 : Math.max(0, filters.offset ?? 0);
   const where = and(...conditions);
   const read = async (client: typeof db | Transaction) => {
-    const query = client.select().from(studioReservations).where(where)
+    const query = (cursorId?: string) => client.select().from(studioReservations)
+      .where(and(where, cursorId
+        ? sql`(${studioReservations.reservedAt}, ${studioReservations.id}) >
+          (SELECT reserved_at, id FROM studio_reservations WHERE id = ${cursorId}::uuid)`
+        : undefined))
       .orderBy(asc(studioReservations.reservedAt), asc(studioReservations.id));
-    const rows = reporting ? await query : await query.limit(pageSize + 1).offset(offset);
-    const [count] = reporting ? [] : await client.select({ total: sql<number>`count(*)::int` })
-      .from(studioReservations).where(where);
-    const page = rows.slice(0, pageSize);
-    const managers = new Map<string, string[]>();
-    if (page.length) {
+    const withManagers = async (page: (typeof studioReservations.$inferSelect)[]) => {
+      if (!page.length) return [];
       const { rows: assignments } = await client.execute<{ reservation_id: string; personnel_id: string }>(
         sql`SELECT reservation_id, personnel_id FROM reservation_managers WHERE reservation_id IN (${sql.join(page.map(row => sql`${row.id}::uuid`), sql`, `)})`,
       );
+      const managers = new Map<string, string[]>();
       for (const assignment of assignments) {
         const ids = managers.get(assignment.reservation_id);
         if (ids) ids.push(assignment.personnel_id);
         else managers.set(assignment.reservation_id, [assignment.personnel_id]);
       }
+      return page.map(row => ({ ...row, managerPersonnelIds: managers.get(row.id) ?? [] }));
+    };
+    if (reporting) {
+      const result: Awaited<ReturnType<typeof withManagers>> = [];
+      let cursorId: string | undefined;
+      while (true) {
+        const page = await query(cursorId).limit(pageSize);
+        result.push(...await withManagers(page));
+        if (page.length < pageSize) break;
+        cursorId = page.at(-1)!.id;
+      }
+      return Object.assign(result, { hasMore: false, pageSize, offset, total: result.length });
     }
-    const result = page.map(row => ({ ...row, managerPersonnelIds: managers.get(row.id) ?? [] }));
-    return Object.assign(result, { hasMore: !reporting && rows.length > pageSize, pageSize, offset, total: count?.total ?? rows.length });
+
+    const rows = await query().limit(pageSize + 1).offset(offset);
+    const [count] = await client.select({ total: sql<number>`count(*)::int` })
+      .from(studioReservations).where(where);
+    const result = await withManagers(rows.slice(0, pageSize));
+    return Object.assign(result, { hasMore: rows.length > pageSize, pageSize, offset, total: count.total });
   };
-  return reporting ? read(db) : db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
+  return db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 export async function assertReservationTimeSlot(date: Date, client: typeof db | Transaction = db, excludeId?: string, until?: Date | null, strict = true) {
   if (until && (until <= date || +until - +date > 86400000)) throw new ApiError(422, "پایان رزرو باید بعد از شروع و در بازهٔ حداکثر ۲۴ ساعت باشد.");
