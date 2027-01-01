@@ -16,7 +16,7 @@ import {
   getAtelierConfig, saveAtelierConfig, addRentalRequirement, approveContract, assignEquipmentToItem, assignPersonnelToItem,
   completeReservation, convertReservationToDailyVisit, createPendingContract, getPlanning, listDailyVisits, listReservations,
   markRentalAsRented, saveDailyVisit, saveReservation, saveProjectType, getContractById, updateContract, updatePersonnelAssignment, deletePersonnelAssignment,
-  updateEquipmentAssignment, deleteEquipmentAssignment, listOfficialContractRevisions,
+  updateEquipmentAssignment, deleteEquipmentAssignment, listOfficialContractRevisions, getOfficialContractForPrint,
 } from "../src/services/studio/finalWorkflow";
 import { getFinalCalendar, getFinalDashboard, getFinalNotifications, listContractCustomers, setNotificationArchived } from "../src/services/studio/finalInsights";
 import { createOfficialRevision } from "../src/services/studio/officialContract";
@@ -634,6 +634,9 @@ describe("Final Iranian atelier workflow", () => {
     expect(history.revisions[0].details).toMatchObject({ nextSnapshot: { studioName: "جدید" } });
     expect(history.revisions[1].details).toMatchObject({ nextSnapshot: { studioName: "میانی" } });
     expect(history.currentSnapshot).toEqual(contract.officialSnapshot);
+    const selected = await getOfficialContractForPrint(actor, contract.id, history.revisions[0].id);
+    expect(selected.snapshot).toMatchObject({ studioName: "جدید" });
+    expect(selected.revisionId).toBe(history.revisions[0].id);
   });
 
   it("keeps the exact Persian menu order and one responsive left-side navigation", () => {

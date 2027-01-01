@@ -1003,6 +1003,41 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
   });
 }
 
+export async function getOfficialContractForPrint(actor: EmployeeContext, contractId: string, revisionId?: string) {
+  assertUuid(contractId);
+  if (revisionId) assertUuid(revisionId);
+  return db.transaction(async tx => {
+    const [row] = await tx.select({ id: studioContracts.id, serial: studioContracts.officialSerial, snapshot: studioContracts.officialSnapshot, status: studioContracts.status, projectId: studioProjects.projectId })
+      .from(studioContracts)
+      .innerJoin(studioProjects, eq(studioProjects.id, studioContracts.studioProjectId))
+      .where(eq(studioContracts.id, contractId))
+      .limit(1);
+    if (!row) throw new ApiError(404, "قرارداد یافت نشد.");
+    if (!await canAccessPermission(actor, "studio.contract.view", row.projectId ?? undefined)) {
+      throw new ApiError(403, "مشاهدهٔ سند رسمی مجاز نیست.");
+    }
+    if (!row.serial || !row.snapshot || row.status !== CONTRACT_APPROVED) {
+      throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
+    }
+    if (!revisionId) return { serial: row.serial, snapshot: row.snapshot, revisionId: null };
+    const [revision] = await tx.select({ details: auditLogs.details })
+      .from(auditLogs)
+      .where(and(
+        eq(auditLogs.id, revisionId),
+        eq(auditLogs.entityType, "studio_contract"),
+        eq(auditLogs.entityId, contractId),
+        eq(auditLogs.action, "ATELIER_OFFICIAL_PRESENTATION_CORRECTED"),
+      ))
+      .limit(1);
+    const details = recordOf(revision?.details);
+    const selected = recordOf(details.nextSnapshot);
+    if (details.schema !== "atelier-official-revision-v1" || !Object.keys(selected).length) {
+      throw new ApiError(404, "نسخهٔ رسمی انتخاب‌شده یافت نشد.");
+    }
+    return { serial: row.serial, snapshot: selected, revisionId };
+  });
+}
+
 export async function listOfficialContractRevisions(actor: EmployeeContext, contractId: string) {
   assertUuid(contractId);
   return db.transaction(async tx => {
