@@ -177,15 +177,17 @@ describe("Final Iranian atelier workflow", () => {
       requestKey: `amendment-${randomUUID()}`,
       items: [{ title: "خدمت اصلاح‌شده", quantity: "2.00", unitPrice: "600000.00" }],
       discountAmount: "200000.00", expectedDeposit: "0.00",
+      paymentPlan: { expectedDeposit: "0.00", dueDates: ["2030-01-01T10:00:00.000Z", "2030-02-01T10:00:00.000Z"] },
     };
     const result = await applyContractAmendment(actor, draft.id, input);
-    expect(result).toMatchObject({ idempotent: false, total: "1000000.00", received: "0.00", outstanding: "1000000.00" });
+    expect(result).toMatchObject({ idempotent: false, total: "1000000.00", received: "0.00", outstanding: "1000000.00", installmentCount: 2 });
     const replay = await applyContractAmendment(actor, draft.id, input);
     expect(replay.idempotent).toBe(true);
     const [after] = await db.select().from(invoices).where(eq(invoices.id, approved.invoiceId!));
     expect(after.paidAmount).toBe(before.paidAmount);
     expect(after.grandTotal).toBe("1000000.00");
     expect(after.balanceDue).toBe("1000000.00");
+    expect((await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, draft.id))).length).toBe(2);
     expect((await db.select().from(payments).where(eq(payments.invoiceId, approved.invoiceId!))).length).toBe(0);
   });
 

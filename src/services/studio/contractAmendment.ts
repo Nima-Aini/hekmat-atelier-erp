@@ -1,8 +1,8 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLogs, invoices, payments, studioContractItems, studioContracts, studioInstallments, studioPlanningPersonnel, studioProjects } from "@/db/schema";
+import { auditLogs, invoices, payments, studioContractItems, studioContracts, studioInstallmentAllocations, studioInstallments, studioPlanningPersonnel, studioProjects } from "@/db/schema";
 import { ApiError, assertUuid } from "@/lib/apiError";
-import { fixedMoney, moneyUnits } from "@/lib/contractPaymentPlan";
+import { fixedMoney, moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import type { EmployeeContext } from "@/services/access";
 import { logAuditEvent } from "@/services/audit";
 
@@ -10,6 +10,7 @@ export type AmendmentPrice = {
   items: { title?: string; quantity: string; unitPrice: string }[];
   discountAmount: string;
   expectedDeposit: string;
+  paymentPlan?: { expectedDeposit: string; dueDates: string[] };
 };
 
 function units(value: string) {
@@ -130,9 +131,20 @@ export async function applyContractAmendment(
         .where(and(inArray(studioPlanningPersonnel.contractItemId, itemIds), eq(studioPlanningPersonnel.status, "active"))).limit(1);
       if (planned) throw new ApiError(409, "این قرارداد تخصیص برنامه‌ریزی فعال دارد و پیش از اصلاح باید برنامه‌ریزی آن بررسی شود.");
     }
-    const [installment] = await tx.select({ id: studioInstallments.id }).from(studioInstallments)
-      .where(eq(studioInstallments.contractId, contractId)).limit(1);
-    if (installment) throw new ApiError(409, "این قرارداد برنامه اقساط دارد و اصلاح آن باید با بازسازی اقساط انجام شود.");
+    const installments = await tx.select().from(studioInstallments)
+      .where(eq(studioInstallments.contractId, contractId)).orderBy(studioInstallments.position);
+    if (installments.length && !input.paymentPlan) {
+      throw new ApiError(409, "این قرارداد برنامه اقساط دارد و اصلاح آن باید با برنامهٔ جدید اقساط انجام شود.");
+    }
+    const plan = input.paymentPlan ? parseContractPlan(input.paymentPlan, preview.total) : null;
+    const schedule = plan ? splitInstallments(preview.total, preview.received, plan.dueDates) : [];
+    if (installments.length) {
+      const installmentIds = installments.map(item => item.id);
+      const [allocation] = await tx.select({ id: studioInstallmentAllocations.id })
+        .from(studioInstallmentAllocations)
+        .where(inArray(studioInstallmentAllocations.installmentId, installmentIds)).limit(1);
+      if (allocation) throw new ApiError(409, "برای این قرارداد تخصیص پرداخت به قسط وجود دارد و بازسازی خودکار مجاز نیست.");
+    }
 
     const items = input.items.map((item, position) => ({
       contractId, title: item.title?.trim() || `اصلاحیه ${position + 1}`, quantity: item.quantity, unitPrice: item.unitPrice, position,
@@ -140,8 +152,18 @@ export async function applyContractAmendment(
     }));
     await tx.delete(studioContractItems).where(eq(studioContractItems.contractId, contractId));
     await tx.insert(studioContractItems).values(items);
+    if (installments.length || schedule.length) {
+      await tx.delete(studioInstallments).where(eq(studioInstallments.contractId, contractId));
+      if (schedule.length) {
+        await tx.insert(studioInstallments).values(schedule.map((item, position) => ({
+          contractId, title: item.title, amount: item.amount, dueDate: new Date(item.dueDate), position,
+          createdAt: new Date(), updatedAt: new Date(),
+        })));
+      }
+    }
     await tx.update(studioContracts).set({
-      totalAmount: preview.total, discountAmount: input.discountAmount, depositAmount: input.expectedDeposit, updatedAt: new Date(),
+      totalAmount: preview.total, discountAmount: input.discountAmount, depositAmount: input.expectedDeposit,
+      installmentsCount: schedule.length || 1, updatedAt: new Date(),
     }).where(eq(studioContracts.id, contractId));
     await tx.update(studioProjects).set({ totalContractValue: preview.total, updatedAt: new Date() })
       .where(eq(studioProjects.id, row.contract.studioProjectId));
@@ -153,10 +175,11 @@ export async function applyContractAmendment(
     const details = {
       requestKey: input.requestKey, reason: input.reason.trim(), previous: row.contract.totalAmount, next: preview.total,
       received: preview.received, outstanding: preview.outstanding, credit: preview.credit, invoiceId: row.invoice.id,
+      installmentCount: schedule.length,
     };
     await logAuditEvent("ATELIER_CONTRACT_AMENDED", "studio_contract", contractId, details, {
       userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName,
     }, tx);
-    return { idempotent: false, ...preview, invoiceId: row.invoice.id, reason: input.reason.trim() };
+    return { idempotent: false, ...preview, invoiceId: row.invoice.id, installmentCount: schedule.length, reason: input.reason.trim() };
   });
 }
