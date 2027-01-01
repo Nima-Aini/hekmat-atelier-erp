@@ -1016,10 +1016,13 @@ export async function getOfficialContractForPrint(actor: EmployeeContext, contra
     if (!await canAccessPermission(actor, "studio.contract.view", row.projectId ?? undefined)) {
       throw new ApiError(403, "مشاهدهٔ سند رسمی مجاز نیست.");
     }
-    if (!row.serial || !row.snapshot || row.status !== CONTRACT_APPROVED) {
+    if (!row.serial || row.status !== CONTRACT_APPROVED) {
       throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
     }
-    if (!revisionId) return { serial: row.serial, snapshot: row.snapshot, revisionId: null };
+    if (!revisionId) {
+      if (!row.snapshot) throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
+      return { serial: row.serial, snapshot: row.snapshot, revisionId: null };
+    }
     const [revision] = await tx.select({ details: auditLogs.details })
       .from(auditLogs)
       .where(and(
