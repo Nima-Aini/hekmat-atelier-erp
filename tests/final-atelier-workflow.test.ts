@@ -232,7 +232,7 @@ describe("Final Iranian atelier workflow", () => {
       wageSnapshot: "0.00", assignedById: actor.employeeId,
     }).returning();
     const [planningCurrent] = await db.select().from(studioContracts).where(eq(studioContracts.id, planningContract.id));
-    await expect(applyContractAmendment(actor, planningContract.id, proposal(planningCurrent.updatedAt.toISOString())).rejects.toThrow("تخصیص برنامه‌ریزی");
+    await expect(applyContractAmendment(actor, planningContract.id, proposal(planningCurrent.updatedAt.toISOString()))).rejects.toThrow("تخصیص برنامه‌ریزی");
     expect((await db.select().from(studioPlanningPersonnel).where(eq(studioPlanningPersonnel.id, planning.id))).length).toBe(1);
   });
 
