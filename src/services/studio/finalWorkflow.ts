@@ -1875,6 +1875,11 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
       notes: value.notes ?? reservation.notes,
       idempotencyKey: key,
     }, undefined, tx);
+    // A stale or reassigned mobile must never move an existing link to another debtor.
+    // The visit and its financial entries are still inside this transaction.
+    if (reservation.customerId && visit.customerId !== reservation.customerId) {
+      throw new ApiError(409, "شماره تماس با مشتری متصل به رزرو مطابقت ندارد. پرونده را بررسی کنید.", "RESERVATION_CUSTOMER_CHANGED");
+    }
     await logAuditEvent(
       "RESERVATION_CONVERTED_TO_DAILY_VISIT",
       "studio_reservation",

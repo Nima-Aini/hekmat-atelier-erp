@@ -345,6 +345,49 @@ describe("Final Iranian atelier workflow", () => {
     }
   });
 
+  it("combines approved status, service, package, contact and manual selection on the same contract", async () => {
+    const { filters, collectPhones } = await import("../src/services/studio/phoneExport");
+    const pack = "پکیج آزمون " + randomUUID();
+    const criteria = { ids: [contract.customer.id], category: "signed", phone: contract.customer.mobile, service: "عکاسی", pack };
+    const read = async (patch: Record<string, unknown>) => {
+      const result = await collectPhones(filters({ ...criteria, ...patch }), new AbortController().signal);
+      return new Response(result.stream()).text();
+    };
+    const snapshot = await db.execute<{ saved: string | null }>(sql`select package_snapshot::text as saved from studio_contracts where id=${contract.id}`);
+    try {
+      await db.execute(sql`update studio_contracts set package_snapshot=${JSON.stringify({ name: pack })}::jsonb where id=${contract.id}`);
+      expect(await read({})).toBe(contract.customer.mobile);
+      for (const miss of [{ pack: randomUUID() }, { service: randomUUID() }, { ids: [randomUUID()] }, { category: "draft" }]) {
+        expect(await read(miss)).toBe("");
+      }
+    } finally {
+      await db.execute(sql`update studio_contracts set package_snapshot=${snapshot.rows[0].saved}::jsonb where id=${contract.id}`);
+    }
+  });
+
+  it("keeps a linked reservation on its confirmed customer and rolls back a different debtor", async () => {
+    const suffix = Date.now().toString().slice(-7);
+    const person = { name: "آزمون پیوند رزرو", mobile: "0937" + suffix, phone: "02133334444" };
+    const client = await createQuickStudioCustomer(person);
+    const reservation = await saveReservation(actor, {
+      title: "حفظ ارتباط پرونده", date: tomorrow(), customerName: person.name, mobile: person.mobile,
+      customerRevision: { studioId: client.id },
+    });
+    expect(reservation.customerId).toBe(client.customerId);
+    const input = { price: 90000, paidAmount: 0 };
+    const key = "reservation-conversion:" + reservation.id;
+    await expect(convertReservationToDailyVisit(actor, reservation.id, { ...input, mobile: "0938" + suffix }))
+      .rejects.toThrow("شماره تماس با مشتری متصل");
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id))).toHaveLength(1);
+    expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key))).toHaveLength(0);
+    expect(await db.select().from(invoices).where(eq(invoices.requestKey, "atelier-daily_visit:" + key))).toHaveLength(0);
+    const visit = await convertReservationToDailyVisit(actor, reservation.id, input);
+    expect(visit.customerId).toBe(client.customerId);
+    expect((await db.select({ phone: customers.phone }).from(customers)
+      .where(eq(customers.id, client.customerId)))[0].phone).toBe(person.phone);
+    expect((await convertReservationToDailyVisit(actor, reservation.id, input)).id).toBe(visit.id);
+  });
+
   it("uses exact primary identity before pagination even when secondary numbers overlap", async () => {
     const mobile = "0918" + Date.now().toString().slice(-7);
     const input = { name: "پرونده سریع ساختگی", mobile, phone: "۰۲۱-۲۲۲۲۳۳۳۳" };
