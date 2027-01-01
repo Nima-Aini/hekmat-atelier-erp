@@ -24,6 +24,7 @@ import {
 import { db } from "@/db";
 import {
   accounts,
+  auditLogs,
   atelierExpenseSources,
   customers,
   employeeProjectAssignments,
