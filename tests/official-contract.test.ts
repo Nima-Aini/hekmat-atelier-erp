@@ -10,7 +10,7 @@ import { employees, studioProjectTypes, studioInstallments, auditLogs, accounts,
 import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract, correctOfficialPresentation, updateContract } from "@/services/studio/finalWorkflow";
 import { contractCustomerFields } from "@/lib/contractCustomerFields";
 import { officialRange, persianDigits } from "@/lib/officialContract";
-import { renderOfficialContract } from "@/lib/officialContractPrint";
+import { renderOfficialContract, renderOfflineOfficialContract } from "@/lib/officialContractPrint";
 import { toJalaliDate } from "@/lib/dateUtils";
 
 const actor={employeeId:"c1710000-0000-4000-8000-000000000001", employeeName:"مدیر آزمایشی", permissions:new Set(["*"])};
@@ -157,5 +157,22 @@ describe("official Fardis contracts",()=>{
     expect(html).toContain("۰۰۱۷");
     expect(html).toContain("&lt;script&gt;alert(۱)&lt;/script&gt;");
     expect(html.match(/data-field="serial"[^>]+/)?.[0]).not.toContain("contenteditable");
+  });
+
+  it("renders a selected offline revision without editable fields or links and rejects unsupported print data", () => {
+    const snapshot = { templateVersion: "fardis-v1", customerName: "نسخهٔ جدید", customerAddress: "<b>متن ثابت</b>" };
+    const images = ["AA==", "BB=="] as const;
+    const previous = renderOfflineOfficialContract({ ...snapshot, customerName: "نسخهٔ قبلی" }, "0017", images);
+    const selected = renderOfflineOfficialContract(snapshot, "0018", images);
+    expect(previous).toContain("نسخهٔ قبلی");
+    expect(selected).toContain("نسخهٔ جدید");
+    expect(selected).toContain("۰۰۱۸");
+    expect(selected).not.toContain("نسخهٔ قبلی");
+    expect(selected).toContain("&lt;b&gt;متن ثابت&lt;/b&gt;");
+    expect(selected).toContain("connect-src 'none'");
+    expect(selected).not.toMatch(/contenteditable=|<a\b|id="download"/);
+    expect(() => renderOfflineOfficialContract({ ...snapshot, templateVersion: "unknown" }, "0018", images)).toThrow();
+    expect(() => renderOfflineOfficialContract(snapshot, "0018", ['AA="', "BB=="])).toThrow();
+    expect(() => renderOfflineOfficialContract(snapshot, "18", images)).toThrow();
   });
 });
