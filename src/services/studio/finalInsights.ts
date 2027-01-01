@@ -233,15 +233,22 @@ export async function listContractCustomers(
   return directory.map(row => ({ ...row, phone: phones.get(row.customerId) ?? null }));
 }
 
-export async function getFinalCalendar(allowedCoreProjectIds: string[] | null, financeIds?: string[] | null) {
+export async function getFinalCalendar(
+  allowedCoreProjectIds: string[] | null,
+  financeIds?: string[] | null,
+  period?: { start: Date; end: Date },
+) {
   const [contracts, config] = await Promise.all([
-    listContracts("approved", allowedCoreProjectIds, true),
+    listContracts("approved", allowedCoreProjectIds, true, { programFrom: period?.start, programTo: period?.end }),
     getAtelierConfig(),
   ]);
   const days = new Map<string, ContractRecord[]>();
   for (const contract of contracts) {
     const key = dayKey(contract.programDate);
-    if (key) days.set(key, [...(days.get(key) || []), contract]);
+    if (!key) continue;
+    const items = days.get(key);
+    if (items) items.push(contract);
+    else days.set(key, [contract]);
   }
   const calendar = (config.calendar || {}) as Record<string, unknown>;
   return {

@@ -1224,6 +1224,8 @@ async function getContractRecords(ids: string[], client: typeof db | Transaction
 
 export type ContractListFilters = {
   search?: string;
+  programFrom?: Date;
+  programTo?: Date;
   limit?: number;
   offset?: number;
 };
@@ -1254,6 +1256,8 @@ export async function listContracts(
         ? inArray(studioProjects.projectId, allowedCoreProjectIds)
         : sql`false`;
   const conditions = [statusCondition, scopeCondition];
+  if (filters.programFrom) conditions.push(gte(studioContracts.programDate, filters.programFrom));
+  if (filters.programTo) conditions.push(lt(studioContracts.programDate, filters.programTo));
   if (filters.search?.trim()) {
     const term = filters.search.trim();
     conditions.push(or(

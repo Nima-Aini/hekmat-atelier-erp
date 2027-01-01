@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 const state = vi.hoisted(() => ({ actorId: "da000000-0000-4000-8000-000000000001", deniedProject: "", allowed: [] as string[] }));
 vi.mock("@/services/access", async () => {
   const { ApiError } = await import("../src/lib/apiError");
@@ -20,6 +20,8 @@ import { getFinalCalendar, getFinalDashboard } from "../src/services/studio/fina
 import { getAtelierReports } from "../src/services/studio/reports";
 import { getAtelierFinanceCenter } from "../src/services/studio/financeCenter";
 import { parseDashboardRange } from "../src/lib/dashboardRange";
+import { jalaliToGregorian } from "../src/lib/dateUtils";
+import { GET as readCalendar } from "../src/app/api/atelier/calendar/route";
 import { POST as createAccount, PUT as editAccount } from "../src/app/api/accounts/route";
 import { GET as listPayments } from "../src/app/api/payments/route";
 import { GET as listExpenses } from "../src/app/api/expenses/route";
@@ -131,5 +133,34 @@ describe("Production audit regression on disposable database", () => {
     expect(await listContracts(undefined, state.allowed, true)).toHaveLength(301);
     expect((await getFinalDashboard(state.allowed, false, { range, actor })).overview.contractCount).toBe(301);
     expect(await listContracts(undefined, state.allowed)).toHaveLength(1);
+  });
+  it("counts all authorized contracts in a Tehran calendar month and excludes both adjacent months", async () => {
+    const start = jalaliToGregorian({ year: 1410, month: 1, day: 1 });
+    const end = jalaliToGregorian({ year: 1410, month: 2, day: 1 });
+    const rows = [
+      ...Array.from({ length: 1000 }, (_, index) => ({
+        id: randomUUID(), studioProjectId: a.project.id,
+        programDate: index === 0 ? start : new Date(+end - 1),
+      })),
+      { id: randomUUID(), studioProjectId: a.project.id, programDate: new Date(+start - 1) },
+      { id: randomUUID(), studioProjectId: a.project.id, programDate: end },
+      { id: randomUUID(), studioProjectId: b.project.id, programDate: start },
+    ];
+    await db.insert(studioContracts).values(rows.map(row => ({
+      ...row, contractNumber: `AUDIT-CALENDAR-${row.id}`, projectTypeId: a.projectTypeId!,
+      deliveryCommitmentDate: row.programDate, status: "signed",
+    })));
+    try {
+      const request = (query: string) => new Request(`http://localhost/api/atelier/calendar?${query}`);
+      const response = await readCalendar(request("year=1410&month=1"));
+      expect(response.status).toBe(200);
+      const { calendar } = await response.json() as { calendar: Awaited<ReturnType<typeof getFinalCalendar>> };
+      expect(calendar.days.map(day => day.count).sort((a, b) => a - b)).toEqual([1, 999]);
+      expect(new Set(calendar.days.flatMap(day => day.contracts.map(row => row.id))))
+        .toEqual(new Set(rows.slice(0, 1000).map(row => row.id)));
+      expect((await readCalendar(request("year=1410&month=13"))).status).toBe(400);
+    } finally {
+      await db.delete(studioContracts).where(inArray(studioContracts.id, rows.map(row => row.id)));
+    }
   });
 });
