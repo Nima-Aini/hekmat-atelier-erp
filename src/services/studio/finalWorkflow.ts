@@ -1002,6 +1002,47 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
   });
 }
 
+export async function listOfficialContractRevisions(actor: EmployeeContext, contractId: string) {
+  assertUuid(contractId);
+  return db.transaction(async tx => {
+    const [row] = await tx.select({ id: studioContracts.id, serial: studioContracts.officialSerial, snapshot: studioContracts.officialSnapshot, status: studioContracts.status, projectId: studioProjects.coreProjectId })
+      .from(studioContracts)
+      .innerJoin(studioProjects, eq(studioProjects.id, studioContracts.studioProjectId))
+      .where(eq(studioContracts.id, contractId))
+      .limit(1);
+    if (!row) throw new ApiError(404, "قرارداد یافت نشد.");
+    if (!await canAccessPermission(actor, "studio.contract.view", row.projectId ?? undefined)) {
+      throw new ApiError(403, "مشاهدهٔ تاریخچهٔ سند رسمی مجاز نیست.");
+    }
+    const revisions = await tx.select({
+      id: auditLogs.id,
+      createdAt: auditLogs.createdAt,
+      actorEmployeeId: auditLogs.actorEmployeeId,
+      userName: auditLogs.userName,
+      details: auditLogs.details,
+    }).from(auditLogs)
+      .where(and(
+        eq(auditLogs.entityType, "studio_contract"),
+        eq(auditLogs.entityId, contractId),
+        eq(auditLogs.action, "ATELIER_OFFICIAL_PRESENTATION_CORRECTED"),
+      ))
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id));
+    return {
+      contractId: row.id,
+      serial: row.serial,
+      status: row.status,
+      currentSnapshot: row.snapshot,
+      revisions: revisions.map(revision => ({
+        id: revision.id,
+        createdAt: revision.createdAt,
+        actorEmployeeId: revision.actorEmployeeId,
+        userName: revision.userName,
+        details: revision.details,
+      })),
+    };
+  });
+}
+
 export async function changeOfficialContractSerial(actor: EmployeeContext, contractId: string, value: unknown, reason: unknown) {
   assertUuid(contractId);
   const note = cleanText(reason, "دلیل تغییر شماره", true, 250);
