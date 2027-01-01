@@ -3,7 +3,7 @@ import { getScopedProjectIds, requirePermission } from "@/services/access";
 import { apiError } from "@/lib/apiError";
 import {
   listStudioCustomers,
-  createStudioCustomer,
+  createQuickStudioCustomer,
 } from "@/services/studio/customerService";
 
 export async function GET(req: NextRequest) {
@@ -19,6 +19,7 @@ export async function GET(req: NextRequest) {
 
     const result = await listStudioCustomers({
       search,
+      exactMobile: searchParams.get("exactMobile") === "1" ? (search ?? "") : undefined,
       customerType,
       vipLevel,
       page,
@@ -37,7 +38,7 @@ export async function POST(req: NextRequest) {
     await requirePermission("studio.customers.create");
     const body = await req.json();
 
-    const created = await createStudioCustomer(body);
+    const created = await createQuickStudioCustomer(body);
     return NextResponse.json({ success: true, customer: created }, { status: 201 });
   } catch (error) {
     return apiError(error, "ثبت پرونده مشتری آتلیه");

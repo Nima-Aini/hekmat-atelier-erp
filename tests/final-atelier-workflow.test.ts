@@ -1,3 +1,4 @@
+import { createQuickStudioCustomer, listStudioCustomers, updateStudioCustomer } from "../src/services/studio/customerService";
 import { contractCustomerFields } from "../src/lib/contractCustomerFields";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
@@ -341,6 +342,52 @@ describe("Final Iranian atelier workflow", () => {
       }
     } finally {
       await setStatus("signed");
+    }
+  });
+
+  it("uses exact primary identity before pagination even when secondary numbers overlap", async () => {
+    const mobile = "0918" + Date.now().toString().slice(-7);
+    const input = { name: "پرونده سریع ساختگی", mobile, phone: "۰۲۱-۲۲۲۲۳۳۳۳" };
+    const created = await createQuickStudioCustomer(input);
+    await expect(createQuickStudioCustomer(input)).rejects.toThrow();
+    await createQuickStudioCustomer({ ...input, mobile: "0919" + mobile.slice(4), phone: mobile });
+    const filter = { search: mobile, exactMobile: mobile, pageSize: 1 };
+    const result = await listStudioCustomers(filter);
+    expect(result.customers).toMatchObject([{ id: created.id, phone: "02122223333" }]);
+    expect((await listStudioCustomers({ ...filter, allowedCoreProjectIds: [] })).customers).toEqual([]);
+  });
+
+  it("normalizes secondary contacts and preserves them while hidden or omitted", async () => {
+    const config = await getAtelierConfig();
+    const id = contract.customer.studioCustomerId;
+    const current = async () => (await db.select({ phone: customers.phone }).from(customers)
+      .where(eq(customers.id, contract.customer.id)))[0].phone;
+    const previous = await current();
+    const configure = (visible: boolean, required: boolean) => saveAtelierConfig(actor, {
+      ...config, contract: { ...(config.contract as object), customerFields: contractCustomerFields(config)
+        .map(field => field.key === "phone" ? { ...field, visible, required } : field) },
+    });
+    const row = async () => (await listContractCustomers(null, false, [], [], "directory")).find(client => client.id === id);
+    try {
+      await updateStudioCustomer(id, { profileChanges: { phone: "۰۲۱-۲۲۲۲۳۳۳۳" } });
+      expect(await row()).toMatchObject({ phone: "02122223333" });
+      await expect(updateStudioCustomer(id, { phone: "bad" })).rejects.toThrow();
+      await configure(true, true);
+      await expect(updateStudioCustomer(id, { profileChanges: { phone: " " } })).rejects.toThrow();
+      await configure(false, false);
+      await expect(createQuickStudioCustomer({ name: "مخفی", mobile: "09123335555", phone: "02122223333" })).rejects.toThrow();
+      expect(await row()).toBeDefined();
+      expect(await row()).not.toHaveProperty("phone");
+      await expect(updateStudioCustomer(id, { phone: null })).rejects.toThrow();
+      await expect(updateStudioCustomer(id, { profileChanges: { phone: "" } })).rejects.toThrow();
+      await updateStudioCustomer(id, { profileChanges: {} });
+      expect(await current()).toBe("02122223333");
+      await configure(true, false);
+      await updateStudioCustomer(id, { profileChanges: { phone: "" } });
+      expect(await current()).toBeNull();
+    } finally {
+      await saveAtelierConfig(actor, config);
+      await db.update(customers).set({ phone: previous }).where(eq(customers.id, contract.customer.id));
     }
   });
 

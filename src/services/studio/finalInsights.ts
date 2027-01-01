@@ -1,7 +1,8 @@
 import { toBusinessGregorianDateString, toJalaliDate } from "@/lib/dateUtils";
 import { db } from "@/db";
-import { studioNotifications, studioNotificationReads } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
+import { contractCustomerFields } from "@/lib/contractCustomerFields";
+import { customers, studioNotifications, studioNotificationReads } from "@/db/schema";
+import { desc, eq, inArray } from "drizzle-orm";
 import { ApiError, assertUuid } from "@/lib/apiError";
 import type { EmployeeContext } from "@/services/access";
 import { canAccessPermission } from "@/services/access";
@@ -215,7 +216,21 @@ export async function listContractCustomers(
     }
     grouped.set(current.id, current);
   }
-  return [...grouped.values()].map(({ hasFinance, ...customer }) => hasFinance ? customer : { ...customer, total: null, remaining: null });
+  const directory = [...grouped.values()].map(({ hasFinance, ...customer }) =>
+    hasFinance ? customer : { ...customer, total: null, remaining: null });
+  if (scope !== "directory" || !directory.length ||
+      !contractCustomerFields(await getAtelierConfig()).some(field => field.key === "phone" && field.visible)) {
+    return directory;
+  }
+  // Only resolve current, visible contacts for customers already in project scope.
+  const phones = new Map<string, string | null>();
+  for (let offset = 0; offset < directory.length; offset += 1000) {
+    const ids = directory.slice(offset, offset + 1000).map(row => row.customerId);
+    const contacts = await db.select({ id: customers.id, phone: customers.phone })
+      .from(customers).where(inArray(customers.id, ids));
+    for (const contact of contacts) phones.set(contact.id, contact.phone);
+  }
+  return directory.map(row => ({ ...row, phone: phones.get(row.customerId) ?? null }));
 }
 
 export async function getFinalCalendar(allowedCoreProjectIds: string[] | null, financeIds?: string[] | null) {

@@ -817,6 +817,7 @@ try {
  await viewDraftCustomer.click();
  await page.waitForURL(`${base}/customers/${body.contract.customer.studioCustomerId}`);
  await page.getByRole("button", { name: "ویرایش اطلاعات مشتری", exact: true }).click();
+ await page.getByLabel("شماره تماس دوم", { exact: true }).fill("۰۲۱-۲۲۲۲۳۳۳۳");
  await page.getByLabel("ایمیل", { exact: true }).fill("ux-customer@example.com");
  await page.getByLabel("یادداشت مشتری", { exact: true }).fill("یادداشت پرونده");
  await page.getByLabel("یادداشت آتلیه", { exact: true }).fill("یادداشت داخلی");
@@ -829,6 +830,15 @@ try {
  }
 
  const customerId = new URL(page.url()).pathname.split("/").at(-1);
+ await page.goto(`${base}/customers`);
+ await viewDraftCustomer.waitFor({ state: "visible" });
+ await page.getByText("02122223333", { exact: true }).waitFor();
+ const directoryLookup = page.getByPlaceholder("جستجوی نام یا شماره تماس", { exact: true });
+ await directoryLookup.fill("۰۲۱-۲۲۲۲۳۳۳۴");
+ await viewDraftCustomer.waitFor({ state: "hidden" });
+ await directoryLookup.fill("۰۲۱-۲۲۲۲۳۳۳۳");
+ await viewDraftCustomer.click();
+ await page.waitForURL(`${base}/customers/${customerId}`);
  const ai = (action, data) => page.request.post(`${base}/api/ai`, { data: { action, ...data } });
  const propose = city => ai("prepare_operation", { operation: "customer_update", parameters: { targetId: customerId, input: { city } } });
  const customerCity = async () => (await (await page.request.get(`${base}/api/atelier/customers/${customerId}`)).json()).profile.customer.city;

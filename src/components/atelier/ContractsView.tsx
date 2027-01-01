@@ -463,7 +463,7 @@ function ContractForm({
     const version = ++lookupVersion.current;
     setLookupBusy(true);
     try {
-      const search = new URLSearchParams({ search: requestedMobile, pageSize: "20" });
+      const search = new URLSearchParams({ search: requestedMobile, exactMobile: "1", pageSize: "2" });
       const listing = await fetch(`/api/studio/customers?${search}`, { cache: "no-store" });
       const candidates = await listing.json();
       if (!listing.ok || !candidates.success) throw new Error(candidates.error || "جستجوی پرونده ممکن نشد.");

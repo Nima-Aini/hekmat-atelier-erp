@@ -1,4 +1,5 @@
 import { contractCustomerFields, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
+import { toLatinDigits } from "@/lib/dateUtils";
 import crypto from "node:crypto";
 import type { Transaction } from "@/services/product";
 import { db } from "@/db";
@@ -71,6 +72,7 @@ export interface ListStudioCustomerFilter {
   pageSize?: number;
   allowedCoreProjectIds?: string[] | null;
   normalizeSearch?: boolean;
+  exactMobile?: string;
 }
 
 export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
@@ -93,7 +95,10 @@ export async function listStudioCustomers(filter: ListStudioCustomerFilter) {
     conditions.push(eq(studioCustomers.vipLevel, filter.vipLevel));
   }
 
-  if (filter.search && filter.search.trim()) {
+  if (filter.exactMobile !== undefined) {
+    if (!/^09\d{9}$/.test(filter.exactMobile)) throw new ApiError(422, "شماره تماس اول معتبر نیست.");
+    conditions.push(eq(customers.mobile, filter.exactMobile));
+  } else if (filter.search && filter.search.trim()) {
     const pattern = `%${filter.search.trim()}%`;
     if (filter.normalizeSearch) {
       const phrase = filter.search.trim();
@@ -249,6 +254,16 @@ export async function assistantCustomerContact(raw: unknown, tx?: Transaction) {
   throw new ApiError(422, "شماره تماس دوم معتبر نیست.");
 }
 
+export async function createQuickStudioCustomer(input: CreateStudioCustomerInput) {
+  return db.transaction(async tx => {
+    if (!input || typeof input.name !== "string" || typeof input.mobile !== "string") {
+      throw new ApiError(422, "نام و شماره تماس اول الزامی است.");
+    }
+    const contact = await assistantCustomerContact(input.phone, tx);
+    return createStudioCustomer({ ...input, mobile: toLatinDigits(input.mobile), phone: contact?.phone ?? null }, tx, false, true);
+  });
+}
+
 export async function createStudioCustomer(input: CreateStudioCustomerInput, transaction?: Transaction, reuseExisting = false, requireNew = false) {
   if (!input.name || !input.name.trim()) {
     throw new ApiError(400, "نام مشتری الزامی است.");
@@ -381,13 +396,16 @@ export async function updateStudioCustomer(id: string, input: UpdateStudioCustom
       throw new ApiError(409, "پرونده پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه‌ای بگیرید.", "CUSTOMER_REVISION_CHANGED");
     }
 
+    const needsFields = input.profileChanges !== undefined || input.phone !== undefined;
+    const [settings] = needsFields
+      ? await tx.select({ config: systemSettings.atelierConfig }).from(systemSettings)
+          .where(eq(systemSettings.id, "main_config")).limit(1).for("share")
+      : [];
+    const fields = needsFields ? contractCustomerFields(settings?.config).filter(field => field.visible) : [];
     let customPatch: Record<string, string | boolean> | undefined;
     if (input.profileChanges !== undefined) {
       const patch = input.profileChanges;
       if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new ApiError(400, "تغییرات پرونده معتبر نیست.");
-      const [settings] = await tx.select({ config: systemSettings.atelierConfig }).from(systemSettings)
-        .where(eq(systemSettings.id, "main_config")).limit(1);
-      const fields = contractCustomerFields(settings?.config).filter(field => field.visible);
       const changes: Record<string, unknown> = {};
       for (const [key, raw] of Object.entries(patch)) {
         const field = fields.find(item => item.key === key);
@@ -424,7 +442,17 @@ export async function updateStudioCustomer(id: string, input: UpdateStudioCustom
       baseCustUpdate.mobile = cleanMobile;
     }
 
-    for (const key of ["phone", "address", "storeName", "city", "region", "postalCode"] as const) {
+    if (input.phone !== undefined) {
+      const field = fields.find(item => item.key === "phone");
+      if (!field) throw new ApiError(409, "شماره تماس دوم در تنظیمات فعال نیست.");
+      try {
+        const phone = normalizeCustomCustomerValue(field, input.phone);
+        if (phone === null && field.required) throw new Error(`«${field.label}» الزامی است.`);
+        if (typeof phone === "boolean") throw new Error("شماره تماس دوم معتبر نیست.");
+        baseCustUpdate.phone = phone;
+      } catch (error) { throw new ApiError(422, (error as Error).message); }
+    }
+    for (const key of ["address", "storeName", "city", "region", "postalCode"] as const) {
       if (input[key] !== undefined) baseCustUpdate[key] = optionalText(input[key]);
     }
     if (input.email !== undefined) {

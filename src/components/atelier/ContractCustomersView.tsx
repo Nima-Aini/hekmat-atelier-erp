@@ -4,7 +4,7 @@ import { useUrlState } from "@/lib/useUrlState";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Edit3, Eye, Search, UsersRound } from "lucide-react";
 import { financialCustomerField, customerOptionLabels, isCustomCustomerField } from "@/lib/contractCustomerFields";
-import { parseJalaliString, toJalaliDate } from "@/lib/dateUtils";
+import { toLatinDigits, parseJalaliString, toJalaliDate } from "@/lib/dateUtils";
 import { CustomerPhoneExport } from "./CustomerPhoneExport";
 import { AtelierModal } from "./AtelierModal";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
@@ -47,10 +47,14 @@ export function ContractCustomersView({ customerId = null, onViewCustomer, onNav
       .finally(() => setLoading(false));
   }, []);
   useEffect(() => { if (!customerId) load(); }, [customerId, load]);
+  const term = toLatinDigits(query.trim());
+  const digits = term.replace(/[()\s-]/g, "");
   const rows = useMemo(
     () =>
       customers
-        .filter((row) => `${row.name} ${row.mobile}`.includes(query))
+        .filter(row => toLatinDigits(`${row.name} ${row.mobile}`).includes(term) ||
+          (/^\+?\d+$/.test(digits) && [row.mobile, row.phone].some(value =>
+            toLatinDigits(value ?? "").replace(/[()\s-]/g, "").includes(digits))))
         .sort((a, b) =>
           sort === "newest"
             ? +new Date(b.lastContract) - +new Date(a.lastContract)
@@ -69,7 +73,7 @@ export function ContractCustomersView({ customerId = null, onViewCustomer, onNav
                         ? new Date(b.nextProgram)
                         : new Date(8640000000000000)),
         ),
-    [customers, query, sort],
+    [customers, term, digits, sort],
   );
   if (customerId) return <>
     <CustomerProfileView id={customerId} revision={revision} onBack={() => onViewCustomer(null)} onNavigate={onNavigate} onEdit={profile => setEditing({ id: profile.studio.id, name: profile.name, mobile: profile.mobile, profile })} />
@@ -130,7 +134,7 @@ export function ContractCustomersView({ customerId = null, onViewCustomer, onNav
                 <span>
                   <strong className="block text-sm">{customer.name}</strong>
                   <span className="text-xs text-zinc-500" dir="ltr">
-                    {customer.mobile}
+                    {customer.mobile}{customer.phone && <span className="block" dir="ltr">{customer.phone}</span>}
                   </span>
                 </span>
               </div>
