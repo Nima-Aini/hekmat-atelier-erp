@@ -1006,7 +1006,7 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
 export async function listOfficialContractRevisions(actor: EmployeeContext, contractId: string) {
   assertUuid(contractId);
   return db.transaction(async tx => {
-    const [row] = await tx.select({ id: studioContracts.id, serial: studioContracts.officialSerial, snapshot: studioContracts.officialSnapshot, status: studioContracts.status, projectId: studioProjects.coreProjectId })
+    const [row] = await tx.select({ id: studioContracts.id, serial: studioContracts.officialSerial, snapshot: studioContracts.officialSnapshot, status: studioContracts.status, projectId: studioProjects.projectId })
       .from(studioContracts)
       .innerJoin(studioProjects, eq(studioProjects.id, studioContracts.studioProjectId))
       .where(eq(studioContracts.id, contractId))
