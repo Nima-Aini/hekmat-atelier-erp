@@ -12,7 +12,7 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       canExportPhones: canExportPhones(actor),
-      customers: await listContractCustomers(await getScopedProjectIds(["studio.customers.view", "studio.view"]), includeFinance, includeFinance ? await getScopedProjectIds(["studio.finance.view"]) : [], editableProjectIds),
+      customers: await listContractCustomers(await getScopedProjectIds(["studio.customers.view", "studio.view"]), includeFinance, includeFinance ? await getScopedProjectIds(["studio.finance.view"]) : [], editableProjectIds, "directory"),
     });
   } catch (error) {
     return apiError(error, "دریافت مشتریان قراردادها");

@@ -344,6 +344,24 @@ describe("Final Iranian atelier workflow", () => {
     }
   });
 
+  it("keeps draft customers in the directory alongside active customers, respecting project scope", async () => {
+    const directory = async (projects: string[] | null) =>
+      (await listContractCustomers(projects, false, [], [], "directory"))
+        .find(client => client.id === contract.customer.studioCustomerId);
+    const setStatus = (status: string) => db.update(studioContracts).set({ status }).where(eq(studioContracts.id, contract.id));
+    try {
+      for (const status of ["draft", "signed", "in_progress", "completed"]) {
+        await setStatus(status);
+        expect(await directory(null), status).toMatchObject({ name: contract.customer.name, total: null, remaining: null, canEdit: false });
+        expect(await directory([]), status).toBeUndefined();
+      }
+      await setStatus("cancelled");
+      expect(await directory(null)).toBeUndefined();
+    } finally {
+      await setStatus("signed");
+    }
+  });
+
   it("lists customers from signed, running and completed contracts only", async () => {
     const setStatus = (status: string) => db.update(studioContracts).set({ status }).where(eq(studioContracts.id, contract.id));
     try {

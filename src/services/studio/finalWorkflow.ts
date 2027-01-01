@@ -1116,7 +1116,7 @@ export type ContractListFilters = {
 };
 
 export async function listContracts(
-  status?: "pending" | "approved" | "active",
+  status?: "pending" | "approved" | "active" | "directory",
   allowedCoreProjectIds: string[] | null = null,
   reporting = false,
   filters: ContractListFilters = {},
@@ -1128,7 +1128,9 @@ export async function listContracts(
         ? eq(studioContracts.status, CONTRACT_APPROVED)
         : status === "active"
           ? inArray(studioContracts.status, [CONTRACT_APPROVED, "in_progress", "completed"])
-          : reporting ? undefined : inArray(studioContracts.status, [
+          : status === "directory"
+            ? inArray(studioContracts.status, [CONTRACT_PENDING, CONTRACT_APPROVED, "in_progress", "completed"])
+            : reporting ? undefined : inArray(studioContracts.status, [
               CONTRACT_PENDING,
               CONTRACT_APPROVED,
             ]);

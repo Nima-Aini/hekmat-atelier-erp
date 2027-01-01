@@ -799,9 +799,23 @@ try {
    assert.equal(file.suggestedFilename(),"group-send.txt");
    const {readFile} = await import("node:fs/promises");
    assert.deepEqual(await readFile(await file.path()),Buffer.from("09120000666","ascii"));
-   await page.reload();
+   assert.equal(body.contract.status, "draft");
+   const [directoryResponse] = await Promise.all([
+     page.waitForResponse(r => new URL(r.url()).pathname === "/api/atelier/customers" && r.request().method() === "GET"),
+     page.reload(),
+   ]);
+   assert.equal(directoryResponse.status(), 200);
+   const directory = await directoryResponse.json();
+   assert.equal(directory.success, true);
+   const matches = directory.customers.filter(row => row.id === body.contract.customer.studioCustomerId);
+   assert.equal(matches.length, 1, "Draft customer missing or duplicated after TXT download");
+   assert.equal(matches[0].name, "تست مرورگر");
+   assert.equal(matches[0].mobile, "09120000666");
  }
- await page.getByRole("button", { name: "مشاهده مشتری تست مرورگر", exact: true }).click();
+ const viewDraftCustomer = page.getByRole("button", { name: "مشاهده مشتری تست مرورگر", exact: true });
+ await viewDraftCustomer.waitFor({ state: "visible" });
+ await viewDraftCustomer.click();
+ await page.waitForURL(`${base}/customers/${body.contract.customer.studioCustomerId}`);
  await page.getByRole("button", { name: "ویرایش اطلاعات مشتری", exact: true }).click();
  await page.getByLabel("ایمیل", { exact: true }).fill("ux-customer@example.com");
  await page.getByLabel("یادداشت مشتری", { exact: true }).fill("یادداشت پرونده");

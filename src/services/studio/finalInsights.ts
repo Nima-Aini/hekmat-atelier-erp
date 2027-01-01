@@ -161,8 +161,9 @@ export async function listContractCustomers(
   includeFinance = true,
   financeProjectIds: string[] | null = null,
   editableProjectIds?: string[] | null,
+  scope: "active" | "directory" = "active",
 ) {
-  const contracts = await listContracts("active", allowedCoreProjectIds);
+  const contracts = await listContracts(scope, allowedCoreProjectIds);
   const grouped = new Map<
     string,
     {
