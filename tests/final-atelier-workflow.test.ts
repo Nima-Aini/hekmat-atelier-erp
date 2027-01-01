@@ -16,7 +16,7 @@ import {
   getAtelierConfig, saveAtelierConfig, addRentalRequirement, approveContract, assignEquipmentToItem, assignPersonnelToItem,
   completeReservation, convertReservationToDailyVisit, createPendingContract, getPlanning, listDailyVisits, listReservations,
   markRentalAsRented, saveDailyVisit, saveReservation, saveProjectType, getContractById, updateContract, updatePersonnelAssignment, deletePersonnelAssignment,
-  updateEquipmentAssignment, deleteEquipmentAssignment,
+  updateEquipmentAssignment, deleteEquipmentAssignment, listOfficialContractRevisions,
 } from "../src/services/studio/finalWorkflow";
 import { getFinalCalendar, getFinalDashboard, getFinalNotifications, listContractCustomers, setNotificationArchived } from "../src/services/studio/finalInsights";
 import { createOfficialRevision } from "../src/services/studio/officialContract";
@@ -611,6 +611,28 @@ describe("Final Iranian atelier workflow", () => {
     const dateKey = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(contract.programDate));
     expect(calendar.days.find((day) => day.date === dateKey)?.contracts.some((row) => row.id === contract.id)).toBe(true);
     expect(calendar.thresholds).toMatchObject({ light: 1, medium: 2, heavy: 3 });
+  });
+
+
+  it("lists official correction history read-only in newest-first order", async () => {
+    await db.insert(auditLogs).values([
+      {
+        entityType: "studio_contract", entityId: contract.id, action: "ATELIER_OFFICIAL_PRESENTATION_CORRECTED",
+        details: { schema: "atelier-official-revision-v1", serial: contract.officialSerial, previousSnapshot: { studioName: "قدیم" }, nextSnapshot: { studioName: "میانی" }, changedFields: ["studioName"] },
+        createdAt: new Date("2027-01-01T10:00:00.000Z"),
+      },
+      {
+        entityType: "studio_contract", entityId: contract.id, action: "ATELIER_OFFICIAL_PRESENTATION_CORRECTED",
+        details: { schema: "atelier-official-revision-v1", serial: contract.officialSerial, previousSnapshot: { studioName: "میانی" }, nextSnapshot: { studioName: "جدید" }, changedFields: ["studioName"] },
+        createdAt: new Date("2027-01-01T11:00:00.000Z"),
+      },
+    ]);
+    const history = await listOfficialContractRevisions(actor, contract.id);
+    expect(history.contractId).toBe(contract.id);
+    expect(history.revisions).toHaveLength(2);
+    expect(history.revisions[0].details).toMatchObject({ nextSnapshot: { studioName: "جدید" } });
+    expect(history.revisions[1].details).toMatchObject({ nextSnapshot: { studioName: "میانی" } });
+    expect(history.currentSnapshot).toEqual(contract.officialSnapshot);
   });
 
   it("keeps the exact Persian menu order and one responsive left-side navigation", () => {
