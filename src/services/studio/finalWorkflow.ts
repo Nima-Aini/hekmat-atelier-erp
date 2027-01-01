@@ -1016,11 +1016,11 @@ export async function getOfficialContractForPrint(actor: EmployeeContext, contra
     if (!await canAccessPermission(actor, "studio.contract.view", row.projectId ?? undefined)) {
       throw new ApiError(403, "مشاهدهٔ سند رسمی مجاز نیست.");
     }
-    if (!row.serial || row.status !== CONTRACT_APPROVED) {
+    if (row.status !== CONTRACT_APPROVED) {
       throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
     }
     if (!revisionId) {
-      if (!row.snapshot) throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
+      if (!row.serial || !row.snapshot) throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
       return { serial: row.serial, snapshot: row.snapshot, revisionId: null };
     }
     const [revision] = await tx.select({ details: auditLogs.details })
@@ -1037,7 +1037,9 @@ export async function getOfficialContractForPrint(actor: EmployeeContext, contra
     if (details.schema !== "atelier-official-revision-v1" || !Object.keys(selected).length) {
       throw new ApiError(404, "نسخهٔ رسمی انتخاب‌شده یافت نشد.");
     }
-    return { serial: row.serial, snapshot: selected, revisionId };
+    const serial = typeof details.serial === "string" && details.serial ? details.serial : row.serial;
+    if (!serial) throw new ApiError(409, "شمارهٔ نسخهٔ رسمی در تاریخچه موجود نیست.");
+    return { serial, snapshot: selected, revisionId };
   });
 }
 
