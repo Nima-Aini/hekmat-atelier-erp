@@ -1084,6 +1084,29 @@ export async function listOfficialContractRevisions(actor: EmployeeContext, cont
   });
 }
 
+export async function listOfficialContractArchive(actor: EmployeeContext, contractId: string) {
+  const history = await listOfficialContractRevisions(actor, contractId);
+  const revisions = history.revisions
+    .filter(revision => recordOf(revision.details).schema === "atelier-official-revision-v1")
+    .map(revision => {
+      const details = recordOf(revision.details);
+      return {
+        revisionId: revision.id,
+        createdAt: revision.createdAt,
+        serial: typeof details.serial === "string" && details.serial ? details.serial : history.serial,
+        snapshot: recordOf(details.nextSnapshot),
+        source: "audit" as const,
+      };
+    });
+  return {
+    contractId: history.contractId,
+    serial: history.serial,
+    status: history.status,
+    current: { revisionId: null, snapshot: history.currentSnapshot, source: "current" as const },
+    revisions,
+  };
+}
+
 export async function changeOfficialContractSerial(actor: EmployeeContext, contractId: string, value: unknown, reason: unknown) {
   assertUuid(contractId);
   const note = cleanText(reason, "دلیل تغییر شماره", true, 250);

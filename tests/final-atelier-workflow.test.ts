@@ -16,7 +16,8 @@ import {
   getAtelierConfig, saveAtelierConfig, addRentalRequirement, approveContract, assignEquipmentToItem, assignPersonnelToItem,
   completeReservation, convertReservationToDailyVisit, createPendingContract, getPlanning, listDailyVisits, listReservations,
   markRentalAsRented, saveDailyVisit, saveReservation, saveProjectType, getContractById, updateContract, updatePersonnelAssignment, deletePersonnelAssignment,
-  updateEquipmentAssignment, deleteEquipmentAssignment, listOfficialContractRevisions, getOfficialContractForPrint,
+  updateEquipmentAssignment, deleteEquipmentAssignment, listOfficialContractRevisions,
+  listOfficialContractArchive, getOfficialContractForPrint,
 } from "../src/services/studio/finalWorkflow";
 import { getFinalCalendar, getFinalDashboard, getFinalNotifications, listContractCustomers, setNotificationArchived } from "../src/services/studio/finalInsights";
 import { createOfficialRevision } from "../src/services/studio/officialContract";
@@ -642,6 +643,13 @@ describe("Final Iranian atelier workflow", () => {
     const after = await db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.entityId, contract.id));
     expect(again.snapshot).toMatchObject({ studioName: "میانی" });
     expect(after.map(row => row.id)).toEqual(before.map(row => row.id));
+
+    const archive = await listOfficialContractArchive(actor, contract.id);
+    expect(archive.current.snapshot).toEqual(contract.officialSnapshot);
+    expect(archive.revisions).toHaveLength(2);
+    expect(archive.revisions[0]).toMatchObject({ serial: "0101", snapshot: { studioName: "جدید" }, source: "audit" });
+    const archiveAfter = await db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.entityId, contract.id));
+    expect(archiveAfter.map(row => row.id)).toEqual(before.map(row => row.id));
   });
 
   it("keeps the exact Persian menu order and one responsive left-side navigation", () => {
