@@ -7,7 +7,7 @@
 
 ## وضعیت معتبر ادامهٔ کار
 
-آخرین ایستگاه ثبت‌شده، آزمون توقف امن تبدیل رزرو در کد `45ac7e181a5123a045711301f696933083d9f489` است. جزئیات و گام بعد در یادداشت ۲ ژانویهٔ ۲۰۲۷ انتهای این سند آمده‌اند.
+آخرین ایستگاه ثبت‌شده، آماده‌سازی آزمون چرخش Gemini در کد `990a393ab792c1c691976a423d73e38477bcd5ec` است. جزئیات و گام بعد در یادداشت ۲ ژانویهٔ ۲۰۲۷ انتهای این سند آمده‌اند.
 
 ۱ ژانویهٔ ۲۰۲۷ • [PR #41](https://github.com/Nima-Aini/hekmat-atelier-erp/pull/41) پیش‌نویس است. این جمع‌بندی بر یادداشت‌های قدیمی انتظار برای CI اولویت دارد.
 
@@ -373,3 +373,12 @@ CI همان SHA در UTC و Asia/Tehran، typecheck، lint، secrets scan، npm 
 در اجرای اول آزمون قدیمی گزارش مغایرت در PGlite شکست خورد، چون بازگشت اجرای خامِ SQL بدون پارامتر شکل متفاوتی داشت. گزارش با تراکنش صریح فقط‌خواندنی سازگار شد. هر ۳۱ آزمون محلی جریان آتلیه، typecheck، lint فایل‌های تغییرکرده و بررسی Git موفق شدند. گردش‌های SHA قبل `a64ffff1bbfaf7e927aab54229830307db8a0b27`: [Atelier UX verification](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53207314241) (in_progress)، [Verify exact head SHA a64ffff1bbfaf7e927aab54229830307db8a0b27](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53207314217) (in_progress)، [HEKMAT offline Windows](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53207314337) (in_progress). CI نسخهٔ جدید جدا بررسی می‌شود.
 
 کنترل تعارض: کد و هر دو سند در یک حرکت fast-forward بدون force از `a64ffff1bbfaf7e927aab54229830307db8a0b27` ثبت شدند. پیوند دائمی و نگهداری رزرو در وضعیت تبدیل‌شده هنوز باز است. مرحلهٔ مستقل بعدی، آزمون چرخش اعتبارنامهٔ ساختگی Gemini در سرویس‌های مجزای CI است. علت اختلال پاسارگاد هنوز به شواهد عملیاتی نیاز دارد.
+
+
+### ۲ ژانویهٔ ۲۰۲۷ • بخش ۸، آزمون چرخش Gemini در دو سرویس مجزا
+
+در SHA کد `990a393ab792c1c691976a423d73e38477bcd5ec` آزمون CI با نشانگر صریح محیط ساختگی، اعتبارنامهٔ موقت را به‌صورت اتمی می‌چرخاند، هر دو سرویس systemd را جداگانه راه‌اندازی دوباره می‌کند و دریافت مقدار جدید در فرایندهای صحیح را بدون چاپ مقدار بررسی می‌کند. مقدار اولیه با نصب اتمی بازگردانده می‌شود و هر دو سرویس دوباره بررسی می‌شوند. مسیر staging این عملیات را اجرا نمی‌کند.
+
+۲ آزمون parser و نشانگر fixture و ۱۶ آزمون محلی مدل و تحویل اعتبارنامه موفق شدند. بررسی نحو، lint و Git موفق بودند. گردش‌های SHA قبل `2db28c968b1196848abf2381d2d6aeb6edec79d3`: [HEKMAT offline Windows](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53207586898) (in_progress)، [Atelier UX verification](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53207586894) (queued)، [Verify exact head SHA 2db28c968b1196848abf2381d2d6aeb6edec79d3](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53207586916) (in_progress). آزمون واقعی systemd در گردش سرور SHA جدید اجرا می‌شود و تا ثبت نتیجه تأییدشده محسوب نمی‌شود. آزمون fixture علت اختلال پاسارگاد یا دسترسی ارائه‌دهندهٔ واقعی را اثبات نمی‌کند.
+
+کنترل تعارض: کد و هر دو سند در یک حرکت fast-forward بدون force از `2db28c968b1196848abf2381d2d6aeb6edec79d3` ثبت شدند. گام مستقل بعدی بخش ۹، استفاده از قالب چاپ مشترک در حالت فقط‌خواندنی آفلاین و آزمون نسخهٔ انتخاب‌شدهٔ ساختگی است. قالب بسته، واردکردن نسخه‌های قدیمی، منابع و چاپ دستی ویندوز همچنان نیازمند آزمون جداگانه‌اند.
