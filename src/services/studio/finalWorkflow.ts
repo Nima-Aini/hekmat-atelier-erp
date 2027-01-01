@@ -986,8 +986,8 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
     }
     if (!changed.length) return { serial: contract.officialSerial };
     const revision = createOfficialRevision({
-      serial: contract.officialSerial,
-      previousSnapshot: contract.officialSnapshot,
+      serial: contract.officialSerial!,
+      previousSnapshot: contract.officialSnapshot!,
       nextSnapshot: snapshot,
       changedFields: changed,
       reason: note,
