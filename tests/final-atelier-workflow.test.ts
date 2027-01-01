@@ -161,6 +161,34 @@ describe("Final Iranian atelier workflow", () => {
     expect(() => amendmentAmounts("1", [], { ...proposal, items: [{ quantity: "0.01", unitPrice: "0.01" }], discountAmount: "0", expectedDeposit: "0" })).toThrow();
   });
 
+  it("applies an approved amendment atomically and idempotently without creating a receipt", async () => {
+    const { applyContractAmendment } = await import("../src/services/studio/contractAmendment");
+    const draft = await createPendingContract(actor, {
+      idempotencyKey: randomUUID(), projectTypeId: typeId, customerName: "اصلاحیه ساختگی",
+      mobile: `0917${Date.now().toString().slice(-7)}`, programDate: tomorrow(),
+      items: [{ title: "خدمت اولیه", quantity: 1, unitPrice: 1_000_000 }],
+      paidAmount: 0,
+    });
+    const approved = await approveContract(actor, draft.id);
+    const [before] = await db.select().from(invoices).where(eq(invoices.id, approved.invoiceId!));
+    const [current] = await db.select().from(studioContracts).where(eq(studioContracts.id, draft.id));
+    const input = {
+      expectedRevision: current.updatedAt.toISOString(), reason: "اصلاح قیمت خدمت ساختگی",
+      requestKey: `amendment-${randomUUID()}`,
+      items: [{ title: "خدمت اصلاح‌شده", quantity: "2.00", unitPrice: "600000.00" }],
+      discountAmount: "200000.00", expectedDeposit: "0.00",
+    };
+    const result = await applyContractAmendment(actor, draft.id, input);
+    expect(result).toMatchObject({ idempotent: false, total: "1000000.00", received: "0.00", outstanding: "1000000.00" });
+    const replay = await applyContractAmendment(actor, draft.id, input);
+    expect(replay.idempotent).toBe(true);
+    const [after] = await db.select().from(invoices).where(eq(invoices.id, approved.invoiceId!));
+    expect(after.paidAmount).toBe(before.paidAmount);
+    expect(after.grandTotal).toBe("1000000.00");
+    expect(after.balanceDue).toBe("1000000.00");
+    expect((await db.select().from(payments).where(eq(payments.invoiceId, approved.invoiceId!))).length).toBe(0);
+  });
+
   it("plans every contract item with wage snapshots and conflict protection", async () => {
     const person = await createStudioPersonnel({ fullName: "عکاس تست نهایی", mobile: `0935${Date.now().toString().slice(-7)}`, personnelType: "temporary_worker", primaryRole: "photographer", status: "active", skills: [{ skillTitle: "عکاسی", skillCategory: "shooting" }] });
     const equipment = await createStudioEquipment({ title: "دوربین تست نهایی", category: "camera", serialNumber: randomUUID(), currentHealthStatus: "healthy", locationType: "in_studio" });
