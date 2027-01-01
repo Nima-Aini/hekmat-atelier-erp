@@ -10,12 +10,18 @@ export function selectKey(source) {
   return match[2];
 }
 
-export function configuredKey() {
+export function selectFixtureKey(source) {
+  if (!/^LEGACY_ONLY_CANARY=isolated\r?$/m.test(source)) throw Error("Disposable credential fixture required");
+  return selectKey(source);
+}
+
+export function configuredKey(fixtureOnly = false) {
   const fd = openSync("/etc/hekmat-atelier-live/legacy.env", constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const s = fstatSync(fd);
     if (!s.isFile() || s.uid !== 0 || (s.mode & 0o777) !== 0o600 || s.nlink !== 1 || s.size > 1048576) throw Error("Unsafe legacy configuration");
-    return selectKey(readFileSync(fd, "utf8"));
+    const source = readFileSync(fd, "utf8");
+    return fixtureOnly ? selectFixtureKey(source) : selectKey(source);
   } finally { closeSync(fd); }
 }
 

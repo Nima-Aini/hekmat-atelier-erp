@@ -280,6 +280,30 @@ if (staging) {
   systemctl(["show", "hekmat-atelier-runtime@1.service", "hekmat-atelier-runtime@2.service", "-p", "CPUUsageNSec", "-p", "MemoryCurrent"], "inherit");
 }
 if (!staging) {
+  const geminiFixture = (...args) => execFileSync("sudo", [
+    process.execPath, "scripts/atelier-gemini-check.mjs", ...args,
+  ], { stdio: "ignore" });
+  const restartTenantRuntimes = () => systemctl(["restart", "hekmat-atelier-runtime@1.service", "hekmat-atelier-runtime@2.service"]);
+  const awaitCredentials = async (...mode) => {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      try { geminiFixture("--runtimes", ...mode); return; }
+      catch { await sleep(1000); }
+    }
+    throw new Error("Tenant processes did not receive the expected fixture credential.");
+  };
+  geminiFixture("--rotate-fixture");
+  try {
+    restartTenantRuntimes();
+    await waitFor("ACTIVE", ids);
+    await awaitCredentials("--rotated-fixture");
+  } finally {
+    geminiFixture("--restore-fixture");
+    restartTenantRuntimes();
+  }
+  await waitFor("ACTIVE", ids);
+  await awaitCredentials();
+  console.log("Both tenant runtimes received the rotated and restored synthetic credentials.");
+
   systemctl(["stop", "hekmat-atelier-operator.socket", "hekmat-atelier-operator.service"]);
   try {
     assert.equal((await request("/platform")).status, 200);
