@@ -619,7 +619,7 @@ describe("Final Iranian atelier workflow", () => {
     await db.insert(auditLogs).values([
       {
         entityType: "studio_contract", entityId: contract.id, action: "ATELIER_OFFICIAL_PRESENTATION_CORRECTED",
-        details: { schema: "atelier-official-revision-v1", serial: contract.officialSerial, previousSnapshot: { studioName: "قدیم" }, nextSnapshot: { studioName: "میانی" }, changedFields: ["studioName"] },
+        details: { schema: "atelier-official-revision-v1", serial: "0101", previousSnapshot: { studioName: "قدیم" }, nextSnapshot: { studioName: "میانی" }, changedFields: ["studioName"] },
         createdAt: new Date("2027-01-01T10:00:00.000Z"),
       },
       {
