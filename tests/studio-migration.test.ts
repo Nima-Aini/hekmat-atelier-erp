@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { db } from "../src/db";
 import { migrateDatabase } from "../src/db/migrate";
+import { up as addCalendarPagingIndexes } from "../src/db/migrations/019_atelier_calendar_paging_indexes";
 import {
   customers,
   employees,
@@ -95,7 +96,24 @@ describe("Hekmat Atelier (حکمت آتلیه) Database Migration & Schema Verif
       "016_reservation_intervals",
       "017_official_contract",
       "018_contract_customer_fields",
+      "019_atelier_calendar_paging_indexes",
     ]);
+  });
+
+  it("adds the two paging indexes idempotently and resets transaction timeouts", async () => {
+    const timeouts = () => db.select({
+      lock: sql<string>`current_setting('lock_timeout')`,
+      statement: sql<string>`current_setting('statement_timeout')`,
+    });
+    const before = await timeouts();
+    await db.transaction(addCalendarPagingIndexes);
+    await db.transaction(addCalendarPagingIndexes);
+    expect(await timeouts()).toEqual(before);
+    const rows = await db.select({ name: sql<string>`indexname`, definition: sql<string>`indexdef` })
+      .from(sql`pg_indexes`).where(sql`schemaname = current_schema() and indexname in ('idx_studio_contracts_status_program_id', 'idx_studio_reservations_time_id')`);
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.name === "idx_studio_contracts_status_program_id")?.definition).toContain("(status, program_date, id)");
+    expect(rows.find(row => row.name === "idx_studio_reservations_time_id")?.definition).toContain("(reserved_at, id)");
   });
 
   it("enforces new date and amount invariants for new records", async () => {
