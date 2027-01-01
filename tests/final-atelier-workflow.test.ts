@@ -8,8 +8,8 @@ import { db } from "../src/db";
 import { migrateDatabase } from "../src/db/migrate";
 import {
   accountBalanceAdjustments, accounts, atelierExpenseSources, auditLogs, customers, employees, payments, equipmentReservations, expenses, invoices, rentalEquipment,
-  studioCalendarEvents, studioContracts, studioCustomers, studioDailyVisits, studioEquipment,
-  studioInstallmentAllocations, studioInstallments, studioPersonnel, studioPlanningPersonnel, studioProjectTypes, studioReservations,
+  studioCalendarEvents, studioContractItems, studioContracts, studioCustomers, studioDailyVisits, studioEquipment,
+  studioInstallmentAllocations, studioInstallments, studioPersonnel, studioPlanningPersonnel, studioProjectPayments, studioProjectTypes, studioReservations,
 } from "../src/db/schema";
 import type { EmployeeContext } from "../src/services/access";
 import {
@@ -189,6 +189,51 @@ describe("Final Iranian atelier workflow", () => {
     expect(after.balanceDue).toBe("1000000.00");
     expect((await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, draft.id))).length).toBe(2);
     expect((await db.select().from(payments).where(eq(payments.invoiceId, approved.invoiceId!))).length).toBe(0);
+  });
+
+  it("blocks amendment when installment allocations or active planning would be orphaned", async () => {
+    const { applyContractAmendment } = await import("../src/services/studio/contractAmendment");
+    const make = async (name: string) => {
+      const draft = await createPendingContract(actor, {
+        idempotencyKey: randomUUID(), projectTypeId: typeId, customerName: name,
+        mobile: `0918${Date.now().toString().slice(-7)}`, programDate: tomorrow(),
+        items: [{ title: "خدمت محافظتی", quantity: 1, unitPrice: 1_000_000 }], paidAmount: 0,
+      });
+      return approveContract(actor, draft.id);
+    };
+    const proposal = (revision: string) => ({
+      expectedRevision: revision, reason: "آزمون حفاظت وابستگی", requestKey: `guard-${randomUUID()}`,
+      items: [{ title: "خدمت جدید", quantity: "1.00", unitPrice: "1000000.00" }],
+      discountAmount: "0.00", expectedDeposit: "0.00",
+      paymentPlan: { expectedDeposit: "0.00", dueDates: ["2030-03-01T10:00:00.000Z"] },
+    });
+
+    const installmentContract = await make("حفاظت قسط ساختگی");
+    const [installmentRow] = await db.insert(studioInstallments).values({
+      contractId: installmentContract.id, title: "قسط ثبت‌شده", amount: "1000000.00",
+      dueDate: new Date("2030-02-01T10:00:00.000Z"), position: 0,
+    }).returning();
+    const [projectPayment] = await db.insert(studioProjectPayments).values({
+      studioProjectId: installmentContract.project.id, amount: "1000000.00",
+      paymentType: "installment_1", paymentMethod: "card_transfer", financialStatus: "posted", status: "received",
+    }).returning();
+    await db.insert(studioInstallmentAllocations).values({
+      installmentId: installmentRow.id, studioPaymentId: projectPayment.id, amount: "1000000.00",
+    });
+    const [installmentCurrent] = await db.select().from(studioContracts).where(eq(studioContracts.id, installmentContract.id));
+    await expect(applyContractAmendment(actor, installmentContract.id, proposal(installmentCurrent.updatedAt.toISOString()))).rejects.toThrow("تخصیص پرداخت");
+    expect((await db.select().from(studioInstallments).where(eq(studioInstallments.id, installmentRow.id))).length).toBe(1);
+
+    const planningContract = await make("حفاظت برنامه‌ریزی ساختگی");
+    const [item] = await db.select().from(studioContractItems).where(eq(studioContractItems.contractId, planningContract.id)).limit(1);
+    const person = await createStudioPersonnel({ fullName: "پرسنل حفاظت", mobile: `0939${Date.now().toString().slice(-7)}`, personnelType: "temporary_worker", primaryRole: "photographer", status: "active" });
+    const [planning] = await db.insert(studioPlanningPersonnel).values({
+      contractItemId: item.id, personnelId: person.id, startsAt: new Date(), endsAt: new Date(Date.now() + 3600000),
+      wageSnapshot: "0.00", assignedById: actor.employeeId,
+    }).returning();
+    const [planningCurrent] = await db.select().from(studioContracts).where(eq(studioContracts.id, planningContract.id));
+    await expect(applyContractAmendment(actor, planningContract.id, proposal(planningCurrent.updatedAt.toISOString())).rejects.toThrow("تخصیص برنامه‌ریزی");
+    expect((await db.select().from(studioPlanningPersonnel).where(eq(studioPlanningPersonnel.id, planning.id))).length).toBe(1);
   });
 
   it("plans every contract item with wage snapshots and conflict protection", async () => {
