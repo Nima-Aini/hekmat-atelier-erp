@@ -624,7 +624,7 @@ describe("Final Iranian atelier workflow", () => {
       },
       {
         entityType: "studio_contract", entityId: contract.id, action: "ATELIER_OFFICIAL_PRESENTATION_CORRECTED",
-        details: { schema: "atelier-official-revision-v1", serial: contract.officialSerial, previousSnapshot: { studioName: "میانی" }, nextSnapshot: { studioName: "جدید" }, changedFields: ["studioName"] },
+        details: { schema: "atelier-official-revision-v1", serial: "0101", previousSnapshot: { studioName: "میانی" }, nextSnapshot: { studioName: "جدید" }, changedFields: ["studioName"] },
         createdAt: new Date("2027-01-01T11:00:00.000Z"),
       },
     ]);
