@@ -46,6 +46,25 @@ function clock(date: Date) {
   return [hour, minute].map(value => String(value).padStart(2, "0")).join(":");
 }
 
+export function createOfficialRevision(input: {
+  serial: string;
+  previousSnapshot: Record<string, unknown>;
+  nextSnapshot: Record<string, unknown>;
+  changedFields: string[];
+  reason: string;
+  previousUpdatedAt: string;
+}) {
+  return Object.freeze({
+    schema: "atelier-official-revision-v1",
+    serial: input.serial,
+    previousUpdatedAt: input.previousUpdatedAt,
+    changedFields: [...input.changedFields],
+    reason: input.reason,
+    previousSnapshot: Object.freeze({ ...input.previousSnapshot }),
+    nextSnapshot: Object.freeze({ ...input.nextSnapshot }),
+  });
+}
+
 export function prepareOfficialContract(input: {
   details: unknown; config: unknown; customerName: string; customerMobile: string; customerAddress: string | null;
   contractDate: Date; programDate: Date | null; venue: string | null; amount: string; paid: string; plan: ContractPlan | null;

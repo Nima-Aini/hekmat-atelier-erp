@@ -19,6 +19,7 @@ import {
   updateEquipmentAssignment, deleteEquipmentAssignment,
 } from "../src/services/studio/finalWorkflow";
 import { getFinalCalendar, getFinalDashboard, getFinalNotifications, listContractCustomers, setNotificationArchived } from "../src/services/studio/finalInsights";
+import { createOfficialRevision } from "../src/services/studio/officialContract";
 import { parseDashboardRange } from "../src/lib/dashboardRange";
 import { toBusinessGregorianDateString } from "../src/lib/dateUtils";
 import { createStudioEquipment } from "../src/services/studio/equipmentService";
@@ -55,6 +56,34 @@ describe("Final Iranian atelier workflow", () => {
     typeId = type.id;
     accountId = randomUUID();
     await db.insert(accounts).values({ id: accountId, code: `FINAL-${Date.now()}`, name: "حساب دریافت قرارداد نهایی", type: "bank", balance: "500000000", status: "active" });
+  });
+
+
+  it("keeps an immutable before/after revision for official presentation corrections", () => {
+    const previous = { studioName: "آتلیه قدیم", totalNumber: "۱۰۰٬۰۰۰" };
+    const next = { ...previous, studioName: "آتلیه جدید" };
+    const revision = createOfficialRevision({
+      serial: "0101",
+      previousSnapshot: previous,
+      nextSnapshot: next,
+      changedFields: ["studioName"],
+      reason: "اصلاح نام",
+      previousUpdatedAt: "2027-01-01T10:00:00.000Z",
+    });
+    expect(revision).toMatchObject({
+      schema: "atelier-official-revision-v1",
+      serial: "0101",
+      previousUpdatedAt: "2027-01-01T10:00:00.000Z",
+      changedFields: ["studioName"],
+      previousSnapshot: { studioName: "آتلیه قدیم" },
+      nextSnapshot: { studioName: "آتلیه جدید" },
+    });
+    expect(revision.previousSnapshot).not.toBe(revision.nextSnapshot);
+    previous.studioName = "دستکاری بیرونی";
+    next.studioName = "مقدار بعدی";
+    expect(revision.previousSnapshot.studioName).toBe("آتلیه قدیم");
+    expect(revision.nextSnapshot.studioName).toBe("آتلیه جدید");
+    expect(() => ((revision.previousSnapshot as Record<string, unknown>).studioName = "تغییر مستقیم")).toThrow();
   });
 
   it("creates a pending typed contract with canonical server-side financial values and no duplicate client", async () => {

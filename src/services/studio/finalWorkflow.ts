@@ -1,6 +1,6 @@
 import { contractCustomerFields, financialCustomerField, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
 import { readOfficialTemplate } from "./officialTemplate";
-import { checkedOfficialInput, checkedOfficialRange, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
+import { checkedOfficialInput, checkedOfficialRange, createOfficialRevision, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
 import { normalizeSerial, officialPresentationFields, recordOf } from "@/lib/officialContract";
 import crypto from "node:crypto";
 import { moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
@@ -985,10 +985,18 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
       changed.push(key);
     }
     if (!changed.length) return { serial: contract.officialSerial };
+    const revision = createOfficialRevision({
+      serial: contract.officialSerial,
+      previousSnapshot: contract.officialSnapshot,
+      nextSnapshot: snapshot,
+      changedFields: changed,
+      reason: note,
+      previousUpdatedAt: contract.updatedAt.toISOString(),
+    });
     await tx.update(studioContracts).set({ officialSnapshot: snapshot, updatedAt: new Date() })
       .where(eq(studioContracts.id, contractId));
     await logAuditEvent("ATELIER_OFFICIAL_PRESENTATION_CORRECTED", "studio_contract", contractId,
-      { serial: contract.officialSerial, fields: changed, reason: note },
+      revision,
       { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
     return { serial: contract.officialSerial };
   });
