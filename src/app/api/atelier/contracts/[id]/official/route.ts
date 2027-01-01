@@ -20,7 +20,7 @@ export async function GET(req: Request, {params}: Args) {
     const html = renderOfficialContract(snapshot,String(contract.serial),[one.toString("base64"),two.toString("base64")],id);
     return new Response(html,{headers:{
       "Content-Type":"text/html; charset=utf-8", "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff",
-      "Referrer-Policy":"no-referrer",
+      "Referrer-Policy":"no-referrer", "X-Official-Generation":"on-demand", "X-Official-Revision": contract.revisionId || "current",
       "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     }});
   } catch(e) { return apiError(e,"چاپ قرارداد رسمی"); }

@@ -637,6 +637,11 @@ describe("Final Iranian atelier workflow", () => {
     const selected = await getOfficialContractForPrint(actor, contract.id, history.revisions[0].id);
     expect(selected.snapshot).toMatchObject({ studioName: "جدید" });
     expect(selected.revisionId).toBe(history.revisions[0].id);
+    const before = await db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.entityId, contract.id));
+    const again = await getOfficialContractForPrint(actor, contract.id, history.revisions[1].id);
+    const after = await db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.entityId, contract.id));
+    expect(again.snapshot).toMatchObject({ studioName: "میانی" });
+    expect(after.map(row => row.id)).toEqual(before.map(row => row.id));
   });
 
   it("keeps the exact Persian menu order and one responsive left-side navigation", () => {
