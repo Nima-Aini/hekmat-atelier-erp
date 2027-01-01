@@ -255,3 +255,14 @@ CI همان SHA در UTC و Asia/Tehran، typecheck، lint، secrets scan، npm 
 روی SHA نهایی `2ee00339bdd4a77cc829ec7c92c171d937880a3f`، [اجرای سرور 53161006821](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53161006821) و [اجرای رابط 53161006817](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53161006817) هر دو موفق شدند. typecheck، lint، ساخت، آزمون‌های PostgreSQL/بازیابی/سرویس، PDF رسمی و مرورگر موفق بودند و deploy-staging عمداً اجرا نشد. هیچ ادغام، انتشار یا دسترسی به دادهٔ واقعی انجام نشد.
 
 کنترل تعارض: فقط سه فایل کد/آزمون روی سرشاخهٔ مورد انتظار و سپس دو سند پیشرفت به‌صورت fast-forward به‌روز شدند؛ force یا بازنویسی انجام نشد. مانع انسانی وجود ندارد. گام بعد مستقل، پوشش خواندن فقط‌خواندنی تاریخچهٔ اصلاحیه و بازتولید سند رسمی از snapshot نسخه‌دار است، سپس بخش‌های ۵ تا ۱۶ طبق صف ادامه می‌یابند. زمان‌بندی ساعتی فعال می‌ماند.
+
+
+### ۱ ژانویهٔ ۲۰۲۷ • تاریخچهٔ فقط‌خواندنی اصلاحیه و بازتولید سند رسمی
+
+در SHA کد `aab48ef1fb80413ed43f9a3fd1f7ab97b09cc202` تابع `listOfficialContractRevisions` و مسیر فقط‌خواندنی `GET /api/atelier/contracts/:id/official/history` اضافه شد. مسیر با مجوز مشاهدهٔ قرارداد، شمارهٔ رسمی، snapshot جاری و رخدادهای اصلاح نسخه را برمی‌گرداند و هیچ عملیات تغییر، صدور، شماره‌گذاری یا چاپ دائمی انجام نمی‌دهد. دادهٔ تاریخچه از audit logهای append-only خوانده می‌شود و پاسخ private/no-store است.
+
+اجرای نخست این مرحله در SHA `3d25ebd4e8de8f3b6b686325264c343718e99951` به علت import جاافتادهٔ `auditLogs` در typecheck شکست خورد. پس از اصلاح، اجرای دوم در SHA `d4c72c612c9804b866772c7db32191434b78ad89` نام فیلد `coreProjectId` را در جدول `studioProjects` نشان داد؛ این نام به `projectId` اصلاح شد. منطق مجوز و آزمون‌ها تضعیف نشدند.
+
+روی SHA نهایی `aab48ef1fb80413ed43f9a3fd1f7ab97b09cc202`، [اجرای سرور 53167772474](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53167772474) و [اجرای رابط 53167772521](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53167772521) هر دو موفق شدند. typecheck، lint، ساخت، PostgreSQL، بازیابی، خدمات، PDF رسمی و مرورگر موفق بودند و deploy-staging اجرا نشد.
+
+کنترل تعارض: کد فقط روی سرشاخهٔ مورد انتظار fast-forward شد و دادهٔ واقعی، گواهی، پشتیبان و سایت‌ها لمس نشدند. گام بعد مستقل، افزودن آزمون سرویس/رابط برای تاریخچهٔ چند نسخه و تطبیق بازتولید HTML رسمی با snapshot انتخاب‌شده است. زمان‌بندی ساعتی فعال می‌ماند و ادغام یا انتشار انجام نشده است.
