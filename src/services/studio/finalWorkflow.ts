@@ -1446,22 +1446,47 @@ export async function updateContract(
         .set({ totalContractValue: total.toFixed(2), updatedAt: new Date() })
         .where(eq(studioProjects.id, current.studioProjectId));
     }
-    await tx
-      .update(studioContracts)
-      .set(patch)
-      .where(eq(studioContracts.id, contractId));
-    if (approved && patch.programDate)
-      await tx
-        .update(studioCalendarEvents)
-        .set({
-          startTime: patch.programDate,
-          endTime:
-            patch.programEndDate ||
-            new Date(patch.programDate.getTime() + 4 * 60 * 60 * 1000),
-          location: patch.executionLocation,
-          updatedAt: new Date(),
-        })
-        .where(eq(studioCalendarEvents.contractId, contractId));
+    if (isIssuedContractStatus(current.status) && (
+      patch.programDate !== undefined || patch.programEndDate !== undefined ||
+      patch.executionLocation !== undefined || patch.notes !== undefined
+    )) {
+      const start = current.programDate ?? current.deliveryCommitmentDate;
+      const defaultEnd = new Date(start.getTime() + 4 * 60 * 60 * 1000);
+      const end = current.programEndDate ?? defaultEnd;
+      const nextStart = patch.programDate ?? start;
+      const nextEnd = patch.programEndDate ?? new Date(nextStart.getTime() + (end.getTime() - start.getTime()));
+      if (nextEnd <= nextStart) throw new ApiError(422, "زمان پایان باید پس از زمان شروع برنامه باشد.");
+      const moved = nextStart.getTime() !== start.getTime() || nextEnd.getTime() !== end.getTime();
+      const eventScope = and(eq(studioCalendarEvents.contractId, contractId),
+        eq(studioCalendarEvents.studioProjectId, current.studioProjectId),
+        eq(studioCalendarEvents.eventType, "shooting"), ne(studioCalendarEvents.status, "cancelled"));
+      if (moved) {
+        const events = await tx.select({ personnel: studioCalendarEvents.assignedPersonnelIds })
+          .from(studioCalendarEvents).where(eventScope).for("update");
+        const items = await tx.select({ id: studioContractItems.id }).from(studioContractItems)
+          .where(eq(studioContractItems.contractId, contractId)).for("update");
+        const itemIds = items.map(item => item.id);
+        const [dependencies] = itemIds.length ? await tx.select({
+          present: sql<boolean>`EXISTS (SELECT 1 FROM ${studioPlanningPersonnel} WHERE ${inArray(studioPlanningPersonnel.contractItemId, itemIds)})
+            OR EXISTS (SELECT 1 FROM ${equipmentReservations} WHERE ${inArray(equipmentReservations.contractItemId, itemIds)})
+            OR EXISTS (SELECT 1 FROM ${rentalEquipment} WHERE ${inArray(rentalEquipment.contractItemId, itemIds)})`,
+        }).from(studioContracts).where(eq(studioContracts.id, contractId)) : [];
+        if (dependencies?.present || events.some(event => Array.isArray(event.personnel) && event.personnel.length)) {
+          throw new ApiError(409, "پیش از تغییر زمان، وابستگی‌های برنامه‌ریزی پرسنل، تجهیزات یا اجاره را بررسی کنید.");
+        }
+        if (current.programEndDate && patch.programEndDate === undefined && patch.programDate) patch.programEndDate = nextEnd;
+      }
+      await tx.update(studioCalendarEvents).set({
+        ...(moved ? { startTime: nextStart, endTime: nextEnd } : {}),
+        location: patch.executionLocation, notes: patch.notes, updatedAt: new Date(),
+      }).where(eventScope);
+      if (patch.programDate !== undefined || patch.executionLocation !== undefined) {
+        await tx.update(studioProjects).set({
+          eventDate: patch.programDate ?? undefined, mainLocation: patch.executionLocation, updatedAt: new Date(),
+        }).where(eq(studioProjects.id, current.studioProjectId));
+      }
+    }
+    await tx.update(studioContracts).set(patch).where(eq(studioContracts.id, contractId));
     await logAuditEvent(
       "ATELIER_CONTRACT_UPDATED",
       "studio_contract",

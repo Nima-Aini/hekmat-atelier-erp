@@ -427,6 +427,42 @@ describe("Final Iranian atelier workflow", () => {
     ]);
   });
 
+  it("synchronizes approved scheduling edits without moving a delivery or allocated personnel", async () => {
+    const start = new Date("2035-09-10T09:00:00.000Z");
+    const end = new Date("2035-09-10T14:00:00.000Z");
+    const draft = await createPendingContract(actor, {
+      idempotencyKey: randomUUID(), projectTypeId: typeId, customerName: "زمان‌بندی ساختگی",
+      mobile: "09000000872", programDate: start, programEndDate: end, executionLocation: "محل اول",
+      items: [{ title: "خدمت برنامه‌ریزی", unitPrice: 1_000_000 }],
+    });
+    const approved = await approveContract(actor, draft.id);
+    const [delivery] = await db.insert(studioCalendarEvents).values({
+      studioProjectId: approved.studioProjectId, title: "تحویل ساختگی",
+      startTime: end, endTime: new Date(+end + 3_600_000), eventType: "delivery", location: "دفتر",
+    }).returning();
+    const moved = new Date("2035-09-12T10:00:00.000Z");
+    const movedEnd = new Date(+moved + 5 * 3_600_000);
+    const edit = await updateContract(actor, draft.id, { programDate: moved });
+    expect(edit).toMatchObject({ programDate: moved, programEndDate: movedEnd });
+    const extended = new Date(+movedEnd + 3_600_000);
+    await updateContract(actor, draft.id, { programEndDate: extended });
+    await updateContract(actor, draft.id, { executionLocation: "محل جدید", notes: "یادداشت ساختگی تازه" });
+    const shootingScope = and(eq(studioCalendarEvents.contractId, draft.id), eq(studioCalendarEvents.eventType, "shooting"));
+    const [shooting] = await db.select().from(studioCalendarEvents).where(shootingScope);
+    expect(shooting).toMatchObject({ startTime: moved, endTime: extended, location: "محل جدید", notes: "یادداشت ساختگی تازه" });
+    expect(await db.select().from(studioProjects).where(eq(studioProjects.id, approved.studioProjectId)))
+      .toMatchObject([{ eventDate: moved, mainLocation: "محل جدید" }]);
+    expect(await db.select().from(studioCalendarEvents).where(eq(studioCalendarEvents.id, delivery.id))).toEqual([delivery]);
+    await expect(updateContract(actor, draft.id, { programEndDate: start })).rejects.toMatchObject({ status: 422 });
+    const assigned = await createStudioPersonnel({ fullName: "پرسنل زمان‌بندی", mobile: "09000000873", personnelType: "temporary_worker", primaryRole: "photographer", status: "active" });
+    await db.insert(studioPlanningPersonnel).values({
+      contractItemId: approved.items[0].id, personnelId: assigned.id, startsAt: moved, endsAt: extended, assignedById: actor.employeeId,
+    });
+    await expect(updateContract(actor, draft.id, { programDate: start })).rejects.toMatchObject({ status: 409 });
+    expect(await db.select().from(studioCalendarEvents).where(shootingScope)).toEqual([shooting]);
+    expect((await db.select().from(studioContracts).where(eq(studioContracts.id, draft.id)))[0].programDate).toEqual(moved);
+  });
+
   it("plans every contract item with wage snapshots and conflict protection", async () => {
     const person = await createStudioPersonnel({ fullName: "عکاس تست نهایی", mobile: `0935${Date.now().toString().slice(-7)}`, personnelType: "temporary_worker", primaryRole: "photographer", status: "active", skills: [{ skillTitle: "عکاسی", skillCategory: "shooting" }] });
     const equipment = await createStudioEquipment({ title: "دوربین تست نهایی", category: "camera", serialNumber: randomUUID(), currentHealthStatus: "healthy", locationType: "in_studio" });
