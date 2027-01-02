@@ -64,6 +64,8 @@ export async function previewAmendmentAmounts(actor: EmployeeContext, id: string
       || units(row.invoice.paidAmount) !== units(preview.received)
       || units(row.invoice.balanceDue) !== outstandingUnits(preview.previous, preview.received))
       throw new ApiError(409, "فاکتور و دریافت‌ها پیش از اصلاح باید تطبیق داده شوند.");
+    const lines = await tx.select().from(invoiceItems).where(eq(invoiceItems.invoiceId, row.invoice.id));
+    assertAmendableInvoiceItems(row.invoice, lines);
     return { ...preview, invoiceId: row.invoice.id, revision: row.contract.updatedAt.toISOString() };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
@@ -89,6 +91,20 @@ function outstandingUnits(total: string, received: string) {
 function amendmentStatus(received: string, total: string) {
   const r = units(received), t = units(total);
   return r === BigInt(0) ? "unpaid" : r >= t ? "paid" : "partial";
+}
+
+function assertAmendableInvoiceItems(
+  invoice: typeof invoices.$inferSelect,
+  items: (typeof invoiceItems.$inferSelect)[],
+) {
+  const zero = BigInt(0);
+  if (!items.length || invoice.employeeId || invoice.intermediaryEmployeeId ||
+      [invoice.taxTotal, invoice.lineDiscountsTotal, invoice.cogsTotal].some(value => units(value ?? "0") !== zero) ||
+      items.some(item => !item.isCustom || item.productId ||
+        units(item.lineCogs) !== zero || units(item.discountAmount ?? "0") !== zero) ||
+      items.reduce((sum, item) => sum + units(item.lineTotal), zero) !== units(invoice.subtotal)) {
+    throw new ApiError(409, "اقلام فاکتور پیش از اصلاح به تطبیق مالی نیاز دارند.");
+  }
 }
 
 export async function applyContractAmendment(
@@ -164,14 +180,7 @@ export async function applyContractAmendment(
     }));
     const previousInvoiceItems = await tx.select().from(invoiceItems)
       .where(eq(invoiceItems.invoiceId, row.invoice.id)).orderBy(invoiceItems.createdAt, invoiceItems.id).for("update");
-    const zero = BigInt(0);
-    if (!previousInvoiceItems.length || row.invoice.employeeId || row.invoice.intermediaryEmployeeId ||
-        [row.invoice.taxTotal, row.invoice.lineDiscountsTotal, row.invoice.cogsTotal].some(value => units(value ?? "0") !== zero) ||
-        previousInvoiceItems.some(item => !item.isCustom || item.productId ||
-          units(item.lineCogs) !== zero || units(item.discountAmount ?? "0") !== zero) ||
-        previousInvoiceItems.reduce((sum, item) => sum + units(item.lineTotal), zero) !== units(row.invoice.subtotal)) {
-      throw new ApiError(409, "اقلام فاکتور پیش از اصلاح به تطبیق مالی نیاز دارند.");
-    }
+    assertAmendableInvoiceItems(row.invoice, previousInvoiceItems);
     const updatedInvoiceItems = items.map(item => {
       const lineTotal = fixedMoney(units(item.quantity) * units(item.unitPrice) / BigInt(100));
       return {

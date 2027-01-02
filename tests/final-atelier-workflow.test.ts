@@ -216,6 +216,12 @@ describe("Final Iranian atelier workflow", () => {
       const limited = { ...actor, permissions: new Set([permission]) };
       await expect(applyContractAmendment(limited, draft.id, input)).rejects.toMatchObject({ status: 403 });
     }
+    const invoiceLine = eq(invoiceItems.invoiceId, approved.invoiceId!);
+    await db.update(invoiceItems).set({ lineTotal: "999999.00" }).where(invoiceLine);
+    await expect(previewAmendmentAmounts(actor, draft.id, input)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("اقلام فاکتور") });
+    await expect(applyContractAmendment(actor, draft.id, input)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("اقلام فاکتور") });
+    expect(await db.select().from(invoiceItems).where(invoiceLine)).toMatchObject([{ lineTotal: "999999.00" }]);
+    await db.update(invoiceItems).set({ lineTotal: "1000000.00" }).where(invoiceLine);
     await expect(previewAmendmentAmounts(actor, draft.id, input)).resolves.toMatchObject({ invoiceId: approved.invoiceId });
     const results = await Promise.all([applyContractAmendment(actor, draft.id, input), applyContractAmendment(actor, draft.id, input)]);
     expect(results.map(result => result.idempotent).sort()).toEqual([false, true]);
