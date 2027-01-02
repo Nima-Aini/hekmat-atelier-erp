@@ -487,4 +487,10 @@ CI همان SHA در UTC و Asia/Tehran، typecheck، lint، secrets scan، npm 
 
 در SHA `48b9f47f68504ec7c37b39a8824e430677579f79` تاریخچه، آرشیو و مسیر چاپ فقط با مجوز مشاهدهٔ قرارداد و مشاهدهٔ مالی در همان پروژه خوانده می‌شوند. آزمون ساختگی نقش محدود، رد هر سه مسیر بدون مجوز مالی، پذیرش بعد از اعطای آن و رد دوباره با منع صریح در واگذاری پروژه را ثبت کرد. کنترل خواندن در تراکنش همان درخواست اجرا می‌شود.
 
-۳۹ آزمون محلی، typecheck و lint موفق شدند. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250120496)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250120457) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250120460) هنگام ثبت یادداشت در حال اجرا بودند. ثبت با fast-forward از `4a8e9b7947d010d5e6d410fcdd42b14f935057ec` انجام شد. گام بعد، حفظ امکان مشاهده و چاپ بدون ویرایش سندِ صادرشده پس از شروع یا تکمیل اجرای قرارداد است.
+۳۹ آزمون محلی، typecheck و lint موفق شدند. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250120496)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250120457) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250120460) موفق شدند. ثبت با fast-forward از `4a8e9b7947d010d5e6d410fcdd42b14f935057ec` انجام شد. گام بعد، حفظ امکان مشاهده و چاپ بدون ویرایش سندِ صادرشده پس از شروع یا تکمیل اجرای قرارداد است.
+
+### ۲ ژانویهٔ ۲۰۲۷ • بخش ۴، نمایش سند صادرشده در طول اجرای قرارداد
+
+در SHA `813619443fc6bc568fb57d39dcbacf6af462356a` فهرست تأییدشدهٔ وب قراردادهای تأییدشده، در حال اجرا و تکمیل‌شده را با برچسب جداگانه نمایش می‌دهد. نسخهٔ صادرشده با مجوز مالی همچنان برای چاپ در دسترس است. مجوز ویرایش یا صدور برای وضعیت‌های جدید گسترش نیافت و چاپ قرارداد لغوشده رد می‌شود.
+
+۴۷ آزمون محلی و typecheck و lint موفق بودند. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250380217)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250380223) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53250380214) هنگام ثبت یادداشت در حال اجرا بودند. ثبت با fast-forward از `48b9f47f68504ec7c37b39a8824e430677579f79` انجام شد. گام بعد، انتخاب نسخهٔ اصلاحی در رابط و آزمون مسیر چاپ همان نسخه است.

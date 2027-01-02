@@ -19,6 +19,7 @@ import {
   toLatinDigits,
 } from "@/lib/dateUtils";
 import { AtelierModal } from "./AtelierModal";
+import { OfficialContractHistory } from "./OfficialContractHistory";
 import { ContractCancellationDialog } from "./ContractCancellationDialog";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
 import { atelierConfirm, atelierToast } from "@/lib/atelierFeedback";
@@ -82,6 +83,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
   }, [pathname]);
   const [presentationContract, setPresentationContract] = useState<{id:string; updatedAt:string; officialSnapshot:OfficialValues} | null>(null);
   const [serialContract, setSerialContract] = useState<{id:string; officialSerial:string} | null>(null);
+  const [historyContract, setHistoryContract] = useState<string | null>(null);
   const [printing, setPrinting] = useState<any | null>(null);
   const [cancelling, setCancelling] = useState<any | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
@@ -304,6 +306,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                           <Printer className="h-4 w-4" /> چاپ قرارداد رسمی A3
                         </a>
                         <span className="self-center text-sm text-emerald-600">شمارهٔ رسمی: {persianDigits(contract.officialSerial)}</span>
+                        <button className="atelier-button-secondary" type="button" onClick={() => setHistoryContract(contract.id)}>تاریخچهٔ سند رسمی</button>
                         {contract.status === "signed" && canEdit && hasPermission("admin.settings") && <button className="atelier-button-secondary" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>}
                         {contract.status === "signed" && canEdit && hasPermission("admin.settings") &&
                           <button className="atelier-button-secondary" type="button" onClick={()=>setPresentationContract(contract)}>اصلاح اطلاعات نسخهٔ رسمی</button>}
@@ -367,6 +370,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
         )}
       </div>
       {presentationContract && <OfficialPresentationEditor contract={presentationContract} onClose={() => setPresentationContract(null)} onSaved={load} />}
+      {historyContract && <OfficialContractHistory key={historyContract} contractId={historyContract} onClose={() => setHistoryContract(null)} />}
         {serialContract && <SerialEditor contract={serialContract} onClose={()=>setSerialContract(null)} onSaved={load} />}
       {printing && (
         <PrintPreview

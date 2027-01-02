@@ -1129,7 +1129,15 @@ try {
  const { rows: [priorOfficial] } = await auditPool.query(
   "SELECT status,official_serial,official_snapshot FROM studio_contracts WHERE id=$1", [lifecycleId],
  );
+ const historicalId = randomUUID();
  try {
+  await auditPool.query(`
+   INSERT INTO audit_logs (id,entity_type,entity_id,action,details)
+   VALUES ($1,'studio_contract',$2,'ATELIER_OFFICIAL_PRESENTATION_CORRECTED',$3::jsonb)
+  `, [historicalId,lifecycleId,JSON.stringify({
+   schema:"atelier-official-revision-v1",serial:"9529",
+   nextSnapshot:{templateVersion:"fardis-v1",customerName:"نسخهٔ تاریخی ساختگی"},
+  })]);
   for (const [status, caption] of [["in_progress", "در حال اجرا"], ["completed", "تکمیل‌شده"]]) {
    await auditPool.query("UPDATE studio_contracts SET status=$2,official_serial=$3,official_snapshot=$4::jsonb WHERE id=$1", [
     lifecycleId,status,"9531",JSON.stringify({ templateVersion:"fardis-v1",customerName:"مشتری ساختگی گردش سند" }),
@@ -1140,8 +1148,15 @@ try {
    assert.equal(await card.getByRole("link", { name: "چاپ قرارداد رسمی A3" }).getAttribute("href"),
     `/api/atelier/contracts/${lifecycleId}/official`);
    assert.equal(await card.getByRole("button", { name: "اصلاح سریال رسمی" }).count(),0);
+   await card.getByRole("button", { name: "تاریخچهٔ سند رسمی", exact: true }).click();
+   const history = page.getByRole("dialog", { name: "تاریخچهٔ سند رسمی" });
+   const revision = history.getByRole("link", { name: "مشاهده و چاپ نسخه" });
+   await revision.waitFor();
+   assert.equal(await revision.getAttribute("href"), `/api/atelier/contracts/${lifecycleId}/official?revision=${historicalId}`);
+   await history.getByRole("button", { name: "بستن" }).click();
   }
  } finally {
+  await auditPool.query("DELETE FROM audit_logs WHERE id=$1", [historicalId]);
   await auditPool.query("UPDATE studio_contracts SET status=$2,official_serial=$3,official_snapshot=$4::jsonb WHERE id=$1", [
    lifecycleId,priorOfficial.status,priorOfficial.official_serial,
    priorOfficial.official_snapshot == null ? null : JSON.stringify(priorOfficial.official_snapshot),
