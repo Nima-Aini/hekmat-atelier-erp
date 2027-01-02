@@ -101,17 +101,21 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
   const [saving, setSaving] = useState(false);
   const [query, setQuery] = useUrlState("query", "");
   const [sort, setSort] = useState("date_desc");
-  const visibleContracts = useMemo(() => contracts.filter((contract) => `${contract.contractNumber} ${contract.customer.name} ${contract.customer.mobile} ${contract.projectType.title}`.includes(query.trim())).sort((a, b) => sort === "date_asc" ? +new Date(a.programDate) - +new Date(b.programDate) : sort === "amount_desc" ? Number(b.totalAmount) - Number(a.totalAmount) : +new Date(b.programDate) - +new Date(a.programDate)), [contracts, query, sort]);
+  const loadAbort = useRef<AbortController | null>(null);
 
   const load = useCallback(async (page = 1) => {
+    loadAbort.current?.abort();
+    const request = new AbortController();
+    loadAbort.current = request;
     setLoading(true);
     setError("");
     try {
       const [contractData, settingsData, accountData] = await Promise.all([
-        fetch(`/api/atelier/contracts?status=${status}&page=${page}&pageSize=100&search=${encodeURIComponent(query.trim())}`).then((r) => r.json()),
-        fetch("/api/atelier/settings").then((r) => r.json()),
-        fetch("/api/accounts").then((r) => r.json()),
+        fetch(`/api/atelier/contracts?status=${status}&page=${page}&pageSize=100&search=${encodeURIComponent(query.trim())}&sort=${encodeURIComponent(sort)}`, { signal: request.signal }).then((r) => r.json()),
+        fetch("/api/atelier/settings", { signal: request.signal }).then((r) => r.json()),
+        fetch("/api/accounts", { signal: request.signal }).then((r) => r.json()),
       ]);
+      if (request.signal.aborted) return;
       if (!contractData.success)
         throw new Error(contractData.error || "دریافت قراردادها ممکن نشد.");
       setContracts(current => page === 1 ? (contractData.contracts || []) : [...current, ...(contractData.contracts || [])]);
@@ -122,13 +126,14 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
       setCatalog(settingsData.catalog || []);
       setAccounts(accountData.accounts || []);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "خطای نامشخص");
+      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : "خطای نامشخص");
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
-  }, [status, query]);
+  }, [status, query, sort]);
   useEffect(() => {
     void load();
+    return () => loadAbort.current?.abort();
   }, [load]);
   useEffect(() => {
     const listener = (event: Event) => {
@@ -216,13 +221,13 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
         </div>
         <div className="atelier-panel grid gap-3 p-3 sm:grid-cols-[1fr_auto]">
           <label className="relative"><Search className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-600" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="جستجو در قراردادها" className="atelier-input w-full py-2.5 pr-9" /></label>
-          <select value={sort} onChange={(event) => setSort(event.target.value)} className="atelier-input py-2.5"><option value="date_desc">جدیدترین برنامه</option><option value="date_asc">نزدیک‌ترین برنامه</option><option value="amount_desc">بیشترین مبلغ</option></select>
+          <select aria-label="مرتب‌سازی قراردادها" value={sort} onChange={(event) => setSort(event.target.value)} className="atelier-input py-2.5"><option value="date_desc">جدیدترین برنامه</option><option value="date_asc">تاریخ برنامه صعودی</option><option value="amount_desc">بیشترین مبلغ</option></select>
         </div>
         {loading ? (
           <LoadingState />
         ) : error ? (
           <ErrorState text={error} retry={load} />
-        ) : !visibleContracts.length ? (
+        ) : !contracts.length ? (
           <EmptyState
             text={
               status === "pending"
@@ -232,7 +237,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
           />
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
-            {visibleContracts.map((contract) => (
+            {contracts.map((contract) => (
               <article
                 key={contract.id}
                 className="atelier-panel group p-4 transition hover:border-red-950 sm:p-5"

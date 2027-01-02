@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { apiError } from "@/lib/apiError";
+import { ApiError, apiError, pageNumber } from "@/lib/apiError";
 import { canAccessPermission, getScopedProjectIds, requirePermission } from "@/services/access";
 import { redactContractFinance } from "@/services/studio/financialPrivacy";
 import {
@@ -14,17 +14,24 @@ export async function GET(req: NextRequest) {
     const value = params.get("status");
     const status =
       value === "approved" ? "active" : value === "pending" ? "pending" : undefined;
-    const paginated = params.has("page") || params.has("pageSize") || params.has("search");
-    const page = Math.max(1, Number(params.get("page") || "1") || 1);
-    const requestedSize = Math.max(1, Number(params.get("pageSize") || "100") || 100);
-    const pageSize = Math.min(requestedSize, 200);
+    const sort = params.get("sort");
+    if (sort !== null && sort !== "date_desc" && sort !== "date_asc" && sort !== "amount_desc") {
+      throw new ApiError(400, "مرتب‌سازی قرارداد معتبر نیست.");
+    }
+    const paginated = params.has("page") || params.has("pageSize") || params.has("search") || sort !== null;
+    const page = pageNumber(params.get("page"), 1);
+    const pageSize = Math.min(pageNumber(params.get("pageSize"), 100), 200);
+    const scoped = await getScopedProjectIds(["studio.contract.view"]);
+    const financeSortProjectIds = sort === "amount_desc" ? await getScopedProjectIds(["studio.finance.view"]) : undefined;
     const contracts = paginated
-      ? await listContracts(status, await getScopedProjectIds(["studio.contract.view"]), false, {
+      ? await listContracts(status, scoped, false, {
           search: params.get("search")?.trim() || undefined,
+          sort: sort ?? undefined,
+          financeSortProjectIds,
           limit: pageSize,
           offset: (page - 1) * pageSize,
         })
-      : await listContracts(status, await getScopedProjectIds(["studio.contract.view"]));
+      : await listContracts(status, scoped);
     const visible = await Promise.all(contracts.map(async (contract) => await canAccessPermission(actor, "studio.finance.view", contract.project.projectId) ? contract : redactContractFinance(contract)));
     return NextResponse.json({
       success: true,

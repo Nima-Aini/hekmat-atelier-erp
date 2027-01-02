@@ -1232,10 +1232,14 @@ async function getContractRecords(ids: string[], client: typeof db | Transaction
   });
 }
 
+export type ContractListSort = "date_desc" | "date_asc" | "amount_desc";
+
 export type ContractListFilters = {
   search?: string;
   programFrom?: Date;
   programTo?: Date;
+  sort?: ContractListSort;
+  financeSortProjectIds?: string[] | null;
   limit?: number;
   offset?: number;
 };
@@ -1269,15 +1273,23 @@ export async function listContracts(
   if (filters.programFrom) conditions.push(gte(studioContracts.programDate, filters.programFrom));
   if (filters.programTo) conditions.push(lt(studioContracts.programDate, filters.programTo));
   if (filters.search?.trim()) {
-    const term = filters.search.trim();
-    conditions.push(or(
-      ilike(studioContracts.contractNumber, `%${term}%`),
-      ilike(studioProjects.title, `%${term}%`),
-      ilike(customers.name, `%${term}%`),
-      ilike(customers.mobile, `%${term}%`),
-      ilike(studioProjectTypes.title, `%${term}%`),
-    )!);
+    const normalize = (value: string) => toLatinDigits(value).replace(/[يى]/g, "ی").replace(/ك/g, "ک");
+    const term = normalize(filters.search.trim());
+    const source = "يىك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩";
+    const target = "ییک01234567890123456789";
+    conditions.push(or(...[studioContracts.contractNumber, studioProjects.title, customers.name, customers.mobile, studioProjectTypes.title]
+      .map(column => sql`strpos(lower(translate(${column}, ${source}, ${target})), lower(${term})) > 0`))!);
   }
+  const dateSort = sql`${studioContracts.programDate} DESC NULLS LAST`;
+  const financeProjectIds = filters.financeSortProjectIds;
+  const amount = financeProjectIds === null ? studioContracts.totalAmount
+    : financeProjectIds?.length
+      ? sql`CASE WHEN ${inArray(studioProjects.projectId, financeProjectIds)} THEN ${studioContracts.totalAmount} END`
+      : sql`NULL::numeric`;
+  const sort = filters.sort === "amount_desc" ? [sql`${amount} DESC NULLS LAST`, dateSort]
+    : filters.sort === "date_asc" ? [asc(studioContracts.programDate)]
+    : filters.sort === "date_desc" ? [dateSort]
+    : [status === "approved" ? asc(studioContracts.programDate) : desc(studioContracts.createdAt)];
   const query = db
     .select({
       id: studioContracts.id,
@@ -1291,12 +1303,7 @@ export async function listContracts(
     .innerJoin(customers, eq(customers.id, studioCustomers.customerId))
     .leftJoin(studioProjectTypes, eq(studioProjectTypes.id, studioContracts.projectTypeId))
     .where(and(...conditions))
-    .orderBy(
-      status === "approved"
-        ? asc(studioContracts.programDate)
-        : desc(studioContracts.createdAt),
-      asc(studioContracts.id),
-    );
+    .orderBy(...sort, asc(studioContracts.id));
   const paged = filters.limit !== undefined;
   const pageSize = paged ? Math.max(1, Math.min(filters.limit || 100, 200)) : 1000000;
   const offset = paged ? Math.max(0, filters.offset || 0) : 0;
@@ -1306,7 +1313,7 @@ export async function listContracts(
   const records = await getContractRecords(page.map((row) => row.id));
   const byId = new Map(records.map((row) => [row.id, row]));
   const contracts = page.flatMap((row) => byId.has(row.id) ? [byId.get(row.id)!] : []);
-  if (status === "approved") {
+  if (status === "approved" && !filters.sort) {
     const now = Date.now();
     contracts.sort((a, b) => {
       const aTime = a.programDate ? +new Date(a.programDate) : Number.MAX_SAFE_INTEGER;
