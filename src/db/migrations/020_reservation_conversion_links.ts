@@ -10,6 +10,7 @@ export async function up(tx: Parameters<Parameters<typeof db.transaction>[0]>[0]
     ADD COLUMN IF NOT EXISTS converted_visit_id uuid REFERENCES studio_daily_visits(id) ON DELETE RESTRICT`);
   await tx.execute(sql`ALTER TABLE studio_reservations
     DROP CONSTRAINT IF EXISTS studio_reservations_status_check,
+    DROP CONSTRAINT IF EXISTS studio_reservations_conversion_link_check,
     ADD CONSTRAINT studio_reservations_status_check
       CHECK (status IN ('pending', 'completed', 'cancelled', 'converted')),
     ADD CONSTRAINT studio_reservations_conversion_link_check
