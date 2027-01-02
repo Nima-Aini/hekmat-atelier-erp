@@ -1147,6 +1147,22 @@ try {
  assert.equal(unconfirmed.status(), 422);
  await page.goto(`${base}/contracts?status=%22approved%22`);
  const amendCard = page.locator("article").filter({ hasText: priorOfficial.contract_number });
+ const contractSearch = page.getByPlaceholder("جستجو در قراردادها", { exact: true });
+ await contractSearch.fill("۰۹۱۲۰۰۰۰۶۶۸");
+ const contractSort = page.getByRole("combobox", { name: "مرتب‌سازی قراردادها", exact: true });
+ const sortedContracts = page.waitForResponse(response => {
+  const url = new URL(response.url());
+  return url.pathname === "/api/atelier/contracts" && url.searchParams.get("sort") === "date_asc" &&
+   url.searchParams.get("search") === "۰۹۱۲۰۰۰۰۶۶۸";
+ });
+ await contractSort.selectOption("date_asc");
+ const sortedResponse = await sortedContracts;
+ assert.ok(sortedResponse.ok(), await sortedResponse.text());
+ const sortedBody = await sortedResponse.json();
+ assert.equal(sortedBody.total, 1);
+ assert.deepEqual(sortedBody.contracts.map(row => row.id), [lifecycleId]);
+ await page.getByText("۱ قرارداد", { exact: true }).waitFor();
+
  await amendCard.getByRole("button", { name: "ویرایش قرارداد تأییدشده", exact: true }).click();
  const amendmentDialog = page.getByRole("dialog", { name: "ویرایش قرارداد تأییدشده", exact: true });
  await amendmentDialog.getByLabel("تعداد ردیف 1", { exact: true }).fill("۲");
