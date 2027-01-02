@@ -20,6 +20,9 @@ const digests = [
 function templateUnavailable() {
   return new ApiError(503, "قالب خصوصی قرارداد رسمی هنوز روی سرور نصب نشده است.", "OFFICIAL_TEMPLATE_UNAVAILABLE");
 }
+function templateIntegrityFailed() {
+  return new ApiError(503, "یکپارچگی قالب خصوصی قرارداد رسمی تأیید نشد.", "OFFICIAL_TEMPLATE_INTEGRITY_FAILED");
+}
 const matchesPage = (page:Buffer, index:number) =>
   createHash("sha256").update(page).digest("hex") === digests[index];
 function approvedPages(pages: [Buffer,Buffer]) {
@@ -61,9 +64,13 @@ export async function saveOfficialTemplatePage(actor: EmployeeContext, page: Off
 async function databasePages(tx: typeof db | Transaction) {
   const [whole,one,two] = await Promise.all([templateVersion,`${templateVersion}:page1`,`${templateVersion}:page2`].map(id=>
     tx.select().from(atelierOfficialTemplates).where(eq(atelierOfficialTemplates.id,id)).limit(1).then(rows=>rows[0])));
-  const approvedPage = (index: number, stored: Array<string | undefined>) =>
-    stored.map(value => Buffer.from(value ?? "", "base64")).find(bytes => matchesPage(bytes, index)) ?? null;
-  return { first: approvedPage(0, [whole?.firstPage, one?.firstPage]), second: approvedPage(1, [whole?.secondPage, two?.secondPage]) };
+  const approvedPage = (index: number, stored: Array<string | undefined>) => {
+    const bytes = stored.map(value => Buffer.from(value ?? "", "base64")).find(candidate => matchesPage(candidate, index)) ?? null;
+    return { bytes, invalid: !bytes && stored.some(Boolean) };
+  };
+  const first = approvedPage(0, [whole?.firstPage, one?.firstPage]);
+  const second = approvedPage(1, [whole?.secondPage, two?.secondPage]);
+  return { first: first.bytes, second: second.bytes, invalid: first.invalid || second.invalid };
 }
 
 export async function readOfficialReadiness(): Promise<OfficialReadiness> {
@@ -92,21 +99,24 @@ export async function readOfficialTemplate(tx: typeof db | Transaction = db, ver
   if (version !== templateVersion) throw templateUnavailable();
   const root = process.env.ATELIER_OFFICIAL_TEMPLATE_DIR?.trim();
   if (root) {
-    if (!isAbsolute(root)) throw templateUnavailable();
-    try {
-      const pages = await Promise.all(["1.jpg","2.jpg"].map(async name => {
+    if (!isAbsolute(root)) throw templateIntegrityFailed();
+    const pages = await Promise.allSettled(["1.jpg","2.jpg"].map(async name => {
         const file = await realpath(join(root,name));
-        if (relative(resolve("public"), file).split(/[\\/]/)[0] !== "..") throw templateUnavailable();
+        if (relative(resolve("public"), file).split(/[\\/]/)[0] !== "..") throw templateIntegrityFailed();
         const info = await stat(file);
-        if (!info.isFile() || info.size < 4 || info.size > 2_500_000) throw templateUnavailable();
+        if (!info.isFile() || info.size < 4 || info.size > 2_500_000) throw templateIntegrityFailed();
         return readFile(file);
-      }));
-      const result:[Buffer,Buffer]=[pages[0],pages[1]];
-      if (process.env.NODE_ENV !== "test") approvedPages(result);
-      return result;
-    } catch { throw templateUnavailable(); }
+    }));
+    const invalid = pages.some((result, index) => result.status === "rejected"
+      ? (result.reason as NodeJS.ErrnoException)?.code !== "ENOENT"
+      : process.env.NODE_ENV !== "test" && !matchesPage(result.value, index));
+    if (invalid) throw templateIntegrityFailed();
+    const [first, second] = pages;
+    if (first.status !== "fulfilled" || second.status !== "fulfilled") throw templateUnavailable();
+    return [first.value, second.value];
   }
-  const {first, second} = await databasePages(tx);
+  const {first, second, invalid} = await databasePages(tx);
+  if (invalid) throw templateIntegrityFailed();
   if (!first || !second) throw templateUnavailable();
   return [first, second];
 }

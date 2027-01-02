@@ -99,25 +99,30 @@ export async function collectStructuredOfficial(
   data: Data,
   budget: number,
   loadTemplate: () => Promise<[Buffer, Buffer]>,
-): Promise<StructuredOfficialArchive> {
+): Promise<{ archive?: StructuredOfficialArchive; coverage: { included: number; missingSerial: number; missingSnapshot: number; missingTemplate: number } }> {
+  const coverage = { included: 0, missingSerial: 0, missingSnapshot: 0, missingTemplate: 0 };
   const financialIds = new Set((data.finance ?? []).filter(row => row.kind === "contract").map(row => row.id));
-  const allowed = new Map((data.contracts ?? [])
-    .filter(row => row.status === "signed" && row.serial && financialIds.has(row.id))
-    .map(row => [row.id, row.serial]));
-  if (!allowed.size) throw new ApiError(422, "سند رسمی قابل‌صدور در محدودهٔ انتخابی پیدا نشد.");
+  const eligible = (data.contracts ?? []).filter(row => row.status === "signed" && financialIds.has(row.id));
+  const allowed = new Map(eligible.filter(row => row.serial).map(row => [row.id, row.serial]));
+  coverage.missingSerial = eligible.length - allowed.size;
+  if (!allowed.size) return { coverage };
   const maxDocuments = 100;
   if (allowed.size > maxDocuments) throw limit();
 
   const ids = [...allowed.keys()];
-  type DocumentRow = { id: string; serial: string; revision: string; snapshot: Record<string, string> | null };
+  type DocumentRow = { id: string; serial: string; revision: string; snapshot: Record<string, string> | null; oversized: boolean | null; missing: boolean };
   const current = await client.query<DocumentRow>(`
     SELECT id, official_serial AS serial, 'current' AS revision,
+      official_snapshot IS NULL AS missing,
+      octet_length(official_snapshot::text) > 131072 AS oversized,
       CASE WHEN octet_length(official_snapshot::text) <= 131072 THEN official_snapshot END AS snapshot
     FROM studio_contracts WHERE id = ANY($1::uuid[]) AND status='signed' ORDER BY id
   `, [ids]);
   if (current.rows.length !== ids.length) throw new ApiError(409, "نسخهٔ جاری یک قرارداد در دسترس نیست.");
   const history = await client.query<DocumentRow>(`
     SELECT entity_id AS id, details->>'serial' AS serial, id AS revision,
+      false AS missing,
+      octet_length((details->'nextSnapshot')::text) > 131072 AS oversized,
       CASE WHEN octet_length((details->'nextSnapshot')::text) <= 131072 THEN details->'nextSnapshot' END AS snapshot
     FROM audit_logs WHERE entity_type='studio_contract' AND action='ATELIER_OFFICIAL_PRESENTATION_CORRECTED'
       AND entity_id = ANY($1::uuid[]) AND details->>'schema'='atelier-official-revision-v1'
@@ -128,20 +133,46 @@ export async function collectStructuredOfficial(
   const documents: StructuredOfficialDocument[] = [];
   for (const row of [...current.rows, ...history.rows]) {
     if (!allowed.has(row.id) || !/^\d{4}$/.test(row.serial) ||
-      (row.revision === "current" && row.serial !== allowed.get(row.id)) ||
-      row.snapshot?.templateVersion !== version) {
+      (row.revision === "current" && row.serial !== allowed.get(row.id))) {
       throw new ApiError(409, "شماره، نسخه یا دادهٔ رسمی یک قرارداد برای بازتولید معتبر نیست.");
     }
-    const document = { contractId: row.id, revision: row.revision, serial: row.serial, values: row.snapshot };
+    if (row.oversized) throw limit();
+    if (row.snapshot === null && row.revision === "current" && row.missing) {
+      coverage.missingSnapshot++;
+      continue;
+    }
+    const snapshot = row.snapshot;
+    const fields = snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)
+      ? Object.entries(snapshot) : null;
+    if (!snapshot || !fields?.length || fields.length > 100 || fields.some(([key, value]) =>
+      !/^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key) || typeof value !== "string" || value.length > 8192) ||
+      (snapshot.templateVersion && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(snapshot.templateVersion))) {
+      throw new ApiError(409, "دادهٔ رسمی ثبت‌شده معتبر نیست.");
+    }
+    if (snapshot.templateVersion !== version) {
+      coverage.missingTemplate++;
+      continue;
+    }
+    const document = { contractId: row.id, revision: row.revision, serial: row.serial, values: snapshot };
     budget -= Buffer.byteLength(JSON.stringify(document)) + 1;
     if (budget <= 0) throw limit();
     documents.push(document);
   }
-  const [first, second] = await loadTemplate();
+  if (!documents.length) return { coverage };
+  let pages: [Buffer, Buffer];
+  try {
+    pages = await loadTemplate();
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== "OFFICIAL_TEMPLATE_UNAVAILABLE") throw error;
+    coverage.missingTemplate += documents.length;
+    return { coverage };
+  }
+  const [first, second] = pages;
   const page = (bytes: Buffer) => ({ sha256: digest(bytes), bytes: bytes.toString("base64") });
   const template: StructuredOfficialArchive["template"] = { version, pages: [page(first), page(second)] };
   if (Buffer.byteLength(JSON.stringify(template)) >= budget) throw limit();
-  return { template, documents };
+  coverage.included = documents.length;
+  return { archive: { template, documents }, coverage };
 }
 const projects =
   " FROM studio_contracts c JOIN studio_projects p ON p.id=c.studio_project_id ";
@@ -600,7 +631,7 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
   busy = true;
   try {
     let approvedPermissions: string[] = [];
-    const snapshot = await readOnly(async (client) => {
+    const { snapshot, coverage } = await readOnly(async (client) => {
       const { actor, atelier, atelierName } = await authorized(client);
       approvedPermissions = [...actor.permissions].sort();
       const time = (
@@ -641,11 +672,14 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
         data,
         pdfs,
       };
-      if (!input.structured) return { ...base, reader: 1 as const };
+      if (!input.structured) return { snapshot: { ...base, reader: 1 as const }, coverage: undefined };
       const { readOfficialTemplate } = await import("./studio/officialTemplate");
-      const officialDocuments = await collectStructuredOfficial(client, data, 20 * 1024 * 1024 - bytes,
+      const { archive: officialDocuments, coverage } = await collectStructuredOfficial(client, data, 20 * 1024 * 1024 - bytes,
         () => readOfficialTemplate(drizzle(client)));
-      return { ...base, reader: 2 as const, officialDocuments };
+      return {
+        snapshot: officialDocuments ? { ...base, reader: 2 as const, officialDocuments } : { ...base, reader: 1 as const },
+        coverage,
+      };
     });
     const keyFile = process.env.HEKMAT_OFFLINE_SIGNING_KEY_FILE;
     if (!keyFile) throw new ApiError(503, "کلید امضای خروجی تنظیم نشده است.");
@@ -677,10 +711,11 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
           modules: snapshot.scope,
           pdfCount: snapshot.pdfs.length,
           ...(snapshot.reader === 2 ? { officialCount: snapshot.officialDocuments.documents.length } : {}),
+          ...(coverage ? { officialCoverage: coverage } : {}),
         }),
       ],
     );
-    return { result, id: snapshot.id, time: snapshot.time };
+    return { result, id: snapshot.id, time: snapshot.time, coverage };
   } finally {
     busy = false;
   }

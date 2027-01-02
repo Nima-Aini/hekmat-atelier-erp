@@ -222,6 +222,14 @@ if (!staging) {
     assert.equal(pkg.status,200);
     const bytes=Buffer.from(await pkg.arrayBuffer());
     assert.equal(bytes.subarray(9,1+bytes[0]-108).toString(),"ws-"+id);
+    const recordsOnly=await request(api,"POST",{
+      modules:["customers","contracts","finance"],password,pdfs:false,structured:true,
+    },cookies[index]);
+    assert.equal(recordsOnly.status,200,"Document unavailability must preserve the records package");
+    const coverage=JSON.parse(recordsOnly.headers.get("X-Official-Document-Coverage"));
+    assert.equal(coverage.included,0);
+    const recordsBytes=Buffer.from(await recordsOnly.arrayBuffer());
+    assert.equal(recordsBytes.subarray(9,1+recordsBytes[0]-108).toString(),"ws-"+id);
     const sec=signedCookie(await login(id+":secretary-"+id,password),"__Host-hekmat_atelier_route");
     assert.equal((await request("/api/atelier/customers/phones","POST",{action:"preview",filters:{}},sec)).status,403);
     assert.equal((await request(url,"GET",undefined,sec)).status,404);

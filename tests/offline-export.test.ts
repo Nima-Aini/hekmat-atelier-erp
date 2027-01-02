@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { allowed, collect, collectStructuredOfficial, parseExport } from "../src/services/offlineExport";
 import { enabledFor } from "../src/services/offlineConfig";
 import { POST } from "../src/app/api/atelier/offline/route";
+import { ApiError } from "../src/lib/apiError";
 vi.mock("@/db", () => ({ pool: {}, activeDatabaseDriver: "postgres" }));
 vi.mock("@/services/access", () => ({ getEmployeeContext: async () => null }));
 afterEach(() => vi.unstubAllEnvs());
@@ -161,11 +162,12 @@ it("collects current and historical documents only for contracts in both allowed
   const photo = Buffer.from([255, 216, 128, 255, 217]);
   const loadTemplate = vi.fn<() => Promise<[Buffer, Buffer]>>().mockResolvedValue([photo, photo]);
   const record = await collectStructuredOfficial({ query } as unknown as PoolClient, data, 5000, loadTemplate);
-  expect(record.documents).toEqual([
+  expect(record.archive?.documents).toEqual([
     { contractId: id, serial: "0018", revision: "current", values: first.snapshot },
     { contractId: id, serial: "0017", revision, values: history.snapshot },
   ]);
-  expect(record.template.pages).toHaveLength(2);
+  expect(record.archive?.template.pages).toHaveLength(2);
+  expect(record.coverage).toEqual({ included: 2, missingSerial: 0, missingSnapshot: 0, missingTemplate: 0 });
   expect(query.mock.calls[0][1]).toEqual([[id]]);
   expect(query.mock.calls[1][1]).toEqual([[id], 100]);
   expect(query.mock.calls.every(([sql]) => !sql.includes("issued.json"))).toBe(true);
@@ -180,6 +182,8 @@ it("fails closed on absent, mismatched and over-budget structured documents", as
   for (const [rows, budget, status] of [
     [[], 5000, 409],
     [[{ ...first, serial: "0999" }], 5000, 409],
+    [[{ ...first, snapshot: null, missing: false }], 5000, 409],
+    [[{ ...first, snapshot: null, oversized: true }], 5000, 413],
     [[first], 1, 413],
   ] as const) {
     const query = vi.fn().mockResolvedValueOnce({ rows }).mockResolvedValueOnce({ rows: [] });
@@ -187,4 +191,33 @@ it("fails closed on absent, mismatched and over-budget structured documents", as
       .rejects.toMatchObject({ status });
   }
   expect(loadTemplate).not.toHaveBeenCalled();
+});
+
+it("keeps all authorized records while reporting unavailable official documents", async () => {
+  const [present, missing, old, unnumbered] = Array.from({ length: 4 }, () => crypto.randomUUID());
+  const documents = [
+    { id: present, serial: "0018", revision: "current", snapshot: { templateVersion: "fardis-v1" } },
+    { id: missing, serial: "0019", revision: "current", snapshot: null, missing: true },
+    { id: old, serial: "0020", revision: "current", snapshot: { templateVersion: "retired-v1" } },
+  ];
+  const data = {
+    contracts: [...documents.map(({ id, serial }) => ({ id, serial, status: "signed" })), { id: unnumbered, status: "signed" }],
+    finance: [present, missing, old, unnumbered].map(id => ({ id, kind: "contract" })),
+  };
+  const original = JSON.stringify(data);
+  const jpeg = Buffer.from([255, 216, 128, 255, 217]);
+  const sources = () => ({
+    query: vi.fn().mockResolvedValueOnce({ rows: documents }).mockResolvedValueOnce({ rows: [] }),
+  }) as unknown as PoolClient;
+  const result = await collectStructuredOfficial(sources(), data, 5000, async () => [jpeg, jpeg]);
+  expect(result.archive?.documents.map(row => row.contractId)).toEqual([present]);
+  expect(result.coverage).toEqual({ included: 1, missingSerial: 1, missingSnapshot: 1, missingTemplate: 1 });
+  const absent = await collectStructuredOfficial(sources(), data, 5000, async () => {
+    throw new ApiError(503, "not installed", "OFFICIAL_TEMPLATE_UNAVAILABLE");
+  });
+  expect(absent).toEqual({ coverage: { included: 0, missingSerial: 1, missingSnapshot: 1, missingTemplate: 2 } });
+  expect(JSON.stringify(data)).toBe(original);
+  await expect(collectStructuredOfficial(sources(), data, 5000, async () => {
+    throw new ApiError(503, "invalid asset", "OFFICIAL_TEMPLATE_INTEGRITY_FAILED");
+  })).rejects.toMatchObject({ code: "OFFICIAL_TEMPLATE_INTEGRITY_FAILED" });
 });

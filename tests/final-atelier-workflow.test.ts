@@ -738,10 +738,13 @@ describe("Final Iranian atelier workflow", () => {
         finance: [{ id: existing.id, kind: "contract" }],
       };
       const jpeg = Buffer.from([255, 216, 128, 255, 217]);
-      const archive = await collectStructuredOfficial(client, data, 5000, async () => [jpeg, jpeg]);
-      expect(archive.documents[0]).toMatchObject({ contractId: existing.id, revision: "current", values: stored });
-      expect(archive.documents.find(row => row.revision === historyId)?.values.customerName).toBe("تاریخی ساختگی");
-      expect(archive.template.pages).toHaveLength(2);
+      const { archive, coverage } = await collectStructuredOfficial(client, data, 5000, async () => [jpeg, jpeg]);
+      expect(archive?.documents[0]).toMatchObject({ contractId: existing.id, revision: "current", values: stored });
+      expect(archive?.documents.find(row => row.revision === historyId)?.values.customerName).toBe("تاریخی ساختگی");
+      expect(archive?.template.pages).toHaveLength(2);
+      expect(coverage).toEqual({
+        included: archive?.documents.length, missingSerial: 0, missingSnapshot: 0, missingTemplate: 0,
+      });
       await client.query("COMMIT");
     } finally {
       await client.query("ROLLBACK");

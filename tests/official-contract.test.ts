@@ -11,6 +11,7 @@ import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveCont
 import { contractCustomerFields } from "@/lib/contractCustomerFields";
 import { officialRange, persianDigits } from "@/lib/officialContract";
 import { renderOfficialContract, renderOfflineOfficialContract } from "@/lib/officialContractPrint";
+import { readOfficialTemplate } from "@/services/studio/officialTemplate";
 import { toJalaliDate } from "@/lib/dateUtils";
 
 const actor={employeeId:"c1710000-0000-4000-8000-000000000001", employeeName:"مدیر آزمایشی", permissions:new Set(["*"])};
@@ -51,6 +52,18 @@ describe("official Fardis contracts",()=>{
     expect(persianDigits("0017")).toBe("۰۰۱۷");
     expect(officialRange({contract:{officialStart:"٠٠١٧",officialEnd:"۰۰۲۰"}})).toEqual({start:"0017",end:"0020"});
     expect(()=>officialRange({contract:{officialStart:"17",officialEnd:"0020"}})).toThrow();
+  });
+  it("distinguishes an uninstalled template from a malformed asset even when the other page is absent",async()=>{
+    const isolated=await mkdtemp(join(tmpdir(),"atelier-official-missing-"));
+    process.env.ATELIER_OFFICIAL_TEMPLATE_DIR=isolated;
+    try {
+      await expect(readOfficialTemplate()).rejects.toMatchObject({code:"OFFICIAL_TEMPLATE_UNAVAILABLE"});
+      await writeFile(join(isolated,"2.jpg"),Buffer.from([0xff,0xd8]));
+      await expect(readOfficialTemplate()).rejects.toMatchObject({code:"OFFICIAL_TEMPLATE_INTEGRITY_FAILED"});
+    } finally {
+      process.env.ATELIER_OFFICIAL_TEMPLATE_DIR=fixtureDir;
+      await rm(isolated,{recursive:true,force:true});
+    }
   });
   it("approves without a template, preserves real installments and allows idempotent serial recovery",async()=>{
     const [bad,a,b,c] = await Promise.all([draft("01",{}),draft("02",details),draft("03",details),draft("04",details)]);

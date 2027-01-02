@@ -69,12 +69,23 @@ export default function OfflineExport() {
       a.click();
       setLatest(response.headers.get("X-Exported-At") || "");
       setTimeout(() => URL.revokeObjectURL(url), 30000);
+      const coverageHeader = response.headers.get("X-Official-Document-Coverage");
+      const coverage = coverageHeader ? JSON.parse(coverageHeader) as {
+        included: number; missingSerial: number; missingSnapshot: number; missingTemplate: number;
+      } : null;
+      const documentNotice = !coverage ? "" : [
+        coverage.included ? `${coverage.included} نسخهٔ رسمی در بسته قرار گرفت.` : "بسته هیچ نسخهٔ رسمی قابل چاپ ندارد.",
+        coverage.missingSerial ? `${coverage.missingSerial} قرارداد شمارهٔ رسمی ندارد.` : "",
+        coverage.missingSnapshot ? `دادهٔ ثبت‌شدهٔ ${coverage.missingSnapshot} نسخهٔ رسمی موجود نیست.` : "",
+        coverage.missingTemplate ? `قالب ${coverage.missingTemplate} نسخهٔ رسمی در دسترس نیست.` : "",
+      ].filter(Boolean).join(" ");
       setNotice(
         "خروجی " +
           toJalaliDate(response.headers.get("X-Exported-At"), {
             showTime: true,
           }) +
-          " آماده شد. در برنامه ویندوز «انتخاب بسته» را بزنید و رمز همین خروجی را وارد کنید.",
+          " آماده شد. " + (documentNotice ? documentNotice + " " : "") +
+          "در برنامه ویندوز «انتخاب بسته» را بزنید و رمز همین خروجی را وارد کنید.",
       );
     } catch (error) {
       setNotice(
