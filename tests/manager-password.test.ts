@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
-import { beforeAll, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
-import { auditLogs, employeeAccounts, employees, roles } from "@/db/schema";
-import { hashPassword, signSession, verifyPassword } from "@/services/employeeAuth";
+import { auditLogs, authLoginAttempts, employeeAccounts, employees, roles } from "@/db/schema";
+import { hashPassword, loginAttemptKey, signSession, verifyPassword } from "@/services/employeeAuth";
 import * as audit from "@/services/audit";
 import { POST as login } from "@/app/api/auth/employee-login/route";
 import { POST as logout } from "@/app/api/auth/employee-logout/route";
@@ -17,6 +17,7 @@ const replacement = " عبارت جدید ۴۵۶ test ";
 const subsequent = "عبارت آزمایشی بعدی ۷۸۹";
 const host = "localhost";
 const form = { currentPassword: original, newPassword: replacement, confirmation: replacement };
+const fixtures: Array<typeof employeeAccounts.$inferSelect> = [];
 
 function request(path: string, data?: unknown, cookie?: string, origin = `http://${host}`) {
   const headers = { host, origin, ...(cookie ? { cookie } : {}), "content-type": "application/json" };
@@ -32,6 +33,7 @@ async function account(code: string) {
   const [row] = await db.insert(employeeAccounts).values({
     employeeId: employee.id, username, roleId: role.id, passwordHash: hashPassword(original),
   }).returning();
+  fixtures.push(row);
   return row;
 }
 
@@ -42,6 +44,21 @@ async function session(username: string, password = original) {
 }
 
 beforeAll(migrateDatabase, 60_000);
+afterEach(async () => {
+  if (!fixtures.length) return;
+  const employeeIds = fixtures.map(row => row.employeeId);
+  const attemptKeys = fixtures.flatMap(row => [
+    loginAttemptKey(row.id, "manager-password-change"),
+    loginAttemptKey(row.username, "unknown"),
+  ]);
+  await db.transaction(async tx => {
+    await tx.delete(auditLogs).where(inArray(auditLogs.actorEmployeeId, employeeIds));
+    await tx.delete(authLoginAttempts).where(inArray(authLoginAttempts.key, attemptKeys));
+    // The test database is shared across files in PostgreSQL CI; account rows cascade with their fixture employees.
+    await tx.delete(employees).where(inArray(employees.id, employeeIds));
+  });
+  fixtures.length = 0;
+});
 
 it("changes only the authenticated manager credential and invalidates all of their old sessions", async () => {
   const manager = await account("admin");
