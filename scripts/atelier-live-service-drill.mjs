@@ -304,6 +304,32 @@ if (!staging) {
   await awaitCredentials();
   console.log("Both tenant runtimes received the rotated and restored synthetic credentials.");
 
+  const username = "drill-alpha:manager-renamed";
+  const oldAlpha = signedCookie(await login(username, patch.password), "__Host-hekmat_atelier_route");
+  const oldAlphaSecond = signedCookie(await login(username, patch.password), "__Host-hekmat_atelier_route");
+  const liveBeta = signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route");
+  const selfServicePassword = randomBytes(22).toString("hex");
+  const passwordResponse = await request("/api/auth/manager-password", "POST", {
+    currentPassword: patch.password, newPassword: selfServicePassword, confirmation: selfServicePassword,
+  }, oldAlpha);
+  assert.equal(passwordResponse.status, 200, "Synthetic routed password change");
+  assert(passwordResponse.headers.getSetCookie().some(value => value.startsWith("__Host-hekmat_atelier_route=;")));
+  const self = "/api/auth/employee-me";
+  assert.equal((await request(self, "GET", undefined, oldAlphaSecond)).status, 401);
+  assert.equal((await request(self, "GET", undefined, liveBeta)).status, 200);
+  systemctl(["restart", "hekmat-atelier-runtime@1.service"]);
+  await waitFor("ACTIVE", ids);
+  let alphaReady = false;
+  for (let attempt = 0; attempt < 30 && !alphaReady; attempt++) {
+    alphaReady = (await request("/api/health", "GET", undefined, oldAlpha)).ok;
+    if (!alphaReady) await sleep(1000);
+  }
+  assert(alphaReady, "Synthetic alpha service did not become ready after restart.");
+  assert.equal((await login(username, patch.password)).status, 401);
+  assert.equal((await login(username, selfServicePassword)).status, 200);
+  assert.equal((await request(self, "GET", undefined, oldAlpha)).status, 401);
+  assert.equal((await request(self, "GET", undefined, liveBeta)).status, 200);
+
   systemctl(["stop", "hekmat-atelier-operator.socket", "hekmat-atelier-operator.service"]);
   try {
     assert.equal((await request("/platform")).status, 200);

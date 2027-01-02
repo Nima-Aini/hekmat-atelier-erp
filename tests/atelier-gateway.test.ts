@@ -106,6 +106,15 @@ async function mockBackend(name: string) {
       res.setHeader("Set-Cookie", [`${EMPLOYEE_COOKIE}=${name}.employee.private; HttpOnly; Path=/`, `${CENTRAL_COOKIE}=forged; Path=/`]);
     }
     if (req.url === "/api/auth/employee-logout") res.setHeader("Set-Cookie", [`${EMPLOYEE_COOKIE}=; Path=/; Max-Age=0`]);
+    if (req.url === "/api/auth/manager-password" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      if (JSON.parse(Buffer.concat(chunks).toString()).currentPassword !== "fixture-passphrase") {
+        res.writeHead(422).end();
+        return;
+      }
+      res.setHeader("Set-Cookie", [`${EMPLOYEE_COOKIE}=; Path=/; Max-Age=0`]);
+    }
     if (req.url === "/api/unsafe-location") { res.writeHead(302, { Location: base + "//wrong.invalid/" }).end(); return; }
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ server: name }));
@@ -167,6 +176,18 @@ describe("atelier gateway over real loopback HTTP", () => {
     expect(logout.status).toBe(200);
     expect(onlyCookie(logout, LOCAL_ROUTE_COOKIE)).toBe(LOCAL_ROUTE_COOKIE + "=");
     expect(hits.at(-1)?.server).toBe("alpha");
+  });
+
+  it("clears the routed tenant session after a successful password change only", async () => {
+    const ticket = onlyCookie(await logIn("alpha:manager"), LOCAL_ROUTE_COOKIE)!;
+    const path = "/api/auth/manager-password";
+    const failed = await request(path, "POST", { currentPassword: "wrong" }, ticket);
+    expect(failed.status).toBe(422);
+    expect(onlyCookie(failed, LOCAL_ROUTE_COOKIE)).toBeUndefined();
+    const changed = await request(path, "POST", { currentPassword: "fixture-passphrase" }, ticket);
+    expect(changed.status).toBe(200);
+    expect(onlyCookie(changed, LOCAL_ROUTE_COOKIE)).toBe(LOCAL_ROUTE_COOKIE + "=");
+    expect(hits.at(-1)).toMatchObject({ server: "alpha", path, cookie: `${EMPLOYEE_COOKIE}=alpha.employee.private` });
   });
 
   it("never forwards employee credentials until the configured backend identifies as the selected atelier", async () => {
