@@ -1,3 +1,4 @@
+import { PGlite } from "@electric-sql/pglite";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PoolClient } from "pg";
 import { allowed, collect, collectStructuredOfficial, parseExport } from "../src/services/offlineExport";
@@ -173,6 +174,67 @@ it("collects current and historical documents only for contracts in both allowed
   expect(query.mock.calls.every(([sql]) => !sql.includes("issued.json"))).toBe(true);
   expect(loadTemplate).toHaveBeenCalledOnce();
 });
+
+it("keeps running and completed dossiers in the approved range without widening project or finance access", async () => {
+  const database = new PGlite();
+  const project = crypto.randomUUID();
+  const otherProject = crypto.randomUUID();
+  const customer = crypto.randomUUID();
+  const [running, completed, cancelled, hidden, revision] = Array.from({ length: 5 }, () => crypto.randomUUID());
+  try {
+    await database.exec(`
+      CREATE TABLE employee_project_assignments (employee_id uuid, project_id uuid, permission_set jsonb, status text);
+      CREATE TABLE studio_customers (id uuid, customer_id uuid);
+      CREATE TABLE studio_projects (id uuid, project_id uuid, studio_customer_id uuid);
+      CREATE TABLE studio_contracts (
+        id uuid, studio_project_id uuid, status text, official_serial text, official_snapshot jsonb,
+        contract_number text, contract_date timestamp, program_date timestamp, delivery_commitment_date timestamp,
+        execution_location text, notes text
+      );
+      CREATE TABLE studio_contract_items (contract_id uuid, title text, quantity numeric, position integer);
+      CREATE TABLE audit_logs (id uuid, entity_id uuid, entity_type text, action text, details jsonb, created_at timestamp);
+      CREATE TABLE studio_calendar_events (id uuid, owner_employee_id uuid, studio_project_id uuid);
+      CREATE TABLE studio_reservations (id uuid, title text, reserved_at timestamp, reserved_until timestamp, status text,
+        customer_name text, mobile text, owner_employee_id uuid, viewer_employee_ids jsonb, assigned_personnel_id uuid, shared_personnel_ids jsonb);
+      CREATE TABLE studio_personnel (id uuid, employee_id uuid, status text);
+      CREATE TABLE reservation_managers (reservation_id uuid, personnel_id uuid);
+
+    `);
+    await database.query("INSERT INTO employee_project_assignments VALUES ($1,$2,'{}','active')", [actor.employeeId, project]);
+    await database.query("INSERT INTO studio_customers VALUES ($1,$1)", [customer]);
+    await database.query("INSERT INTO studio_projects VALUES ($1,$1,$3),($2,$2,$3)", [project, otherProject, customer]);
+    for (const [id, projectId, status, serial] of [
+      [running, project, "in_progress", "0018"], [completed, project, "completed", "0019"],
+      [cancelled, project, "cancelled", "0020"], [hidden, otherProject, "completed", "0021"],
+    ]) {
+      await database.query(
+        "INSERT INTO studio_contracts VALUES ($1,$2,$3,$4,$5::jsonb,$4,CURRENT_TIMESTAMP,NULL,NULL,NULL,NULL)",
+        [id, projectId, status, serial, JSON.stringify({ templateVersion: "fardis-v1", customerName: "آزمایشی" })],
+      );
+    }
+    await database.query(
+      "INSERT INTO audit_logs VALUES ($1,$2,'studio_contract','ATELIER_OFFICIAL_PRESENTATION_CORRECTED',$3::jsonb,CURRENT_TIMESTAMP)",
+      [revision, completed, JSON.stringify({
+        schema: "atelier-official-revision-v1", serial: "0019",
+        nextSnapshot: { templateVersion: "fardis-v1", customerName: "نسخهٔ قبلی ساختگی" },
+      })],
+    );
+    await database.exec("BEGIN READ ONLY");
+    const client = database as unknown as PoolClient;
+    const { data } = await collect(client, actor, ["contracts"], new Date().toISOString(), "0018-0021");
+    expect(data.contracts?.map(row => [row.id, row.status]).sort())
+      .toEqual([[running, "in_progress"], [completed, "completed"]].sort());
+    const jpeg = Buffer.from([255, 216, 128, 255, 217]);
+    const official = await collectStructuredOfficial(client, { ...data, finance: [{ id: completed, kind: "contract" }] }, 10000, async () => [jpeg, jpeg]);
+    expect(official.archive?.documents).toMatchObject([
+      { contractId: completed, revision: "current", values: { customerName: "آزمایشی" } },
+      { contractId: completed, revision, values: { customerName: "نسخهٔ قبلی ساختگی" } },
+    ]);
+    await database.exec("ROLLBACK");
+  } finally {
+    await database.close();
+  }
+}, 15000);
 
 it("fails closed on absent, mismatched and over-budget structured documents", async () => {
   const id = crypto.randomUUID();

@@ -25,6 +25,7 @@ import {
   Moon,
   Search,
 } from "lucide-react";
+import { isIssuedContractStatus } from "@/lib/officialContract";
 import { CalendarMonthGrid } from "@/components/atelier/CalendarMonthGrid";
 import {
   OverviewCard,
@@ -84,6 +85,8 @@ const enumNames = {
   operational_alert: "یادآوری برنامه",
   draft: "پیش‌نویس",
   signed: "تأییدشده",
+  in_progress: "در حال اجرا",
+  completed: "تکمیل‌شده",
   scheduled: "برنامه‌ریزی‌شده",
   active: "فعال",
   issued: "صادرشده",
@@ -460,13 +463,13 @@ function Records({ section, rows, open, reports, customer }) {
       decorated.filter(
         (r) =>
           !invalid &&
-          (!status || status === r.status) &&
+          (!status || (section === "contracts" && status === "signed" ? isIssuedContractStatus(r.status ?? "") : status === r.status)) &&
           (!kind || kind === r.kind) &&
           (!start || Date.parse(r.date) >= +start) &&
           (!end || Date.parse(r.date) <= +end) &&
           (!needle || index.get(r.id).includes(needle)),
       ),
-    [decorated, needle, index, start, end, invalid, status, kind],
+    [section, decorated, needle, index, start, end, invalid, status, kind],
   );
   const columns = [
     "title",
@@ -517,7 +520,7 @@ function Records({ section, rows, open, reports, customer }) {
               }}
             >
               {v ? enumNames[v] : "همه قراردادها"} ·{" "}
-              {fa(v ? rows.filter((r) => r.status === v).length : rows.length)}
+              {fa(v ? rows.filter((r) => v === "signed" ? isIssuedContractStatus(r.status ?? "") : r.status === v).length : rows.length)}
             </button>
           ))}
         </div>

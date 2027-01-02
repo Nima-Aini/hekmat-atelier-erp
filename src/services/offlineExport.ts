@@ -25,6 +25,9 @@ import {
   type StructuredOfficialDocument,
 } from "@/lib/offlineFields";
 import { seal, digest } from "@/lib/offlinePackage";
+import { isIssuedContractStatus, issuedContractStatuses } from "@/lib/officialContract";
+
+const issuedStatusesSql = issuedContractStatuses.map(status => `'${status}'`).join(",");
 
 const forbidden = () =>
   new ApiError(403, "دسترسی خروجی آفلاین برای این حساب فعال نیست.");
@@ -102,7 +105,7 @@ export async function collectStructuredOfficial(
 ): Promise<{ archive?: StructuredOfficialArchive; coverage: { included: number; missingSerial: number; missingSnapshot: number; missingTemplate: number } }> {
   const coverage = { included: 0, missingSerial: 0, missingSnapshot: 0, missingTemplate: 0 };
   const financialIds = new Set((data.finance ?? []).filter(row => row.kind === "contract").map(row => row.id));
-  const eligible = (data.contracts ?? []).filter(row => row.status === "signed" && financialIds.has(row.id));
+  const eligible = (data.contracts ?? []).filter(row => isIssuedContractStatus(row.status ?? "") && financialIds.has(row.id));
   const allowed = new Map(eligible.filter(row => row.serial).map(row => [row.id, row.serial]));
   coverage.missingSerial = eligible.length - allowed.size;
   if (!allowed.size) return { coverage };
@@ -116,7 +119,7 @@ export async function collectStructuredOfficial(
       official_snapshot IS NULL AS missing,
       octet_length(official_snapshot::text) > 131072 AS oversized,
       CASE WHEN octet_length(official_snapshot::text) <= 131072 THEN official_snapshot END AS snapshot
-    FROM studio_contracts WHERE id = ANY($1::uuid[]) AND status='signed' ORDER BY id
+    FROM studio_contracts WHERE id = ANY($1::uuid[]) AND status IN (${issuedStatusesSql}) ORDER BY id
   `, [ids]);
   if (current.rows.length !== ids.length) throw new ApiError(409, "نسخهٔ جاری یک قرارداد در دسترس نیست.");
   const history = await client.query<DocumentRow>(`
@@ -177,7 +180,7 @@ export async function collectStructuredOfficial(
 const projects =
   " FROM studio_contracts c JOIN studio_projects p ON p.id=c.studio_project_id ";
 const scope = " ($1::uuid[] IS NULL OR p.project_id=ANY($1)) ";
-const visible = " c.status IN ('draft','signed') ";
+const visible = ` c.status IN ('draft',${issuedStatusesSql}) `;
 const queries: Record<Module, string> = {
   customers: `SELECT DISTINCT u.id,u.name title,u.mobile,u.phone,u.address,u.city,sc.notes ${projects}
  JOIN studio_customers sc ON sc.id=p.studio_customer_id JOIN customers u ON u.id=sc.customer_id WHERE ${scope} AND ${visible}`,
@@ -186,7 +189,7 @@ const queries: Record<Module, string> = {
  (SELECT string_agg(i.title || ' × ' || trim_scale(i.quantity)::text,'، ' ORDER BY i.position) FROM studio_contract_items i WHERE i.contract_id=c.id) services
  ${projects} JOIN studio_customers sc ON sc.id=p.studio_customer_id WHERE ${scope} AND ${visible}`,
   calendar: `SELECT c.id,p.title,c.program_date date,c.program_end_date "end",c.execution_location location,c.status
- ${projects} WHERE ${scope} AND c.status='signed' AND c.program_date IS NOT NULL
+ ${projects} WHERE ${scope} AND c.status IN (${issuedStatusesSql}) AND c.program_date IS NOT NULL
  UNION ALL SELECT e.id,e.title,e.start_time,e.end_time,e.location,e.status FROM studio_calendar_events e
  JOIN studio_projects p ON p.id=e.studio_project_id WHERE ${scope} AND e.contract_id IS NULL AND (e.owner_employee_id IS NULL OR e.owner_employee_id=$2 OR $1 IS NULL)`,
   reservations: `SELECT r.id,r.title,r.reserved_at date,r.reserved_until "end",r.status,r.customer_name person,r.mobile
@@ -198,13 +201,13 @@ const queries: Record<Module, string> = {
  UNION ALL SELECT i.id,i.invoice_number,i.invoice_date,'invoice',i.grand_total,i.paid_amount,i.balance_due,i.invoice_discount,NULL,c.id,i.status,NULL
  ${projects} JOIN studio_customers sc ON sc.id=p.studio_customer_id
  JOIN invoices i ON i.id=c.invoice_id AND i.customer_id=sc.customer_id AND i.project_id IS NOT DISTINCT FROM p.project_id
- WHERE ${scope} AND c.status IN ('signed','in_progress','completed') AND i.status IN ('issued','corrected')
+ WHERE ${scope} AND c.status IN (${issuedStatusesSql}) AND i.status IN ('issued','corrected')
  UNION ALL SELECT a.id,a.title,a.due_date,'installment',a.amount,COALESCE((
    SELECT SUM(x.amount) FROM studio_installment_allocations x
    JOIN studio_project_payments sp ON sp.id=x.studio_payment_id AND sp.financial_status='posted' AND sp.invoice_id=c.invoice_id
    JOIN payments pay ON pay.id=sp.payment_id AND pay.status='completed' AND pay.payment_type='customer_receipt'
    JOIN invoices inv ON inv.id=c.invoice_id AND pay.customer_id=inv.customer_id AND pay.invoice_id=inv.id WHERE x.installment_id=a.id),0),NULL,NULL,NULL,c.id,c.status,NULL
- ${projects} JOIN studio_installments a ON a.contract_id=c.id WHERE ${scope} AND c.status='signed'
+ ${projects} JOIN studio_installments a ON a.contract_id=c.id WHERE ${scope} AND c.status IN (${issuedStatusesSql})
  UNION ALL SELECT t.id,COALESCE(t.title,t.payment_number),t.payment_date,CASE WHEN t.payment_type IN ('customer_receipt','manual_receipt') THEN 'payment' ELSE 'outflow' END,
  t.amount,NULL,NULL,NULL,NULL,c.id,t.status,t.payment_method FROM payments t LEFT JOIN studio_contracts c ON c.invoice_id=t.invoice_id
  LEFT JOIN studio_projects p ON p.id=c.studio_project_id WHERE t.status='completed' AND ($1 IS NULL OR (t.project_id=ANY($1) AND (c.id IS NULL OR p.project_id=t.project_id)))
@@ -388,7 +391,7 @@ async function archive(
   );
   const issued = new Map(
     data.contracts
-      ?.filter((c) => c.status === "signed" && c.serial && contracts.has(c.id))
+      ?.filter((c) => isIssuedContractStatus(c.status ?? "") && c.serial && contracts.has(c.id))
       .map((c) => [c.id, c.serial]),
   );
   if (!Array.isArray(index) || index.length > 2000) throw limit();
@@ -406,7 +409,7 @@ async function archive(
   const revisions = new Map<string, string>();
   if (issued.size) {
     const { rows } = await client.query(
-      "SELECT id,encode(sha256(convert_to(official_snapshot::text,'UTF8')),'hex') revision FROM studio_contracts WHERE id=ANY($1::uuid[]) AND status='signed'",
+      `SELECT id,encode(sha256(convert_to(official_snapshot::text,'UTF8')),'hex') revision FROM studio_contracts WHERE id=ANY($1::uuid[]) AND status IN (${issuedStatusesSql})`,
       [[...issued.keys()]],
     );
     for (const row of rows) revisions.set(row.id, row.revision);
@@ -500,7 +503,7 @@ export async function collect(
       const dossiers =
         "SELECT c.id,sc.customer_id " +
         projects +
-        " JOIN studio_customers sc ON sc.id=p.studio_customer_id WHERE c.status='signed' AND c.official_serial BETWEEN $2 AND $3 AND ($4::uuid[] IS NULL OR p.project_id=ANY($4))";
+        ` JOIN studio_customers sc ON sc.id=p.studio_customer_id WHERE c.status IN (${issuedStatusesSql}) AND c.official_serial BETWEEN $2 AND $3 AND ($4::uuid[] IS NULL OR p.project_id=ANY($4))`;
       params.push(...serials.split("-"), contractIds);
       if (k === "customers") sql += " AND c.id IN (SELECT id FROM dossier)";
       const where =
