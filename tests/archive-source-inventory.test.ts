@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import type { PoolClient } from "pg";
 import { expect, it, vi } from "vitest";
-import { assessBoundArchiveSources, inspectSources } from "../desktop/archive-source-inventory";
+import { assessBoundArchiveSources, inspectIssuedContractSources, inspectSources } from "../desktop/archive-source-inventory";
 
 it("matches archived current and historical snapshots by their database digest and serial", async () => {
   const db = new PGlite();
@@ -45,6 +45,35 @@ it("matches archived current and historical snapshots by their database digest a
     expect(result).toEqual({ references: 6, matchingSources: 2, missingSnapshots: 2, missingTemplates: 1, missingContracts: 1 });
     expect(template.mock.calls.flat().sort()).toEqual(["fardis-synthetic-legacy", "fardis-v1"]);
     expect(JSON.stringify(result)).not.toContain(id);
+  } finally {
+    await db.close();
+  }
+}, 30_000);
+
+it("reports issued contracts whose live structured sources cannot reproduce an official document", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec("CREATE TABLE studio_contracts (status text, official_serial text, official_snapshot jsonb)");
+    for (const [status, serial, snapshot] of [
+      ["signed", "0001", { templateVersion: "fardis-v1", customerName: "آزمایشی" }],
+      ["in_progress", "0002", { templateVersion: "fardis-v1" }],
+      ["completed", "0003", { templateVersion: "fardis-synthetic-legacy" }],
+      ["completed", null, { templateVersion: "fardis-v1" }],
+      ["signed", "0005", null],
+      ["in_progress", "bad", { templateVersion: "fardis-v1" }],
+      ["completed", "0007", { templateVersion: "fardis-v1", totalNumber: 123 }],
+      ["completed", "0008", []],
+      ["completed", "0010", Object.fromEntries(Array.from({ length: 20 }, (_, i) => ["field" + i, "x".repeat(8192)]))],
+      ["cancelled", "0009", { templateVersion: "fardis-v1" }],
+      ["draft", null, null],
+    ]) {
+      await db.query("INSERT INTO studio_contracts VALUES ($1,$2,$3::jsonb)", [status, serial, snapshot === null ? null : JSON.stringify(snapshot)]);
+    }
+    const template = vi.fn(async version => version === "fardis-v1");
+    const result = await inspectIssuedContractSources(db as unknown as Pick<PoolClient, "query">, template);
+    expect(result).toEqual({ issued: 9, missingSerial: 1, missingSnapshot: 1, invalidSnapshot: 4, missingTemplate: 1, matchingSources: 2 });
+    expect(template.mock.calls.flat().sort()).toEqual(["fardis-synthetic-legacy", "fardis-v1"]);
+    expect(JSON.stringify(result)).not.toContain("آزمایشی");
   } finally {
     await db.close();
   }

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { expect, it } from "vitest";
 import tenantCopy from "../desktop/ops/tenant-copy.mjs";
-import { inspectSources } from "../desktop/archive-source-inventory";
+import { inspectIssuedContractSources, inspectSources } from "../desktop/archive-source-inventory";
 import { renderOfflineOfficialContract } from "../src/lib/officialContractPrint";
 import { fresh } from "../src/lib/offlineProof.mjs";
 
@@ -31,11 +31,11 @@ it("reconstructs a historical contract from independently restored data and prot
   let restored;
   try {
     await source.exec(`
-      CREATE TABLE studio_contracts (id uuid PRIMARY KEY, official_serial text, official_snapshot jsonb);
+      CREATE TABLE studio_contracts (id uuid PRIMARY KEY, official_serial text, official_snapshot jsonb, status text);
       CREATE TABLE audit_logs (entity_type text, entity_id uuid, action text, details jsonb);
       CREATE TABLE atelier_official_templates (id text PRIMARY KEY, first_page text, second_page text);
     `);
-    await source.query("INSERT INTO studio_contracts VALUES ($1, $2, $3::jsonb)", [id, serial, JSON.stringify(updated)]);
+    await source.query("INSERT INTO studio_contracts VALUES ($1, $2, $3::jsonb, 'completed')", [id, serial, JSON.stringify(updated)]);
     await source.query(`
       INSERT INTO audit_logs VALUES ('studio_contract', $1, 'ATELIER_OFFICIAL_PRESENTATION_CORRECTED', $2::jsonb)
     `, [id, JSON.stringify({ schema: "atelier-official-revision-v1", serial, previousSnapshot: original, nextSnapshot: updated })]);
@@ -58,10 +58,14 @@ it("reconstructs a historical contract from independently restored data and prot
     await expect(readdir(join(restoredAssets, copy.archive))).rejects.toMatchObject({ code: "ENOENT" });
 
     restored = new PGlite({ loadDataDir: snapshot });
-    const matches = await inspectSources(restored, [{ id, serial, revision }], async version => {
+    const hasApprovedTemplate = async version => {
       const { rows } = await restored.query("SELECT first_page, second_page FROM atelier_official_templates WHERE id=$1", [version]);
       return rows.length === 1 && [rows[0].first_page, rows[0].second_page]
         .every(value => digest(Buffer.from(value, "base64")) === digest(Buffer.from(page, "base64")));
+    };
+    const matches = await inspectSources(restored, [{ id, serial, revision }], hasApprovedTemplate);
+    expect(await inspectIssuedContractSources(restored, hasApprovedTemplate)).toEqual({
+      issued: 1, missingSerial: 0, missingSnapshot: 0, invalidSnapshot: 0, missingTemplate: 0, matchingSources: 1,
     });
     expect(matches).toEqual({ references: 1, missingContracts: 0, missingSnapshots: 0, missingTemplates: 0, matchingSources: 1 });
     const [file] = (await restored.query(`

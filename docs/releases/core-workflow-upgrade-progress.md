@@ -599,7 +599,7 @@ typecheck، lint و بررسی Git موفق شدند. اجرای اولیهٔ م
 
 ۱۰ آزمون یکپارچهٔ ساختگی، typecheck و lint موفق شدند. آزمون API با صفحهٔ یک‌ردیفی، ترتیب کل داده، محدودیت رتبهٔ مبلغ پنهان، جست‌وجوی ارقام فارسی و رد ترتیب نامعتبر را بررسی کرد. ثبت بر مبنای سرشاخهٔ مورد انتظار `773ce4ca930aa65e4facf6b4ca569a716d7522db` است. گام بعد، آزمون صفحهٔ انتهایی و جست‌وجوی کل فهرست مجاز با حجم ۱۰٬۰۰۰ قرارداد در محیط مجزا است.
 
-کد مرتب‌سازی در SHA `2d5ead9a17f6842a2c35ccbe48387cb68e601d9e` ثبت شد. [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286723313) موفق شد. [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286723320) نیز موفق شد. [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286723328) در آخرین بررسی در جریان بود.
+کد مرتب‌سازی در SHA `2d5ead9a17f6842a2c35ccbe48387cb68e601d9e` ثبت شد. [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286723313) موفق شد. [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286723320) نیز موفق شد. [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286723328) نیز موفق شد.
 
 ### ۲ ژانویهٔ ۲۰۲۷ • بخش‌های ۶، ۱۳ و ۱۴، صفحه‌بندی ۱۰٬۰۰۰ قرارداد
 
@@ -607,7 +607,7 @@ typecheck، lint و بررسی Git موفق شدند. اجرای اولیهٔ م
 
 typecheck، lint و بررسی Git موفق شدند. ثبت بعد از کنترل سرشاخهٔ `2d5ead9a17f6842a2c35ccbe48387cb68e601d9e` انجام می‌شود. گام بعد، افزودن تعداد کل قراردادهای مجاز از همان فیلتر و تراکنش صفحه‌بندی است.
 
-آزمون حجمی در SHA `751add0ec2cad313bc441bd92c9098d2848d0b80` ثبت شد. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286862951)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286862967) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286862952) در آخرین بررسی در جریان بودند.
+آزمون حجمی در SHA `751add0ec2cad313bc441bd92c9098d2848d0b80` ثبت شد. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286862951)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286862967) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53286862952) موفق شدند.
 
 ### ۲ ژانویهٔ ۲۰۲۷ • بخش ۶، شمارش قراردادهای مجاز
 
@@ -615,8 +615,16 @@ typecheck، lint و بررسی Git موفق شدند. ثبت بعد از کنت�
 
 ثبت با کنترل تعارض بر پایهٔ سرشاخهٔ `751add0ec2cad313bc441bd92c9098d2848d0b80` انجام می‌شود. گام بعد، تکمیل بررسی بخش ۶ با تطبیق جست‌وجو و شمارش قرارداد در API و رابط مرورگر و سپس بررسی وابستگی نشانگر اسکن در رسید پشتیبانِ ساختگی است. آزمون فیزیکی ویندوز و انتشار مسیرهای جداگانه‌اند.
 
-کد شمارش در SHA `30675ad3f64cbc12d6599680461106dfa7fe9e02` ثبت شد. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287068022)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287067914) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287067919) در آخرین بررسی در جریان بودند.
+کد شمارش در SHA `30675ad3f64cbc12d6599680461106dfa7fe9e02` ثبت شد. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287068022)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287067914) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287067919) موفق شدند.
 
 ### ۲ ژانویهٔ ۲۰۲۷ • بخش ۶، آزمون سرتاسری جست‌وجو و شمارش قرارداد
 
 اسکریپت مرورگر با شمارهٔ فارسی مشتری ساختگی جست‌وجو می‌کند، ترتیب تاریخ را تغییر می‌دهد، شناسه و شمارش پاسخ API را می‌سنجد و همان شمارش را در رابط منتظر می‌ماند. بررسی نحوی اسکریپت و بررسی Git موفق شدند. اجرای سرتاسری فقط پس از نتیجهٔ GitHub تأیید می‌شود. ثبت پس از کنترل سرشاخهٔ `30675ad3f64cbc12d6599680461106dfa7fe9e02` انجام می‌شود. گام بعد، تکمیل بررسی وابستگی نشانگر اسکن در رسید پشتیبان فقط در محیط ساختگی است.
+
+آزمون جست‌وجو و شمارش روی SHA `feaa4dbc9b0d2af705c3365693c384d830c2330c` در [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287140039)، [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287139985) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53287139994) موفق شد.
+
+### ۲ ژانویهٔ ۲۰۲۷ • بخش ۵، تشخیص پوشش منبع اسناد صادرشده
+
+ارزیابی فقط‌خواندنی آتلیه افزون بر تطبیق منبع PDFهای قدیمی، منابع فعلی قراردادهای تأییدشده، در حال اجرا و تکمیل‌شده را می‌شمارد. شماره یا snapshot مفقود، دادهٔ نامعتبر و قالب مفقود جدا گزارش می‌شوند. گزارش فقط تعدادها را برمی‌گرداند. آزمون بازیابی همان گزارش را روی پایگاه ساختگی بازگردانده‌شده و سند تاریخی با قالب تأییدشده سنجید. ۶ آزمون، typecheck و lint موفق شدند.
+
+ثبت با کنترل تعارض بر پایهٔ سرشاخهٔ `feaa4dbc9b0d2af705c3365693c384d830c2330c` انجام می‌شود. در عملیات موجود، فایل scan.json فقط نشانگر پیمایش PDF است و بستهٔ HKB دارایی‌ها جایگزین بازیابی پایگاه نیست. شرط صدور رسید حفظ شد. گام بعد، تشخیص نشانگر نامعتبر و اثبات جداگانهٔ بازیابی دارایی و داده برای مسیر بدون PDF است.

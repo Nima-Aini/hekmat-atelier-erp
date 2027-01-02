@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { activeDatabaseDriver, pool } from "../src/db";
+import { issuedContractStatuses } from "../src/lib/officialContract";
 import { requiresWorkspaceBootstrap } from "../src/lib/workspaceBinding";
 import { readOfficialTemplate } from "../src/services/studio/officialTemplate";
 
@@ -58,6 +59,46 @@ export async function inspectSources(
   return counts;
 }
 
+type IssuedSourceGroup = {
+  status: "missingSerial" | "missingSnapshot" | "invalidSnapshot" | "candidate";
+  version: string | null;
+  documents: number;
+};
+
+export async function inspectIssuedContractSources(
+  client: Pick<PoolClient, "query">,
+  hasApprovedTemplate: (version: string) => Promise<boolean>,
+) {
+  const { rows } = await client.query<IssuedSourceGroup>(`
+    WITH classified AS (
+      SELECT CASE
+        WHEN official_serial IS NULL THEN 'missingSerial'
+        WHEN official_snapshot IS NULL THEN 'missingSnapshot'
+        WHEN official_serial !~ '^[0-9]{4}$' THEN 'invalidSnapshot'
+        WHEN jsonb_typeof(official_snapshot) <> 'object' OR octet_length(official_snapshot::text) > 131072 THEN 'invalidSnapshot'
+        WHEN (SELECT count(*) FROM jsonb_object_keys(official_snapshot)) NOT BETWEEN 1 AND 100 THEN 'invalidSnapshot'
+        WHEN EXISTS (
+          SELECT 1 FROM jsonb_each(official_snapshot) AS field(key, value)
+          WHERE key !~ '^[A-Za-z][A-Za-z0-9]{0,63}$' OR jsonb_typeof(value) <> 'string' OR length(value #>> '{}') > 8192
+        ) THEN 'invalidSnapshot'
+        ELSE 'candidate'
+      END AS status, official_snapshot->>'templateVersion' AS version
+      FROM studio_contracts WHERE status = ANY($1::text[])
+    )
+    SELECT status, CASE WHEN status = 'candidate' AND version ~ '^[a-z0-9][a-z0-9-]{0,39}$' THEN version END AS version,
+      count(*)::int AS documents
+    FROM classified GROUP BY 1, 2
+  `, [issuedContractStatuses]);
+  const counts = { issued: 0, missingSerial: 0, missingSnapshot: 0, invalidSnapshot: 0, missingTemplate: 0, matchingSources: 0 };
+  for (const row of rows) {
+    counts.issued += row.documents;
+    if (row.status !== "candidate") counts[row.status] += row.documents;
+    else if (row.version && await hasApprovedTemplate(row.version)) counts.matchingSources += row.documents;
+    else counts.missingTemplate += row.documents;
+  }
+  return counts;
+}
+
 export async function assessBoundArchiveSources(tenant: string, references: Reference[]) {
   if (activeDatabaseDriver !== "postgres" || process.env.PLATFORM_CONTROL_ONLY === "true") {
     throw new Error("Archive source assessment requires an isolated PostgreSQL atelier");
@@ -71,10 +112,17 @@ export async function assessBoundArchiveSources(tenant: string, references: Refe
       throw new Error("Archive source assessment requires a matching tenant binding");
     }
     const snapshot = drizzle(client);
-    const result = await inspectSources(client, references, async version =>
-      readOfficialTemplate(snapshot, version).then(() => true).catch(() => false));
+    const templates = new Map<string, boolean>();
+    const hasApprovedTemplate = async (version: string) => {
+      if (!templates.has(version)) {
+        templates.set(version, await readOfficialTemplate(snapshot, version).then(() => true).catch(() => false));
+      }
+      return templates.get(version) === true;
+    };
+    const legacy = await inspectSources(client, references, hasApprovedTemplate);
+    const issued = await inspectIssuedContractSources(client, hasApprovedTemplate);
     await client.query("COMMIT");
-    return result;
+    return { ...legacy, issued };
   } catch {
     await client.query("ROLLBACK").catch(() => undefined);
     throw new Error("Could not verify the archive source inventory for this atelier");
