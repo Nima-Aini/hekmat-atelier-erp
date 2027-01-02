@@ -1003,6 +1003,13 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
   });
 }
 
+async function assertOfficialContractReadAccess(tx: Transaction, actor: EmployeeContext, projectId: string | null) {
+  if (!await canAccessPermission(actor, "studio.contract.view", projectId, tx) ||
+      !await canAccessPermission(actor, "studio.finance.view", projectId, tx)) {
+    throw new ApiError(403, "مشاهدهٔ سند رسمی به مجوز مشاهدهٔ قرارداد و اطلاعات مالی همان پروژه نیاز دارد.");
+  }
+}
+
 export async function getOfficialContractForPrint(actor: EmployeeContext, contractId: string, revisionId?: string) {
   assertUuid(contractId);
   if (revisionId) assertUuid(revisionId);
@@ -1013,9 +1020,7 @@ export async function getOfficialContractForPrint(actor: EmployeeContext, contra
       .where(eq(studioContracts.id, contractId))
       .limit(1);
     if (!row) throw new ApiError(404, "قرارداد یافت نشد.");
-    if (!await canAccessPermission(actor, "studio.contract.view", row.projectId ?? undefined)) {
-      throw new ApiError(403, "مشاهدهٔ سند رسمی مجاز نیست.");
-    }
+    await assertOfficialContractReadAccess(tx, actor, row.projectId);
     if (row.status !== CONTRACT_APPROVED) {
       throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
     }
@@ -1052,9 +1057,7 @@ export async function listOfficialContractRevisions(actor: EmployeeContext, cont
       .where(eq(studioContracts.id, contractId))
       .limit(1);
     if (!row) throw new ApiError(404, "قرارداد یافت نشد.");
-    if (!await canAccessPermission(actor, "studio.contract.view", row.projectId ?? undefined)) {
-      throw new ApiError(403, "مشاهدهٔ تاریخچهٔ سند رسمی مجاز نیست.");
-    }
+    await assertOfficialContractReadAccess(tx, actor, row.projectId);
     const revisions = await tx.select({
       id: auditLogs.id,
       createdAt: auditLogs.createdAt,

@@ -7,7 +7,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, pool } from "../src/db";
 import { migrateDatabase } from "../src/db/migrate";
 import {
-  accountBalanceAdjustments, accounts, atelierExpenseSources, auditLogs, customers, employees, payments, equipmentReservations, expenses, invoices, rentalEquipment,
+  accountBalanceAdjustments, accounts, atelierExpenseSources, auditLogs, customers, employeeProjectAssignments, employees, payments, equipmentReservations, expenses, invoices, rentalEquipment,
+  studioProjects,
   studioCalendarEvents, studioContractItems, studioContracts, studioCustomers, studioDailyVisits, studioEquipment,
   studioInstallmentAllocations, studioInstallments, studioPersonnel, studioPlanningPersonnel, studioProjectPayments, studioProjectTypes, studioReservations,
 } from "../src/db/schema";
@@ -676,6 +677,29 @@ describe("Final Iranian atelier workflow", () => {
     expect(archive.revisions[0]).toMatchObject({ serial: "0101", snapshot: { studioName: "جدید" }, source: "audit" });
     const archiveAfter = await db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.entityId, contract.id));
     expect(archiveAfter.map(row => row.id)).toEqual(before.map(row => row.id));
+  });
+
+  it("requires finance permission on the same project for both official history and archive", async () => {
+    const [target] = await db.select({ projectId: studioProjects.projectId }).from(studioContracts)
+      .innerJoin(studioProjects, eq(studioContracts.studioProjectId, studioProjects.id)).where(eq(studioContracts.id, contract.id));
+    if (!target?.projectId) throw new Error("Synthetic project fixture missing");
+    const employeeId = randomUUID();
+    const limited = { employeeId, employeeName: "کارمند محدود", permissions: new Set(["studio.contract.view"]) };
+    await db.insert(employees).values({ id: employeeId, code: employeeId, name: limited.employeeName, mobile: employeeId });
+    try {
+      await db.insert(employeeProjectAssignments).values({ employeeId, projectId: target.projectId });
+      await expect(listOfficialContractRevisions(limited, contract.id)).rejects.toMatchObject({ status: 403 });
+      await expect(listOfficialContractArchive(limited, contract.id)).rejects.toMatchObject({ status: 403 });
+      await expect(getOfficialContractForPrint(limited, contract.id)).rejects.toMatchObject({ status: 403 });
+
+      limited.permissions.add("studio.finance.view");
+      await expect(listOfficialContractArchive(limited, contract.id)).resolves.toMatchObject({ contractId: contract.id });
+      await db.update(employeeProjectAssignments).set({ permissionSet: { "studio.finance.view": false } })
+        .where(eq(employeeProjectAssignments.employeeId, employeeId));
+      await expect(listOfficialContractRevisions(limited, contract.id)).rejects.toMatchObject({ status: 403 });
+    } finally {
+      await db.delete(employees).where(eq(employees.id, employeeId));
+    }
   });
 
   it("keeps the exact Persian menu order and one responsive left-side navigation", () => {

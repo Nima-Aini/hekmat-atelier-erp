@@ -6,14 +6,15 @@ import { employeeAccounts, employees, employeeProjectAssignments, roles } from "
 import { eq, and } from "drizzle-orm";
 import { verifySessionDetails } from "@/services/employeeAuth";
 import { employeePermissionSet } from "@/services/partner";
+import type { Transaction } from "@/services/product";
 
 export type EmployeeContext = { employeeId: string; employeeName: string; permissions: Set<string>; roleCode?: string };
 
-export async function canAccessPermission(context: EmployeeContext, permission: string, projectId?: string | null) {
+export async function canAccessPermission(context: EmployeeContext, permission: string, projectId?: string | null, client: typeof db | Transaction = db) {
   if (context.permissions.has("*")) return true;
   const roleAllows = hasAtelierPermission(context.permissions, permission);
   if (!projectId) return roleAllows;
-  const [assignment] = await db
+  const [assignment] = await client
     .select({ permissionSet: employeeProjectAssignments.permissionSet })
     .from(employeeProjectAssignments)
     .where(and(eq(employeeProjectAssignments.employeeId, context.employeeId), eq(employeeProjectAssignments.projectId, projectId), eq(employeeProjectAssignments.status, "active")))
