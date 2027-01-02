@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readArchiveScan } from "./archive-scan.mjs";
 
 const manifestName = "issued.json";
 const manifestLimit = 512 * 1024;
@@ -71,7 +72,7 @@ export async function inspectArchive(root, tenant, { verifyDigests = false, asse
   const report = {
     files: 0, bytes: 0, allocatedBytes: 0, pdfs: 0, indexedOfficialPdfs: 0,
     unclassifiedPdfs: 0, missingIndexedPdfs: 0, invalidManifestEntries: 0,
-    skippedNonRegularEntries: 0, manifest: "missing",
+    skippedNonRegularEntries: 0, manifest: "missing", scan: readArchiveScan(directory).state,
   };
   const indexed = new Set();
   const references = [];

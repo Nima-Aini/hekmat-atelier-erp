@@ -187,6 +187,12 @@ if (!staging) {
   assert.throws(()=>sudo(process.execPath,"desktop/ops/fleet.mjs","backup"));
   for(const receiptPath of receipts) sudo("test","!","-e",receiptPath);
   for(const d of scanDirectories){
+    execFileSync("sudo",["tee",d+"/scan.json"],{input:"{}",stdio:["pipe","ignore","ignore"]});
+  }
+  assert.throws(()=>sudo(process.execPath,"desktop/ops/fleet.mjs","backup"));
+  for(const receiptPath of receipts) sudo("test","!","-e",receiptPath);
+
+  for(const d of scanDirectories){
     execFileSync("sudo",["tee",d+"/scan.json"],{input:"null",stdio:["pipe","ignore","ignore"]});
   }
   sudo(process.execPath,"desktop/ops/fleet.mjs","backup");

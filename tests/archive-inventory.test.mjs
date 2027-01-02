@@ -1,9 +1,10 @@
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink, truncate } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink, truncate, link } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { inspectArchive } from "../desktop/archive-inventory.mjs";
+import { readArchiveScan } from "../desktop/archive-scan.mjs";
 
 const tenant = "ws-synthetic";
 const hash = "a".repeat(64);
@@ -61,6 +62,29 @@ it("reports an absent manifest, and rejects unsafe paths or manifest files", asy
   await writeFile(target, "[]");
   await symlink(target, join(directory, "issued.json"));
   await expect(inspectArchive(root, tenant)).rejects.toThrow();
+});
+
+it("reports the scan marker shape without exposing its cursor or following links", async () => {
+  const marker = join(directory, "scan.json");
+  expect(readArchiveScan(directory)).toEqual({ state: "missing" });
+  await writeFile(marker, "null");
+  expect(readArchiveScan(directory)).toEqual({ state: "cycle_completed", cursor: null });
+  await writeFile(marker, JSON.stringify(id));
+  expect(readArchiveScan(directory)).toEqual({ state: "in_progress", cursor: id });
+  const result = await inspectArchive(root, tenant);
+  expect(result.scan).toBe("in_progress");
+  expect(JSON.stringify(result)).not.toContain(id);
+  for (const invalid of ["", "false", "{}", '"invalid"', " ".repeat(201)]) {
+    await writeFile(marker, invalid);
+    expect(readArchiveScan(directory)).toEqual({ state: "invalid" });
+  }
+  await writeFile(marker, "null");
+  const outside = join(root, "hardlink.json");
+  await link(marker, outside);
+  expect(readArchiveScan(directory)).toEqual({ state: "invalid" });
+  await rm(marker);
+  await symlink(outside, marker);
+  expect(readArchiveScan(directory)).toEqual({ state: "invalid" });
 });
 
 it("bounds the size of the manifest", async () => {

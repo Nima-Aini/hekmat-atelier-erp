@@ -5,6 +5,7 @@ const require=createRequire(import.meta.url);
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process'),crypto=require('node:crypto');
 import tenantCopy from './tenant-copy.mjs';
+import {readArchiveScan} from '../archive-scan.mjs';
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
 import {fileURLToPath} from 'node:url';
 const base='/var/backups/hekmat-manager',live='/var/lib/hekmat-atelier-live';
@@ -70,7 +71,8 @@ function job(slot){
  // The same global lock and systemd budget cover first backup and restart recovery.
  if(action==='backup'||(action==='archive'&&initial)){
   folder(base,0o711);folder(proofDir,0o711);
-  assert(fs.existsSync('/'+copy.archive+'/scan.json'),'initial archival pass required');
+  const scan=readArchiveScan('/'+copy.archive);
+  assert(scan.state==='cycle_completed'||scan.state==='in_progress','initial archival pass required: invalid or missing scan marker');
   folder(copy.base,0o700);
   const dest=copy.backup();
   if(initial)copy.drill(dest,false);
