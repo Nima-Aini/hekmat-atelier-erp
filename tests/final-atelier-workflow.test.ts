@@ -249,7 +249,7 @@ describe("Final Iranian atelier workflow", () => {
   });
 
   it("blocks amendment when installment allocations or active planning would be orphaned", async () => {
-    const { applyContractAmendment } = await import("../src/services/studio/contractAmendment");
+    const { applyContractAmendment, previewAmendmentAmounts } = await import("../src/services/studio/contractAmendment");
     const make = async (name: string) => {
       const draft = await createPendingContract(actor, {
         idempotencyKey: randomUUID(), projectTypeId: typeId, customerName: name,
@@ -321,6 +321,22 @@ describe("Final Iranian atelier workflow", () => {
     await expect(applyContractAmendment(actor, equipmentContract.id, {
       ...retained, items: [{ ...retained.items[0], quantity: "2.00" }],
     })).rejects.toMatchObject({ status: 409 });
+    await expect(previewAmendmentAmounts(actor, equipmentContract.id, proposal(equipmentCurrent.updatedAt.toISOString())))
+      .resolves.toMatchObject({ itemChanges: {
+        proposed: [{ itemId: null, title: "خدمت جدید" }],
+        removed: [{ itemId: equipmentItem.id, dependencies: ["rental"] }],
+        removalBlocked: true,
+      } });
+    await expect(previewAmendmentAmounts(actor, equipmentContract.id, retained)).resolves.toMatchObject({
+      itemChanges: { proposed: [{ itemId: equipmentItem.id, unitPrice: "1100000.00", dependencies: ["rental"] }],
+        removed: [], removalBlocked: false },
+    });
+    await expect(previewAmendmentAmounts(actor, equipmentContract.id, {
+      ...retained, items: [{ ...retained.items[0], itemId: item.id }],
+    })).rejects.toMatchObject({ status: 422 });
+    expect(await db.select().from(studioContractItems).where(eq(studioContractItems.id, equipmentItem.id))).toMatchObject([
+      { unitPrice: equipmentItem.unitPrice },
+    ]);
     await expect(applyContractAmendment(actor, equipmentContract.id, retained)).resolves.toMatchObject({
       idempotent: false, total: "1100000.00",
     });

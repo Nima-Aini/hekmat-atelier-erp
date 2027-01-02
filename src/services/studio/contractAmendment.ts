@@ -50,6 +50,50 @@ export function amendmentAmounts(previous: string, receipts: string[], proposal:
   };
 }
 
+type ContractItem = typeof studioContractItems.$inferSelect;
+type AmendmentTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function planItemChanges(contractId: string, proposal: AmendmentPrice, itemRows: ContractItem[]) {
+  const previousItems = new Map(itemRows.map(item => [item.id, item]));
+  const retainedIds = new Set<string>();
+  const items = proposal.items.map((item, position) => {
+    if (item.itemId === undefined) {
+      return { contractId, title: item.title?.trim() || `اصلاحیه ${position + 1}`, quantity: item.quantity, unitPrice: item.unitPrice, position };
+    }
+    assertUuid(item.itemId);
+    const previous = previousItems.get(item.itemId);
+    if (!previous || retainedIds.has(previous.id)) {
+      throw new ApiError(422, "شناسهٔ ردیف حفظ‌شده معتبر نیست یا تکرار شده است.");
+    }
+    if ((item.title !== undefined && item.title.trim() !== previous.title) || units(item.quantity) !== units(previous.quantity)) {
+      throw new ApiError(409, "برای ردیف حفظ‌شده فقط تغییر قیمت یا ترتیب مجاز است.");
+    }
+    retainedIds.add(previous.id);
+    return {
+      id: previous.id, contractId, title: previous.title, quantity: previous.quantity, unitPrice: item.unitPrice,
+      position, description: previous.description, notes: previous.notes,
+    };
+  });
+  const removed = itemRows.filter(item => !retainedIds.has(item.id));
+  return { items, removed };
+}
+
+async function readItemDependencies(tx: AmendmentTransaction, itemIds: string[]) {
+  if (!itemIds.length) return [];
+
+  const planning = await tx.selectDistinct({ itemId: studioPlanningPersonnel.contractItemId })
+    .from(studioPlanningPersonnel).where(inArray(studioPlanningPersonnel.contractItemId, itemIds));
+  const reservations = await tx.selectDistinct({ itemId: equipmentReservations.contractItemId })
+    .from(equipmentReservations).where(inArray(equipmentReservations.contractItemId, itemIds));
+  const rentals = await tx.selectDistinct({ itemId: rentalEquipment.contractItemId })
+    .from(rentalEquipment).where(inArray(rentalEquipment.contractItemId, itemIds));
+  return [
+    ...planning.map(row => ({ ...row, type: "personnel" as const })),
+    ...reservations.map(row => ({ ...row, type: "equipment" as const })),
+    ...rentals.map(row => ({ ...row, type: "rental" as const })),
+  ];
+}
+
 export async function previewAmendmentAmounts(actor: EmployeeContext, id: string, proposal: AmendmentPrice) {
   requireAmendmentPermission(actor);
   assertUuid(id);
@@ -69,7 +113,30 @@ export async function previewAmendmentAmounts(actor: EmployeeContext, id: string
       throw new ApiError(409, "فاکتور و دریافت‌ها پیش از اصلاح باید تطبیق داده شوند.");
     const lines = await tx.select().from(invoiceItems).where(eq(invoiceItems.invoiceId, row.invoice.id));
     assertAmendableInvoiceItems(row.invoice, lines);
-    return { ...preview, invoiceId: row.invoice.id, revision: row.contract.updatedAt.toISOString() };
+    const itemRows = await tx.select().from(studioContractItems)
+      .where(eq(studioContractItems.contractId, id)).orderBy(studioContractItems.position, studioContractItems.id);
+    const { items, removed } = planItemChanges(id, proposal, itemRows);
+    const dependencies = await readItemDependencies(tx, itemRows.map(item => item.id));
+    const linksByItem = new Map<string, Set<"personnel" | "equipment" | "rental">>();
+    for (const link of dependencies) {
+      if (!link.itemId) continue;
+      const types = linksByItem.get(link.itemId) ?? new Set();
+      types.add(link.type);
+      linksByItem.set(link.itemId, types);
+    }
+    return {
+      ...preview, invoiceId: row.invoice.id, revision: row.contract.updatedAt.toISOString(),
+      itemChanges: {
+        proposed: items.map(item => ({
+          itemId: item.id ?? null, title: item.title, quantity: fixedMoney(units(item.quantity)),
+          unitPrice: fixedMoney(units(item.unitPrice)), dependencies: item.id ? [...(linksByItem.get(item.id) ?? [])] : [],
+        })),
+        removed: removed.map(item => ({
+          itemId: item.id, title: item.title, dependencies: [...(linksByItem.get(item.id) ?? [])],
+        })),
+        removalBlocked: removed.some(item => linksByItem.has(item.id)),
+      },
+    };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
@@ -151,36 +218,14 @@ export async function applyContractAmendment(
     const preview = amendmentAmounts(row.contract.totalAmount, posted.map(p => p.amount), input);
     const itemRows = await tx.select().from(studioContractItems)
       .where(eq(studioContractItems.contractId, contractId)).for("update");
-    const previousItems = new Map(itemRows.map(item => [item.id, item]));
-    const retainedIds = new Set<string>();
-    const items = input.items.map((item, position) => {
-      if (item.itemId === undefined) {
-        return { contractId, title: item.title?.trim() || `اصلاحیه ${position + 1}`, quantity: item.quantity, unitPrice: item.unitPrice, position };
-      }
-      assertUuid(item.itemId);
-      const previous = previousItems.get(item.itemId);
-      if (!previous || retainedIds.has(previous.id)) {
-        throw new ApiError(422, "شناسهٔ ردیف حفظ‌شده معتبر نیست یا تکرار شده است.");
-      }
-      if ((item.title !== undefined && item.title.trim() !== previous.title) || units(item.quantity) !== units(previous.quantity)) {
-        throw new ApiError(409, "برای ردیف حفظ‌شده فقط تغییر قیمت یا ترتیب مجاز است.");
-      }
-      retainedIds.add(previous.id);
-      return {
-        id: previous.id, contractId, title: previous.title, quantity: previous.quantity, unitPrice: item.unitPrice,
-        position, description: previous.description, notes: previous.notes,
-      };
-    });
-    const removedIds = itemRows.filter(item => !retainedIds.has(item.id)).map(item => item.id);
-    if (removedIds.length) {
-      const [planned] = await tx.select({ id: studioPlanningPersonnel.id }).from(studioPlanningPersonnel)
-        .where(inArray(studioPlanningPersonnel.contractItemId, removedIds)).limit(1);
-      if (planned) throw new ApiError(409, "این قرارداد تخصیص برنامه‌ریزی دارد و پیش از اصلاح باید برنامه‌ریزی آن بررسی شود.");
-      const [reserved] = await tx.select({ id: equipmentReservations.id }).from(equipmentReservations)
-        .where(inArray(equipmentReservations.contractItemId, removedIds)).limit(1);
-      const [rented] = await tx.select({ id: rentalEquipment.id }).from(rentalEquipment)
-        .where(inArray(rentalEquipment.contractItemId, removedIds)).limit(1);
-      if (reserved || rented) throw new ApiError(409, "این قرارداد وابستگی تجهیز یا اجاره دارد و اقلام آن باید در مسیر حفظ وابستگی‌ها اصلاح شوند.");
+    const { items, removed } = planItemChanges(contractId, input, itemRows);
+    const removedIds = removed.map(item => item.id);
+    const dependencies = await readItemDependencies(tx, removedIds);
+    if (dependencies.some(row => row.type === "personnel")) {
+      throw new ApiError(409, "این قرارداد تخصیص برنامه‌ریزی دارد و پیش از اصلاح باید برنامه‌ریزی آن بررسی شود.");
+    }
+    if (dependencies.length) {
+      throw new ApiError(409, "این قرارداد وابستگی تجهیز یا اجاره دارد و اقلام آن باید در مسیر حفظ وابستگی‌ها اصلاح شوند.");
     }
     const installments = await tx.select().from(studioInstallments)
       .where(eq(studioInstallments.contractId, contractId)).orderBy(studioInstallments.position).for("update");
