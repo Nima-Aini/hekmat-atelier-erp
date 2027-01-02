@@ -9,7 +9,7 @@ import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import type { CustomerProfileData } from "@/lib/customerProfile";
 import { contractCustomerFields, customerOptionLabels, financialCustomerField, isCustomCustomerField } from "@/lib/contractCustomerFields";
-import { officialInputs, officialPresentationFields, persianDigits, type OfficialValues } from "@/lib/officialContract";
+import { isIssuedContractStatus, officialInputs, officialPresentationFields, persianDigits, type OfficialValues } from "@/lib/officialContract";
 import { expandPackageToContractItems } from "@/lib/atelierCatalog";
 import {
   getBusinessDateTimeParts,
@@ -244,9 +244,9 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                     </p>
                   </div>
                   <span
-                    className={`rounded-full border px-2.5 py-1 text-[10px] ${contract.status === "signed" ? "border-emerald-900 bg-emerald-950/30 text-emerald-400" : "border-orange-900 bg-orange-950/30 text-orange-400"}`}
+                    className={`rounded-full border px-2.5 py-1 text-[10px] ${isIssuedContractStatus(contract.status) ? "border-emerald-900 bg-emerald-950/30 text-emerald-400" : "border-orange-900 bg-orange-950/30 text-orange-400"}`}
                   >
-                    {contract.status === "signed" ? "تایید شده" : "پیش‌قرارداد"}
+                    {contract.status === "completed" ? "تکمیل‌شده" : contract.status === "in_progress" ? "در حال اجرا" : contract.status === "signed" ? "تایید شده" : "پیش‌قرارداد"}
                   </span>
                 </div>
                 <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-black/30 p-3 text-xs">
@@ -299,13 +299,13 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                       <button onClick={() => onNavigateFinance?.(contract.id)} className="atelier-button-secondary flex-1">
                         <Banknote className="h-4 w-4" /> مشاهده در مالی
                       </button>
-                      {contract.status === "signed" && contract.officialSerial && contract.totalAmount != null ? <>
+                      {isIssuedContractStatus(contract.status) && contract.officialSerial && contract.officialSnapshot && contract.totalAmount != null ? <>
                         <a className="atelier-button flex-1" href={`/api/atelier/contracts/${encodeURIComponent(contract.id)}/official`} target="_blank" rel="noopener noreferrer">
                           <Printer className="h-4 w-4" /> چاپ قرارداد رسمی A3
                         </a>
                         <span className="self-center text-sm text-emerald-600">شمارهٔ رسمی: {persianDigits(contract.officialSerial)}</span>
-                        {canEdit && hasPermission("admin.settings") && <button className="atelier-button-secondary" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>}
-                        {canEdit && hasPermission("admin.settings") && contract.officialSnapshot &&
+                        {contract.status === "signed" && canEdit && hasPermission("admin.settings") && <button className="atelier-button-secondary" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>}
+                        {contract.status === "signed" && canEdit && hasPermission("admin.settings") &&
                           <button className="atelier-button-secondary" type="button" onClick={()=>setPresentationContract(contract)}>اصلاح اطلاعات نسخهٔ رسمی</button>}
                       </> : <>
                         {contract.status === "signed" && <div className="flex flex-col gap-1">
@@ -398,7 +398,7 @@ function ContractForm({
   onClose: () => void;
   onSave: (body: any) => Promise<void>;
 }) {
-  const approved = initial?.status === "signed";
+  const approved = isIssuedContractStatus(initial?.status ?? "");
   const [officialDetails, setOfficialDetails] = useState<Record<string,string>>(initial?.officialDetails ?? {});
 
   const [projectTypeId, setProjectTypeId] = useState(

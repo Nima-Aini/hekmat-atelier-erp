@@ -1,7 +1,7 @@
 import { contractCustomerFields, financialCustomerField, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
 import { readOfficialTemplate } from "./officialTemplate";
 import { checkedOfficialInput, checkedOfficialRange, createOfficialRevision, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
-import { normalizeSerial, officialPresentationFields, recordOf } from "@/lib/officialContract";
+import { isIssuedContractStatus, normalizeSerial, officialPresentationFields, recordOf } from "@/lib/officialContract";
 import crypto from "node:crypto";
 import { moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import { saveContractInstallments } from "./financeCenter";
@@ -1021,7 +1021,7 @@ export async function getOfficialContractForPrint(actor: EmployeeContext, contra
       .limit(1);
     if (!row) throw new ApiError(404, "قرارداد یافت نشد.");
     await assertOfficialContractReadAccess(tx, actor, row.projectId);
-    if (row.status !== CONTRACT_APPROVED) {
+    if (!isIssuedContractStatus(row.status)) {
       throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
     }
     if (!revisionId) {

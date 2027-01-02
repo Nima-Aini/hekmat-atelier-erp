@@ -1125,6 +1125,29 @@ try {
  await verifyOverviewTheme(page, "dark");
  await verifySectionRendering(page, "dark");
 
+ const lifecycleId = approved.contract.id;
+ const { rows: [priorOfficial] } = await auditPool.query(
+  "SELECT status,official_serial,official_snapshot FROM studio_contracts WHERE id=$1", [lifecycleId],
+ );
+ try {
+  for (const [status, caption] of [["in_progress", "در حال اجرا"], ["completed", "تکمیل‌شده"]]) {
+   await auditPool.query("UPDATE studio_contracts SET status=$2,official_serial=$3,official_snapshot=$4::jsonb WHERE id=$1", [
+    lifecycleId,status,"9531",JSON.stringify({ templateVersion:"fardis-v1",customerName:"مشتری ساختگی گردش سند" }),
+   ]);
+   await page.goto(`${base}/contracts?status=%22approved%22`);
+   const card = page.locator("article").filter({ hasText: contractSaved.contract.contractNumber });
+   await card.getByText(caption, { exact: true }).waitFor();
+   assert.equal(await card.getByRole("link", { name: "چاپ قرارداد رسمی A3" }).getAttribute("href"),
+    `/api/atelier/contracts/${lifecycleId}/official`);
+   assert.equal(await card.getByRole("button", { name: "اصلاح سریال رسمی" }).count(),0);
+  }
+ } finally {
+  await auditPool.query("UPDATE studio_contracts SET status=$2,official_serial=$3,official_snapshot=$4::jsonb WHERE id=$1", [
+   lifecycleId,priorOfficial.status,priorOfficial.official_serial,
+   priorOfficial.official_snapshot == null ? null : JSON.stringify(priorOfficial.official_snapshot),
+  ]);
+ }
+
  const previousBrowserSession = await playwrightRequest.newContext({ storageState: await page.context().storageState() });
  try {
   const updatedPassword = `رمز مرورگر ساختگی ${randomUUID()}`;

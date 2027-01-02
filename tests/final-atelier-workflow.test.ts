@@ -702,6 +702,28 @@ describe("Final Iranian atelier workflow", () => {
     }
   });
 
+  it("keeps issued print available throughout the approved lifecycle and rejects cancelled records", async () => {
+    const { listContracts } = await import("../src/services/studio/finalWorkflow");
+    const [existing] = await db.select({
+      status: studioContracts.status, officialSerial: studioContracts.officialSerial, officialSnapshot: studioContracts.officialSnapshot,
+    }).from(studioContracts).where(eq(studioContracts.id, contract.id));
+    const snapshot = { templateVersion: "fardis-v1", studioName: "آزمایش گردش سند" };
+    const serial = existing.officialSerial ?? "9259";
+    try {
+      for (const status of ["in_progress", "completed"]) {
+        await db.update(studioContracts).set({ status, officialSerial: serial, officialSnapshot: snapshot })
+          .where(eq(studioContracts.id, contract.id));
+        expect((await listContracts("active", null, false, { search: contract.contractNumber })).map(row => row.status)).toContain(status);
+        await expect(getOfficialContractForPrint(actor, contract.id)).resolves.toMatchObject({ serial, snapshot });
+      }
+      await db.update(studioContracts).set({ status: "cancelled" }).where(eq(studioContracts.id, contract.id));
+      expect((await listContracts("active", null, false, { search: contract.contractNumber })).some(row => row.id === contract.id)).toBe(false);
+      await expect(getOfficialContractForPrint(actor, contract.id)).rejects.toMatchObject({ status: 409 });
+    } finally {
+      await db.update(studioContracts).set(existing).where(eq(studioContracts.id, contract.id));
+    }
+  });
+
   it("keeps the exact Persian menu order and one responsive left-side navigation", () => {
     const layout = readFileSync(new URL("../src/components/layout/AppLayout.tsx", import.meta.url), "utf8");
     const expected = ["داشبورد", "قرارداد", "مراجعات روزانه", "رزرو", "برنامه ریزی", "تقویم", "مشتریان", "پرسنل", "تجهیزات", "مالی و گزارش‌ها", "اعلانات", "دستیار هوش مصنوعی", "تنظیمات"];

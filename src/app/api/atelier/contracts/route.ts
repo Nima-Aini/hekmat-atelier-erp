@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
     const params = new URL(req.url).searchParams;
     const value = params.get("status");
     const status =
-      value === "pending" || value === "approved" ? value : undefined;
+      value === "approved" ? "active" : value === "pending" ? "pending" : undefined;
     const paginated = params.has("page") || params.has("pageSize") || params.has("search");
     const page = Math.max(1, Number(params.get("page") || "1") || 1);
     const requestedSize = Math.max(1, Number(params.get("pageSize") || "100") || 100);
