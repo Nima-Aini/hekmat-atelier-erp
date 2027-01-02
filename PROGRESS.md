@@ -669,7 +669,7 @@ typecheck، lint و بررسی Git موفق شدند. ثبت بعد از کنت�
 
 ۸ آزمون محلیِ ساختگی و lint و بررسی نحوی اسکریپت‌ها موفق شدند. آزمون سرتاسری سرویس در محیط مجزا الگوی نبود نشانگر، نشانگر خراب و نشانگر معتبر را به‌ترتیب بررسی می‌کند. کنترل تعارض بر پایهٔ سرشاخهٔ `971ebb522bf38c364c8b96c7b58f982b7e2b8bda` انجام می‌شود. گام بعد، افزودن بازتولید سند آف‌لاین از پایگاه PostgreSQL واقعاً بازیابی‌شده به آزمون native، مستقل از رسید دارایی‌ها است.
 
-کد نشانگر اسکن در SHA `502ee2464c6b4fb0d1ee1aeb8d26190b16b0f79c` ثبت شد. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53292808947)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53292808883) موفق شدند. [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53292808881) در آخرین بررسی در جریان بود.
+کد نشانگر اسکن در SHA `502ee2464c6b4fb0d1ee1aeb8d26190b16b0f79c` ثبت شد. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53292808947)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53292808883) موفق شدند. [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53292808881) نیز موفق شد.
 
 ### ۲ ژانویهٔ ۲۰۲۷ • بخش‌های ۵ و ۱۳، بازتولید تاریخی در بازیابی native
 
@@ -677,10 +677,18 @@ typecheck، lint و بررسی Git موفق شدند. ثبت بعد از کنت�
 
 ۴ آزمون محلیِ منبع و بازیابی ساختگی، typecheck و lint موفق شدند. اجرای native در GitHub جداگانه نتیجه خواهد داد. کنترل تعارض بر پایهٔ سرشاخهٔ `502ee2464c6b4fb0d1ee1aeb8d26190b16b0f79c` انجام می‌شود. گام بعد، بررسی شواهد native و پیشبرد مستقل پوشش سیاست AI و تغییرات زمان‌بندی قرارداد در محیط ساختگی است.
 
-کد آزمون native در SHA `3df17fa30c02429d5f8b754ec8da829f06bbf7d9` ثبت شد. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293041430)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293041441) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293041375) در آخرین بررسی در جریان بودند.
+کد آزمون native در SHA `3df17fa30c02429d5f8b754ec8da829f06bbf7d9` ثبت شد. گردش‌های [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293041430)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293041441) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293041375) موفق شدند.
 
 ### ۲ ژانویهٔ ۲۰۲۷ • بخش ۳، تعیین پایان برنامه و حفاظت از ویرایش کهنه
 
 فرم قرارداد می‌تواند تاریخ و ساعت پایان را مستقل از شروع ثبت کند. تغییر شروع بدون تعیین پایان جدید، مدت موجود را حفظ می‌کند. درخواست ویرایش شامل نسخهٔ قبلی قرارداد است تا ویرایش کهنه با کنترل موجود سرور رد شود. آزمون مرورگر پایانِ متفاوت از پیش‌فرض چهار ساعته و رد درخواست قدیمی را از مسیر عادی رابط و API بررسی می‌کند.
 
 typecheck، lint، بررسی نحوی اسکریپت و بررسی Git موفق شدند. اجرای سرتاسری با نتیجهٔ GitHub تأیید می‌شود. ثبت پس از کنترل سرشاخهٔ `3df17fa30c02429d5f8b754ec8da829f06bbf7d9` انجام می‌شود. گام بعد، تکمیل پوشش خطاهای واقعی تنظیم اعتبار Gemini با داده و سرویس ساختگی است.
+
+کد فرم در SHA `cb95497e807d28e6484600d3f1804c474408fec2` ثبت شد. گردش [سرور](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293186305)، [مرورگر](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293186356) و [ساخت ویندوز](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293186316) موفق شدند. [آزمون بازیابی native در گردش سرور قبلی](https://github.com/Nima-Aini/hekmat-atelier-erp/actions/runs/53293041430) نیز موفق شد.
+
+### ۲ ژانویهٔ ۲۰۲۷ • بخش ۸، تشخیص رد کلید در پاسخ ساختگی Gemini
+
+شناسهٔ ساختاریافتهٔ API_KEY_INVALID در پاسخ ۴۰۰ کشف مدل یا تولید پاسخ به خطای دسترسی تبدیل می‌شود. در این حالت روتر سراغ مدل دیگری نمی‌رود. وضعیت کشف فقط کد، دسته و زمان خطا را نگه می‌دارد. کشف موفق آن را پاک می‌کند و خطای یک کلید وارد وضعیت کلید دیگر نمی‌شود.
+
+۱۸ آزمون روتر و تحویل اعتبارنامه، typecheck و lint موفق شدند. آزمون شامل پاسخ بیش از سقف، بازیابی، رد مدل جایگزین و عدم انتشار متن خام است. ثبت با کنترل تعارض بر پایهٔ سرشاخهٔ `cb95497e807d28e6484600d3f1804c474408fec2` انجام می‌شود. علت اختلال ارائه‌دهندهٔ واقعی همچنان به شاهد عملیاتی نیاز دارد. گام بعد، آزمون همان خطا با SDK و سرویس HTTP ساختگیِ واقعی است.

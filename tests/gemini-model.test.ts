@@ -104,3 +104,39 @@ it("exposes only safe provider failure metadata for operational diagnosis", asyn
   expect(router.status()).toMatchObject({ automatic: true, lastModel: null, lastSuccess: null, lastFailure: { model: flash, reason: "access", status: 403 } });
   expect(JSON.stringify(router.status())).not.toContain("test-key");
 });
+
+it("classifies structured invalid credentials during discovery without leaking provider text", async () => {
+  const marker = "synthetic-provider-only-value";
+  const invalidKey = { error: { message: marker, details: [{
+    "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "googleapis.com", reason: "API_KEY_INVALID",
+  }] } };
+  const logger = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(invalidKey, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ error: { message: marker.repeat(1024) } }, { status: 400 }))
+      .mockResolvedValueOnce(catalog(lite)));
+    generateContent.mockResolvedValue({ text: "ok" });
+    const router = create();
+    await expect(run(router)).rejects.toMatchObject({ code: "AI_PROVIDER_ACCESS" });
+    expect(router.status().lastDiscoveryFailure).toMatchObject({ status: 400, reason: "access" });
+    expect(generateContent).not.toHaveBeenCalled();
+    const unrelated = create();
+    expect(unrelated.status().lastDiscoveryFailure).toBeNull();
+    await expect(run(unrelated)).rejects.toMatchObject({ code: "AI_MODEL_DISCOVERY_UNAVAILABLE" });
+    expect(await run(router)).toMatchObject({ model: lite });
+    expect(router.status().lastDiscoveryFailure).toBeNull();
+    expect(JSON.stringify([router.status(), unrelated.status(), logger.mock.calls])).not.toContain(marker);
+  } finally { logger.mockRestore(); }
+});
+
+it("stops model fallback when the SDK reports structured invalid credentials", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(catalog(lite, flash)));
+  const message = JSON.stringify({ error: { details: [{
+    "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "googleapis.com", reason: "API_KEY_INVALID",
+  }] } });
+  generateContent.mockRejectedValue(Object.assign(new Error(message), { status: 400 }));
+  const router = create();
+  await expect(run(router)).rejects.toMatchObject({ code: "AI_PROVIDER_ACCESS" });
+  expect(generateContent).toHaveBeenCalledTimes(1);
+  expect(router.status().lastFailure).toMatchObject({ status: 400, reason: "access" });
+});
