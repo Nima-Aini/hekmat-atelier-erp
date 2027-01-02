@@ -733,8 +733,9 @@ describe("Final Iranian atelier workflow", () => {
     const balance = async () => (await db.select().from(accounts).where(eq(accounts.id, accountId)))[0].balance;
     const before = await balance();
     const spy = vi.spyOn(audit, "logAuditEvent").mockImplementation(async (...args) => {
-      await originalLog(...args);
+      const id = await originalLog(...args);
       if (args[0] === failure) throw new Error("synthetic audit interruption");
+      return id;
     });
     try {
       await expect(convertReservationToDailyVisit(actor, reservation.id, { price: 250000, paidAmount: 100000, accountId })).rejects.toThrow("synthetic audit interruption");

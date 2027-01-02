@@ -93,10 +93,29 @@ describe("official Fardis contracts",()=>{
     await expect(changeOfficialContractSerial(actor,aa.id,bb.officialSerial,"آزمون شماره تکراری")).rejects.toThrow("قبلاً");
     await expect(changeOfficialContractSerial(actor,aa.id,"۰۰۱۹","اصلاح آزمایشی")).resolves.toEqual({serial:"0019"});
     await expect(changeOfficialContractSerial(actor,aa.id,aa.officialSerial,"شمارهٔ بازنشسته")).rejects.toThrow("قبلاً");
+    const issuedBeforeAmendment = await approveContract(actor, aa.id);
+    const { applyContractAmendment, listContractAmendments } = await import("@/services/studio/contractAmendment");
+    const { getOfficialContractForPrint, listOfficialContractArchive } = await import("@/services/studio/finalWorkflow");
+    await applyContractAmendment(actor, aa.id, {
+      expectedRevision: issuedBeforeAmendment.updatedAt.toISOString(), requestKey: randomUUID(), reason: "اصلاح مبلغ سند ساختگی",
+      items: issuedBeforeAmendment.items.map(item => ({ itemId: item.id, quantity: item.quantity, unitPrice: "11000000.00" })),
+      discountAmount: "0.00", expectedDeposit: "0.00",
+    });
+    const archive = await listOfficialContractArchive(actor, aa.id);
+    expect(archive.current.snapshot).toMatchObject({ totalNumber: "۱۱۰٬۰۰۰٬۰۰۰", eventVenue: "تالار جدید" });
+    const priorSnapshot = archive.revisions.find(row => row.serial === "0019" && row.snapshot.totalNumber === "۱۰۰٬۰۰۰٬۰۰۰");
+    expect(priorSnapshot).toBeDefined();
+    await expect(getOfficialContractForPrint(actor, aa.id, priorSnapshot!.revisionId)).resolves.toMatchObject({
+      serial: "0019", snapshot: { totalNumber: "۱۰۰٬۰۰۰٬۰۰۰", eventVenue: "تالار جدید" },
+    });
+    const amendmentHistory = await listContractAmendments(actor, aa.id);
+    expect(amendmentHistory.amendments[0].officialRevisionId).toBeTruthy();
+    await expect(getOfficialContractForPrint(actor, aa.id, amendmentHistory.amendments[0].officialRevisionId!)).resolves.toMatchObject({
+      serial: "0019", snapshot: { totalNumber: "۱۱۰٬۰۰۰٬۰۰۰", eventVenue: "تالار جدید" },
+    });
     expect(await approveContract(actor,c.id)).toMatchObject({status:"signed",officialSerial:null});
     const settings = await getAtelierConfig();
     await saveAtelierConfig(actor, {...settings,contract:{officialStart:"0020",officialEnd:"0020"}});
-    const { applyContractAmendment } = await import("@/services/studio/contractAmendment");
     const { saveContractInstallments } = await import("@/services/studio/financeCenter");
     const dates = ["2035-06-10T08:30:00.000Z", "2035-06-25T10:00:00.000Z"];
     await applyContractAmendment(actor, bad.id, {

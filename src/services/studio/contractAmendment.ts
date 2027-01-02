@@ -6,6 +6,8 @@ import { ApiError, assertUuid } from "@/lib/apiError";
 import { fixedMoney, moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import { canAccessPermission, type EmployeeContext } from "@/services/access";
 import { recordOf } from "@/lib/officialContract";
+import { parseReportDateParam } from "@/lib/dateUtils";
+import { createOfficialRevision, readVerifiedInitialReceipt, updateOfficialFinancialSnapshot } from "./officialContract";
 import { logAuditEvent } from "@/services/audit";
 
 export type AmendmentPrice = {
@@ -344,9 +346,43 @@ export async function applyContractAmendment(
         })));
       }
     }
+    const officialSerial = row.contract.officialSerial;
+    const previousSnapshot = row.contract.officialSnapshot;
+    let officialRevisionId: string | null = null;
+    let officialSnapshot = previousSnapshot;
+    const auditContext = { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName };
+    if (officialSerial && previousSnapshot) {
+      const currentReceipt = await readVerifiedInitialReceipt(tx, row.contract, preview.received);
+      const refreshed = updateOfficialFinancialSnapshot(previousSnapshot, {
+        amount: preview.total, paid: currentReceipt, plan: { expectedDeposit: preview.expectedDeposit, dueDates: schedule.map(item => item.dueDate) },
+        installments: schedule, mainEvent: parseReportDateParam(previousSnapshot.weddingDate ?? null) ?? row.contract.programDate,
+      });
+      const changedFields = [...new Set([...Object.keys(previousSnapshot), ...Object.keys(refreshed)])]
+        .filter(field => previousSnapshot[field] !== refreshed[field]);
+      const [existingRevision] = await tx.select({ id: auditLogs.id }).from(auditLogs)
+        .where(and(eq(auditLogs.entityType, "studio_contract"), eq(auditLogs.entityId, contractId),
+          eq(auditLogs.action, "ATELIER_OFFICIAL_PRESENTATION_CORRECTED"),
+          sql`${auditLogs.details}->>'serial' = ${officialSerial}`,
+          sql`${auditLogs.details}->'nextSnapshot' = ${JSON.stringify(previousSnapshot)}::jsonb`))
+        .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(1);
+      officialRevisionId = existingRevision?.id ?? null;
+      if (changedFields.length) {
+        const revision = (nextSnapshot: typeof refreshed, fields: string[]) => createOfficialRevision({
+          serial: officialSerial, previousSnapshot, nextSnapshot, changedFields: fields,
+          previousUpdatedAt: row.contract.updatedAt.toISOString(), reason: input.reason.trim(),
+        });
+        if (!existingRevision) {
+          await logAuditEvent("ATELIER_OFFICIAL_PRESENTATION_CORRECTED", "studio_contract", contractId,
+            revision(previousSnapshot, []), auditContext, tx);
+        }
+        officialRevisionId = await logAuditEvent("ATELIER_OFFICIAL_PRESENTATION_CORRECTED", "studio_contract", contractId,
+          revision(refreshed, changedFields), auditContext, tx);
+        officialSnapshot = refreshed;
+      }
+    }
     await tx.update(studioContracts).set({
       totalAmount: preview.total, discountAmount: input.discountAmount, depositAmount: input.expectedDeposit,
-      installmentsCount: schedule.length || 1, updatedAt: new Date(),
+      installmentsCount: schedule.length || 1, officialSnapshot, updatedAt: new Date(),
       typeMetadata: {
         ...((row.contract.typeMetadata ?? {}) as Record<string, unknown>),
         __paymentPlan: { expectedDeposit: preview.expectedDeposit, dueDates: schedule.map(item => item.dueDate) },
@@ -360,13 +396,8 @@ export async function applyContractAmendment(
       paidAmount: preview.received, balanceDue: preview.outstanding, paymentStatus: amendmentStatus(preview.received, preview.total),
       updatedAt: new Date(),
     }).where(eq(invoices.id, row.invoice.id));
-    const [officialRevision] = row.contract.officialSerial ? await tx.select({ id: auditLogs.id }).from(auditLogs)
-      .where(and(eq(auditLogs.entityType, "studio_contract"), eq(auditLogs.entityId, contractId),
-        eq(auditLogs.action, "ATELIER_OFFICIAL_PRESENTATION_CORRECTED"),
-        sql`${auditLogs.details}->>'serial' = ${row.contract.officialSerial}`))
-      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(1) : [];
     const details = {
-      officialSerial: row.contract.officialSerial, officialRevisionId: officialRevision?.id ?? null,
+      officialSerial, officialRevisionId,
       requestKey: input.requestKey, reason: input.reason.trim(), previous: row.contract.totalAmount, next: preview.total,
       received: preview.received, outstanding: preview.outstanding, credit: preview.credit, invoiceId: row.invoice.id,
       installmentCount: schedule.length,
@@ -374,9 +405,7 @@ export async function applyContractAmendment(
       previousInvoiceItems,
       updatedInvoiceItems,
     };
-    await logAuditEvent("ATELIER_CONTRACT_AMENDED", "studio_contract", contractId, details, {
-      userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName,
-    }, tx);
+    await logAuditEvent("ATELIER_CONTRACT_AMENDED", "studio_contract", contractId, details, auditContext, tx);
     return { idempotent: false, ...preview, invoiceId: row.invoice.id, installmentCount: schedule.length, reason: input.reason.trim() };
   });
 }

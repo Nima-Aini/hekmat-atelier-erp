@@ -34,7 +34,7 @@ export async function logAuditEvent(
       finalDetails.rawEntityId = entityId;
     }
 
-    await client.insert(auditLogs).values({
+    const [event] = await client.insert(auditLogs).values({
       action,
       entityType,
       entityId: validEntityId,
@@ -48,7 +48,8 @@ export async function logAuditEvent(
         ...finalDetails,
         ...(context?.ipAddress ? { ipAddress: context.ipAddress } : {}),
       },
-    });
+    }).returning({ id: auditLogs.id });
+    return event.id;
   } catch (err) {
     console.error("audit.write_failed", { name: err instanceof Error ? err.name : "UnknownError" });
     throw err;

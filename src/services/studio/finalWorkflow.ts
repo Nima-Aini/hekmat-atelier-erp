@@ -1,6 +1,6 @@
 import { contractCustomerFields, financialCustomerField, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
 import { readOfficialTemplate } from "./officialTemplate";
-import { checkedOfficialInput, checkedOfficialRange, createOfficialRevision, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
+import { checkedOfficialInput, checkedOfficialRange, createOfficialRevision, lockedOfficialConfig, prepareOfficialContract, readVerifiedInitialReceipt, reserveOfficialSerial } from "./officialContract";
 import { isIssuedContractStatus, normalizeSerial, officialPresentationFields, recordOf } from "@/lib/officialContract";
 import crypto from "node:crypto";
 import { moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
@@ -943,22 +943,7 @@ export async function issueApprovedOfficialContract(actor: EmployeeContext, cont
     if (!invoice || !["issued", "corrected"].includes(invoice.status)) {
       throw new ApiError(409, "فاکتور فعال قرارداد برای صدور سند یافت نشد.");
     }
-    const [approval] = await tx.select({ details: auditLogs.details }).from(auditLogs)
-      .where(and(eq(auditLogs.entityType, "studio_contract"), eq(auditLogs.entityId, contractId),
-        eq(auditLogs.action, "ATELIER_CONTRACT_APPROVED"))).orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(1);
-    const approvalDetails = recordOf(approval?.details);
-    let initialReceipt = "0.00";
-    if (approvalDetails.invoiceId === contract.invoiceId && typeof approvalDetails.postedDeposit === "string") {
-      initialReceipt = approvalDetails.postedDeposit;
-    } else {
-      const [amendment] = await tx.select({ id: auditLogs.id }).from(auditLogs)
-        .where(and(eq(auditLogs.entityType, "studio_contract"), eq(auditLogs.entityId, contractId),
-          eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED"))).limit(1);
-      if (!amendment) initialReceipt = contract.depositAmount;
-    }
-    if (moneyUnits(initialReceipt, "پیش‌پرداخت اول") > moneyUnits(invoice.paidAmount, "دریافت ثبت‌شده")) {
-      initialReceipt = "0.00";
-    }
+    const initialReceipt = await readVerifiedInitialReceipt(tx, contract, invoice.paidAmount);
     const snapshot = prepareOfficialContract({
       details: contract.officialDetails, config, customerName: customer.name, customerMobile: customer.mobile,
       customerAddress: contractCustomerFields(config).find(field => field.key === "address")?.print ? customer.address : null, contractDate: contract.contractDate, programDate: contract.programDate,
