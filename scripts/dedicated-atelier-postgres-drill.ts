@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Client } from "pg";
@@ -164,8 +164,18 @@ async function nativeBackupDrill(manifest: WorkspaceManifest, client: Client) {
   const document = await seedRecoveryDocument(client, manifest.id);
   const conversion = await seedRecoveryConversion(client, manifest.id);
   // Bind the new destination separately. The backup must never replace its identity.
+  const dumpStart = performance.now();
   await nativeTool("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "--exclude-table=public.platform_workspace_binding", "--file", archive], source);
-  assert.equal((await readFile(archive)).subarray(0, 5).toString(), "PGDMP");
+  const dumpMs = Math.round(performance.now() - dumpStart);
+  const archiveFile = await open(archive, "r");
+  let archiveBytes: number;
+  try {
+    const header = Buffer.alloc(5);
+    const { bytesRead } = await archiveFile.read(header, 0, header.length, 0);
+    assert.equal(bytesRead, header.length);
+    assert.equal(header.toString("ascii"), "PGDMP");
+    archiveBytes = (await archiveFile.stat()).size;
+  } finally { await archiveFile.close(); }
 
   const operator = new Client({ connectionString: process.env.ATELIER_PROVISION_OPERATOR_URL });
   await operator.connect();
@@ -191,9 +201,12 @@ async function nativeBackupDrill(manifest: WorkspaceManifest, client: Client) {
       await owner.query(`GRANT SELECT ON public.platform_workspace_binding TO ${manifest.role}`);
     } finally { await owner.end(); }
   } finally { await operator.end(); }
+  const restoreStart = performance.now();
   await nativeTool("pg_restore", [
     "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", "--no-comments", "-d", destination, archive,
   ], target);
+  const restoreMs = Math.round(performance.now() - restoreStart);
+  const verificationStart = performance.now();
   const restored = new Client({ connectionString: target.toString() });
   await restored.connect();
   try {
@@ -204,6 +217,14 @@ async function nativeBackupDrill(manifest: WorkspaceManifest, client: Client) {
     await verifyRecoveredDocument(restored, document);
     await verifyRecoveredConversion(restored, conversion);
   } finally { await restored.end(); }
+  console.log("ATELIER_NATIVE_BACKUP_RESOURCE", JSON.stringify({
+    fixture: manifest.id,
+    archiveBytes,
+    dumpMs,
+    restoreMs,
+    verificationMs: Math.round(performance.now() - verificationStart),
+    nodeProcessPeakRssKiB: process.resourceUsage().maxRSS,
+  }));
   return { ...manifest, database: destination };
 }
 
