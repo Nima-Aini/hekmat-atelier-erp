@@ -1,9 +1,7 @@
 import type { PoolClient } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { activeDatabaseDriver, pool } from "../src/db";
 import { issuedContractStatuses } from "../src/lib/officialContract";
 import { requiresWorkspaceBootstrap } from "../src/lib/workspaceBinding";
-import { readOfficialTemplate } from "../src/services/studio/officialTemplate";
 
 type Reference = { id: string; serial: string; revision: string };
 type SourceResult = { hasContract: boolean; templateVersions: Array<string | null> };
@@ -100,9 +98,12 @@ export async function inspectIssuedContractSources(
 }
 
 export async function assessBoundArchiveSources(tenant: string, references: Reference[]) {
-  if (activeDatabaseDriver !== "postgres" || process.env.PLATFORM_CONTROL_ONLY === "true") {
+  if (process.env.PLATFORM_CONTROL_ONLY === "true") {
     throw new Error("Archive source assessment requires an isolated PostgreSQL atelier");
   }
+  const { activeDatabaseDriver, pool } = await import("../src/db");
+  if (activeDatabaseDriver !== "postgres") throw new Error("Archive source assessment requires an isolated PostgreSQL atelier");
+  const { readOfficialTemplate } = await import("../src/services/studio/officialTemplate");
   const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
