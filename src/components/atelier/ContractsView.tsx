@@ -66,6 +66,7 @@ const mergeTime = (date: Date, time: string) => {
 export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (contractId: string) => void }) {
   const [status, setStatus] = useUrlState<"pending" | "approved">("status", "pending");
   const [contracts, setContracts] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loadedPage, setLoadedPage] = useState(1);
   const [types, setTypes] = useState<any[]>([]);
@@ -120,6 +121,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
         throw new Error(contractData.error || "دریافت قراردادها ممکن نشد.");
       setContracts(current => page === 1 ? (contractData.contracts || []) : [...current, ...(contractData.contracts || [])]);
       setHasMore(Boolean(contractData.hasMore));
+      setTotal(contractData.total);
       setLoadedPage(page);
       setTypes(settingsData.projectTypes || []);
       setConfig(settingsData.config || {});
@@ -343,6 +345,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
             ))}
           </div>
         )}
+        {!loading && !error && total > 0 && <p className="text-center text-xs text-zinc-500">{total.toLocaleString("fa-IR")} قرارداد</p>}
         {hasMore && !loading && <button type="button" className="atelier-button-secondary mx-auto block" onClick={() => void load(loadedPage + 1)}>بارگذاری قراردادهای بیشتر</button>}
         {amendmentHistory && <ContractAmendmentHistory key={amendmentHistory} contractId={amendmentHistory} onClose={() => setAmendmentHistory(null)} />}
         {amending && <ContractAmendmentDialog contract={amending} onClose={() => setAmending(null)} onSaved={() => { setAmending(null); void load(); }} />}

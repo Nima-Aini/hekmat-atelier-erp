@@ -148,7 +148,7 @@ describe("Production audit regression on disposable database", () => {
         const response = await readContracts(new NextRequest(`http://localhost/api/atelier/contracts?status=approved&pageSize=1&page=${page}&sort=amount_desc`));
         expect(response.status).toBe(200);
         const data = await response.json();
-        expect(data).toMatchObject({ contracts: [{ id }], hasMore: page < 3 });
+        expect(data).toMatchObject({ contracts: [{ id }], hasMore: page < 3, total: 3 });
         if (id === b.id) expect(data.contracts[0].totalAmount).toBeNull();
       }
       const matching = await readContracts(new NextRequest("http://localhost/api/atelier/contracts?status=approved&sort=date_asc&search=" + encodeURIComponent("۱۲۳۴۵")));
@@ -200,8 +200,8 @@ describe("Production audit regression on disposable database", () => {
       expect(prior.contracts.at(-1).contractNumber).toBe(contractNumber(9800));
       expect(last.contracts.map((row: { contractNumber: string }) => row.contractNumber))
         .toEqual(Array.from({ length: 200 }, (_, index) => contractNumber(9801 + index)));
-      expect(last.hasMore).toBe(false);
-      expect((await read(51)).contracts).toEqual([]);
+      expect(last).toMatchObject({ hasMore: false, total: 10000 });
+      expect(await read(51)).toMatchObject({ contracts: [], hasMore: false, total: 10000 });
       expect((await read(1, prefix + "۱۰۰۰۰")).contracts.map((row: { contractNumber: string }) => row.contractNumber))
         .toEqual([contractNumber(10000)]);
       console.info(`Synthetic contract page 50: ${duration} ms (10,000 authorized rows)`);

@@ -9,6 +9,7 @@ import { normalizeDailyVisitOptions, resolveDailyVisitItem } from "@/lib/dailyVi
 import {
   and,
   asc,
+  count,
   desc,
   eq,
   gt,
@@ -1290,7 +1291,7 @@ export async function listContracts(
     : filters.sort === "date_asc" ? [asc(studioContracts.programDate)]
     : filters.sort === "date_desc" ? [dateSort]
     : [status === "approved" ? asc(studioContracts.programDate) : desc(studioContracts.createdAt)];
-  const query = db
+  const match = (client: typeof db | Transaction) => client
     .select({
       id: studioContracts.id,
       status: studioContracts.status,
@@ -1302,29 +1303,35 @@ export async function listContracts(
     .innerJoin(studioCustomers, eq(studioCustomers.id, studioProjects.studioCustomerId))
     .innerJoin(customers, eq(customers.id, studioCustomers.customerId))
     .leftJoin(studioProjectTypes, eq(studioProjectTypes.id, studioContracts.projectTypeId))
-    .where(and(...conditions))
-    .orderBy(...sort, asc(studioContracts.id));
+    .where(and(...conditions));
   const paged = filters.limit !== undefined;
   const pageSize = paged ? Math.max(1, Math.min(filters.limit || 100, 200)) : 1000000;
   const offset = paged ? Math.max(0, filters.offset || 0) : 0;
-  const rows = paged ? await query.limit(pageSize + 1).offset(offset) : await query;
-  const hasMore = paged && rows.length > pageSize;
-  const page = rows.slice(0, pageSize);
-  const records = await getContractRecords(page.map((row) => row.id));
-  const byId = new Map(records.map((row) => [row.id, row]));
-  const contracts = page.flatMap((row) => byId.has(row.id) ? [byId.get(row.id)!] : []);
-  if (status === "approved" && !filters.sort) {
-    const now = Date.now();
-    contracts.sort((a, b) => {
-      const aTime = a.programDate ? +new Date(a.programDate) : Number.MAX_SAFE_INTEGER;
-      const bTime = b.programDate ? +new Date(b.programDate) : Number.MAX_SAFE_INTEGER;
-      const aFuture = aTime >= now;
-      const bFuture = bTime >= now;
-      if (aFuture !== bFuture) return aFuture ? -1 : 1;
-      return aFuture ? aTime - bTime : bTime - aTime;
-    });
-  }
-  return Object.assign(contracts, { hasMore, pageSize, offset });
+  const read = async (client: typeof db | Transaction) => {
+    const query = match(client).orderBy(...sort, asc(studioContracts.id));
+    const page = paged ? await query.limit(pageSize).offset(offset) : (await query).slice(0, pageSize);
+    const total = paged
+      ? (await client.select({ total: count() }).from(match(client).as("matching_contracts")))[0].total
+      : page.length;
+    const records = await getContractRecords(page.map((row) => row.id), client);
+    const byId = new Map(records.map((row) => [row.id, row]));
+    const contracts = page.flatMap((row) => byId.has(row.id) ? [byId.get(row.id)!] : []);
+    if (status === "approved" && !filters.sort) {
+      const now = Date.now();
+      contracts.sort((a, b) => {
+        const aTime = a.programDate ? +new Date(a.programDate) : Number.MAX_SAFE_INTEGER;
+        const bTime = b.programDate ? +new Date(b.programDate) : Number.MAX_SAFE_INTEGER;
+        const aFuture = aTime >= now;
+        const bFuture = bTime >= now;
+        if (aFuture !== bFuture) return aFuture ? -1 : 1;
+        return aFuture ? aTime - bTime : bTime - aTime;
+      });
+    }
+    return Object.assign(contracts, { hasMore: paged && offset + page.length < total, pageSize, offset, total });
+  };
+  return paged
+    ? db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" })
+    : read(db);
 }
 
 export async function updateContract(

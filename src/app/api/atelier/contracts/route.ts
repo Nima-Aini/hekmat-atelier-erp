@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       contracts: visible,
-      ...(paginated ? { page, pageSize, hasMore: Boolean((contracts as typeof contracts & { hasMore?: boolean }).hasMore) } : {}),
+      ...(paginated ? { page, pageSize, total: contracts.total, hasMore: contracts.hasMore } : {}),
     });
   } catch (error) {
     return apiError(error, "دریافت قراردادها");
