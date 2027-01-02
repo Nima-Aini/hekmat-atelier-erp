@@ -165,7 +165,7 @@ if (!staging) {
   execFileSync("sudo",["tee","/etc/hekmat/root.pem"],{input:pair.publicKey.export({format:"pem",type:"spki"}),stdio:["pipe","ignore","ignore"]});
   sudo("chmod","644","/etc/hekmat/root.pem");
   const enroll=(id,cert)=>request(base,"PATCH",{id,action:"offline",cert},platform);
-  const prints=[];
+  const prints=[], scanDirectories=[];
   let other;
   for(const id of ids){
     const info=await success(await enroll(id),"Enrollment request");
@@ -181,9 +181,16 @@ if (!staging) {
     const slot=ids.indexOf(id)+1;
     const d="/var/lib/hekmat-atelier-slot-"+slot+"/"+id+"/issued/ws-"+id;
     sudo("install","-d","-m700","-o","hekmat-at-s"+slot,d);
+    scanDirectories.push(d);
+  }
+  const receipts=ids.map((id,index)=>"/var/backups/hekmat-manager/verified-v2/"+id+"-"+prints[index]);
+  assert.throws(()=>sudo(process.execPath,"desktop/ops/fleet.mjs","backup"));
+  for(const receiptPath of receipts) sudo("test","!","-e",receiptPath);
+  for(const d of scanDirectories){
     execFileSync("sudo",["tee",d+"/scan.json"],{input:"null",stdio:["pipe","ignore","ignore"]});
   }
   sudo(process.execPath,"desktop/ops/fleet.mjs","backup");
+  for(const receiptPath of receipts) sudo("test","-s",receiptPath);
   sudo("touch","/etc/hekmat/managers.enabled");
   await sleep(10000);
   await waitFor("ACTIVE",ids);
