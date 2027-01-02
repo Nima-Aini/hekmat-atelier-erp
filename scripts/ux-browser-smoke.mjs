@@ -1045,7 +1045,11 @@ try {
 
  const providerStatus = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "provider_status");
  await page.goto(`${base}/ai`);
- assert.ok((await providerStatus).ok());
+ const providerResponse = await providerStatus;
+ assert.ok(providerResponse.ok(), await providerResponse.text());
+ const provider = (await providerResponse.json()).provider;
+ assert.equal(provider.configured, true);
+ assert.ok(["unverified", "connected", "authentication_failed", "temporarily_unavailable"].includes(provider.connection));
  const ask = async message => {
   const pending = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "chat", { timeout: 85000 });
   await page.getByLabel("پرسش از دستیار").fill(message);

@@ -131,9 +131,16 @@ export class GeminiRouter {
   status() {
     const latest = [...this.catalog.health.entries()].filter(([, h]) => h.success).sort((a,b)=>(b[1].success ?? 0)-(a[1].success ?? 0))[0];
     const failed = [...this.catalog.health.entries()].filter(([, h]) => h.failedAt).sort((a,b)=>(b[1].failedAt ?? 0)-(a[1].failedAt ?? 0))[0];
-    return { automatic: true, lastModel: latest?.[0] ?? null, lastSuccess: latest?.[1].success ? new Date(latest[1].success).toISOString() : null,
-      lastDiscoveryFailure: this.catalog.discoveryFailure ?? null,
-      lastFailure: failed ? { model: failed[0], reason: failed[1].reason ?? "provider", status: failed[1].status ?? 0, at: new Date(failed[1].failedAt!).toISOString() } : null };
+    const lastSuccess = latest?.[1].success ? new Date(latest[1].success).toISOString() : null;
+    const lastDiscoveryFailure = this.catalog.discoveryFailure ?? null;
+    const lastFailure = failed ? { model: failed[0], reason: failed[1].reason ?? "provider", status: failed[1].status ?? 0, at: new Date(failed[1].failedAt!).toISOString() } : null;
+    const recentFailure = lastFailure && (!lastDiscoveryFailure || lastFailure.at >= lastDiscoveryFailure.at)
+      ? lastFailure : lastDiscoveryFailure;
+    let connection: "connected" | "unverified" | "authentication_failed" | "temporarily_unavailable" = lastSuccess ? "connected" : "unverified";
+    if (recentFailure && (!lastSuccess || recentFailure.at >= lastSuccess)) {
+      connection = recentFailure.reason === "access" ? "authentication_failed" : "temporarily_unavailable";
+    }
+    return { automatic: true, lastModel: latest?.[0] ?? null, lastSuccess, lastDiscoveryFailure, lastFailure, connection };
   }
 
   async generate<T>(request: GeminiRequest, prompt: string, instructions: string, parse: (value: string) => T, schema?: Record<string, unknown>, stage = "answer") {
