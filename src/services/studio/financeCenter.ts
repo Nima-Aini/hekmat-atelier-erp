@@ -14,6 +14,8 @@ import { createStudioExpense, createStudioPayment } from "@/services/studio/proj
 import type { Transaction } from "@/services/product";
 import { buildOverviewAnalytics } from "./overviewAnalytics";
 import { getJalaliPresetRange, getStartOfDayJalali } from "@/lib/dateUtils";
+import { fixedMoney, moneyUnits } from "@/lib/contractPaymentPlan";
+import { isIssuedContractStatus } from "@/lib/officialContract";
 import { atelierInstallmentState } from "@/lib/atelierInstallment";
 import { readPostedInstallmentAllocations } from "./installmentReadModel";
 
@@ -110,14 +112,21 @@ export async function getAtelierFinanceCenter(
     const { remainingAmount, daysToDue, status } = atelierInstallmentState(n(row.amount), paidAmount, row.dueDate, now);
     return { ...row, amount: n(row.amount), paidAmount, remainingAmount, status, daysToDue, customerName: contract.customerName, customerMobile: contract.customerMobile, contractNumber: contract.contract.contractNumber, projectTitle: contract.projectTitle, projectType: contract.projectType, programDate: contract.contract.programDate };
   });
-  const contractFinance = contracts.map(({ contract, invoice, customerName, customerMobile, projectTitle, projectType }) => ({
-    id: contract.id, customerId: invoice?.customerId || null, studioProjectId: contract.studioProjectId, coreProjectId: invoice?.projectId || null, contractNumber: contract.contractNumber, customerName, customerMobile, projectTitle, projectType,
-    itemsSubtotal: contractItems.filter((row) => row.contractId === contract.id).reduce((sum, row) => sum + n(row.quantity) * n(row.unitPrice), 0),
-    discountAmount: n(contract.discountAmount), finalAmount: n(invoice?.grandTotal || contract.totalAmount), paidAmount: n(invoice?.paidAmount), remainingAmount: n(invoice?.balanceDue),
-    financialNotes: contract.financialNotes, programDate: contract.programDate,
-    receipts: receipts.filter((row) => row.invoiceId === contract.invoiceId),
-    corrections: correctionRows.filter((row) => row.entityId === contract.id && ["ATELIER_CONTRACT_FINANCE_UPDATED", "ATELIER_INSTALLMENTS_UPDATED"].includes(row.action)),
-  }));
+  const contractFinance = contracts.map(({ contract, invoice, coreProjectId, customerName, customerMobile, projectTitle, projectType }) => {
+    const difference = invoice && isIssuedContractStatus(contract.status) &&
+      invoice.projectId === coreProjectId && ["issued", "corrected"].includes(invoice.status)
+      ? moneyUnits(invoice.paidAmount, "دریافت") - moneyUnits(invoice.grandTotal, "مبلغ فاکتور")
+      : BigInt(0);
+    return {
+      id: contract.id, customerId: invoice?.customerId || null, studioProjectId: contract.studioProjectId, coreProjectId: invoice?.projectId || null, contractNumber: contract.contractNumber, customerName, customerMobile, projectTitle, projectType,
+      itemsSubtotal: contractItems.filter((row) => row.contractId === contract.id).reduce((sum, row) => sum + n(row.quantity) * n(row.unitPrice), 0),
+      discountAmount: n(contract.discountAmount), finalAmount: n(invoice?.grandTotal || contract.totalAmount), paidAmount: n(invoice?.paidAmount), remainingAmount: n(invoice?.balanceDue),
+      creditAmount: fixedMoney(difference > BigInt(0) ? difference : BigInt(0)),
+      financialNotes: contract.financialNotes, programDate: contract.programDate,
+      receipts: receipts.filter((row) => row.invoiceId === contract.invoiceId),
+      corrections: correctionRows.filter((row) => row.entityId === contract.id && ["ATELIER_CONTRACT_FINANCE_UPDATED", "ATELIER_INSTALLMENTS_UPDATED"].includes(row.action)),
+    };
+  });
   const startOfMonth = getJalaliPresetRange("this_month")!.start;
   const receivedThisMonth = receipts.filter((row) => new Date(row.paymentDate) >= startOfMonth && new Date(row.paymentDate) <= now).reduce((sum, row) => sum + row.amount, 0);
   const paidThisMonth = outgoings.filter((row) => new Date(row.paymentDate) >= startOfMonth && new Date(row.paymentDate) <= now).reduce((sum, row) => sum + row.amount, 0);

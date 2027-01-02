@@ -403,10 +403,12 @@ export async function applyContractAmendment(
     }).where(eq(studioContracts.id, contractId));
     await tx.update(studioProjects).set({ totalContractValue: preview.total, updatedAt: new Date() })
       .where(eq(studioProjects.id, row.contract.studioProjectId));
+    const paymentStatus = amendmentStatus(preview.received, preview.total);
     await tx.update(invoices).set({
       subtotal: preview.subtotal, invoiceDiscount: input.discountAmount, grandTotal: preview.total,
       grossProfitTotal: preview.total,
-      paidAmount: preview.received, balanceDue: preview.outstanding, paymentStatus: amendmentStatus(preview.received, preview.total),
+      paidAmount: preview.received, balanceDue: preview.outstanding, paymentStatus,
+      settlementDate: paymentStatus === "paid" ? row.invoice.settlementDate ?? new Date() : null,
       updatedAt: new Date(),
     }).where(eq(invoices.id, row.invoice.id));
     const details = {

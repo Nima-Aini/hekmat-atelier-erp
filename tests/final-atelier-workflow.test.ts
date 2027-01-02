@@ -274,6 +274,42 @@ describe("Final Iranian atelier workflow", () => {
     });
   });
 
+  it("exposes excess receipts as scoped customer credit and keeps the original payment through subsequent amendments", async () => {
+    const { applyContractAmendment, previewAmendmentAmounts } = await import("../src/services/studio/contractAmendment");
+    const draft = await createPendingContract(actor, {
+      idempotencyKey: randomUUID(), projectTypeId: typeId, customerName: "اعتبار ساختگی",
+      mobile: "09000000871", programDate: tomorrow(),
+      items: [{ title: "خدمت اعتباری", quantity: 1, unitPrice: 1_000_000 }],
+      paidAmount: 600_000, paymentAccountId: accountId,
+    });
+    const approved = await approveContract(actor, draft.id);
+    const invoiceId = approved.invoiceId!;
+    const originalReceipts = await db.select().from(payments).where(eq(payments.invoiceId, invoiceId));
+    expect(originalReceipts).toHaveLength(1);
+    const [accountBefore] = await db.select({ balance: accounts.balance }).from(accounts).where(eq(accounts.id, accountId));
+    const amend = async (unitPrice: string) => {
+      const proposal = { items: [{ itemId: approved.items[0].id, quantity: "1.00", unitPrice }],
+        discountAmount: "0.00", expectedDeposit: "0.00" };
+      const preview = await previewAmendmentAmounts(actor, approved.id, proposal);
+      await applyContractAmendment(actor, approved.id, { ...proposal, expectedRevision: preview.revision,
+        confirmationSnapshot: preview.confirmationSnapshot, requestKey: randomUUID(), reason: "آزمون اعتبار مشتری" });
+      return preview;
+    };
+    expect(await amend("400000.00")).toMatchObject({ received: "600000.00", outstanding: "0.00", credit: "200000.00" });
+    const [settled] = await db.select().from(invoices).where(eq(invoices.id, invoiceId));
+    expect(settled).toMatchObject({ paidAmount: "600000.00", balanceDue: "0.00", paymentStatus: "paid", settlementDate: expect.any(Date) });
+    const finance = await getAtelierFinanceCenter(null);
+    expect(finance.contractFinance.find(row => row.id === approved.id)).toMatchObject({ creditAmount: "200000.00" });
+    expect(finance.receivables.some(row => row.contractId === approved.id)).toBe(false);
+    expect((await getAtelierFinanceCenter([randomUUID()])).contractFinance.some(row => row.id === approved.id)).toBe(false);
+    expect(await amend("800000.00")).toMatchObject({ received: "600000.00", outstanding: "200000.00", credit: "0.00" });
+    const [reopened] = await db.select().from(invoices).where(eq(invoices.id, invoiceId));
+    expect(reopened).toMatchObject({ paidAmount: "600000.00", balanceDue: "200000.00", paymentStatus: "partial", settlementDate: null });
+    expect((await getAtelierFinanceCenter(null)).receivables).toContainEqual(expect.objectContaining({ contractId: approved.id, amount: 200000 }));
+    expect(await db.select().from(payments).where(eq(payments.invoiceId, invoiceId))).toEqual(originalReceipts);
+    expect(await db.select({ balance: accounts.balance }).from(accounts).where(eq(accounts.id, accountId))).toEqual([accountBefore]);
+  });
+
   it("blocks amendment when installment allocations or active planning would be orphaned", async () => {
     const { applyContractAmendment, previewAmendmentAmounts } = await import("../src/services/studio/contractAmendment");
     const make = async (name: string) => {

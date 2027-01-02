@@ -354,6 +354,7 @@ export function AtelierFinanceView({
         "نهایی",
         "دریافت",
         "مانده",
+        "اعتبار مشتری",
         "عملیات",
       ]}
       rows={(data?.contractFinance || []).map((r: any) => [
@@ -367,6 +368,7 @@ export function AtelierFinanceView({
         money(r.finalAmount),
         money(r.paidAmount),
         money(r.remainingAmount),
+        Number(r.creditAmount) > 0 ? money(r.creditAmount) : "—",
         <div key="a" className="flex gap-2">
           {action("پرونده مالی", () => setContract(r))}
           {r.remainingAmount > 0 &&
@@ -1209,6 +1211,9 @@ function ContractModal({
             </div>
           ))}
         </div>
+        {Number(contract.creditAmount) > 0 && <p className="rounded-xl border border-amber-700 p-3 text-sm">
+          مبلغ مازاد دریافت‌شده: {money(contract.creditAmount)}. تعیین تکلیف اعتبار یا بازپرداخت به اقدام مالی مجاز نیاز دارد.
+        </p>}
         <section className="grid gap-4 rounded-2xl border border-zinc-800 p-4 sm:grid-cols-2">
           <div>
             <span className="atelier-label">تخفیف ثابت</span>
