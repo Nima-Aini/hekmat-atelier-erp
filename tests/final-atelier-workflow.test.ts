@@ -347,6 +347,18 @@ describe("Final Iranian atelier workflow", () => {
       } });
     await expect(applyContractAmendment(actor, installmentContract.id, proposal(installmentCurrent.updatedAt.toISOString()))).rejects.toThrow("تخصیص پرداخت");
     expect((await db.select().from(studioInstallments).where(eq(studioInstallments.id, installmentRow.id))).length).toBe(1);
+    const { paymentPlan: _newPlan, ...withoutNewDates } = proposal(installmentCurrent.updatedAt.toISOString());
+    const preservePlan = { ...withoutNewDates, useExistingInstallmentDates: true };
+    const previousInstallments = await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, installmentContract.id));
+    const previousAllocations = await db.select().from(studioInstallmentAllocations).where(eq(studioInstallmentAllocations.installmentId, installmentRow.id));
+    const preview = await previewAmendmentAmounts(actor, installmentContract.id, preservePlan);
+    expect(preview.installmentChanges).toMatchObject({ preserved: true, blocker: null, proposed: preview.installmentChanges.previous });
+    await expect(applyContractAmendment(actor, installmentContract.id, {
+      ...preservePlan, confirmationSnapshot: preview.confirmationSnapshot,
+    })).resolves.toMatchObject({ idempotent: false });
+    expect(await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, installmentContract.id))).toEqual(previousInstallments);
+    expect(await db.select().from(studioInstallmentAllocations).where(eq(studioInstallmentAllocations.installmentId, installmentRow.id))).toEqual(previousAllocations);
+
 
     const planningContract = await make("حفاظت برنامه‌ریزی ساختگی");
     const [item] = await db.select().from(studioContractItems).where(eq(studioContractItems.contractId, planningContract.id)).limit(1);

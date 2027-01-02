@@ -33,6 +33,7 @@ export function ContractAmendmentDialog({ contract, onClose, onSaved }: {
   contract: Contract; onClose: () => void; onSaved: () => void;
 }) {
   const originalPlan = contract.typeMetadata?.__paymentPlan;
+  const [replaceDates, setReplaceDates] = useState(false);
   const [dates, setDates] = useState(displayDates(originalPlan?.dueDates ?? []));
   const [items, setItems] = useState<Item[]>(() => contract.items.map(item => ({
     key: item.id, itemId: item.id, title: item.title, quantity: item.quantity, unitPrice: item.unitPrice,
@@ -58,14 +59,18 @@ export function ContractAmendmentDialog({ contract, onClose, onSaved }: {
   }
 
   async function preview() {
-    const dueDates = dates === displayDates(originalPlan?.dueDates ?? [])
-      ? originalPlan?.dueDates ?? [] : dates.trim() ? parseInstallmentDates(dates) : [];
+    const originalDates = originalPlan?.dueDates ?? [];
+    let dueDates: string[] | undefined;
+    if (replaceDates) {
+      dueDates = dates === displayDates(originalDates) ? originalDates : dates.trim() ? parseInstallmentDates(dates) : [];
+    }
     const expectedDeposit = normalize(deposit);
     const proposal: AmendmentPrice = {
       items: items.map(({ itemId, title, quantity, unitPrice }) => ({
         itemId, title, quantity: normalize(quantity), unitPrice: normalize(unitPrice),
       })),
-      discountAmount: normalize(discount), expectedDeposit, paymentPlan: { expectedDeposit, dueDates },
+      discountAmount: normalize(discount), expectedDeposit,
+      ...(dueDates ? { paymentPlan: { expectedDeposit, dueDates } } : { useExistingInstallmentDates: true }),
     };
     const body = await send({ action: "preview", proposal });
     setReview({ proposal, preview: body.preview, requestKey: crypto.randomUUID() });
@@ -109,7 +114,8 @@ export function ContractAmendmentDialog({ contract, onClose, onSaved }: {
           <label><span className="atelier-label">تخفیف (تومان)</span><input required inputMode="decimal" className={inputClass} value={discount} onChange={event => setDiscount(event.target.value)} /></label>
           <label><span className="atelier-label">بیعانهٔ توافقی (تومان)</span><input required inputMode="decimal" className={inputClass} value={deposit} onChange={event => setDeposit(event.target.value)} /></label>
         </div>
-        <label><span className="atelier-label">سررسید اقساط به شمسی، جداشده با ویرگول</span><input className={inputClass} placeholder="۱۴۰۶/۰۱/۱۵، ۱۴۰۶/۰۲/۱۵" value={dates} onChange={event => setDates(event.target.value)} /></label>
+        <label className="flex items-start gap-2"><input type="checkbox" checked={replaceDates} onChange={event => setReplaceDates(event.target.checked)} />سررسید اقساط را تغییر می‌دهم</label>
+        {replaceDates && <label><span className="atelier-label">سررسید اقساط به شمسی، جداشده با ویرگول</span><input className={inputClass} placeholder="۱۴۰۶/۰۱/۱۵، ۱۴۰۶/۰۲/۱۵" value={dates} onChange={event => setDates(event.target.value)} /></label>}
         <label><span className="atelier-label">دلیل اصلاح</span><textarea required minLength={3} maxLength={500} className={inputClass} value={reason} onChange={event => setReason(event.target.value)} /></label>
         <button disabled={!items.length || reason.trim().length < 3} className="atelier-button">پیش‌نمایش اصلاحیه</button>
       </fieldset> : <>
@@ -136,6 +142,7 @@ function AmendmentSummary({ preview }: { preview: Preview }) {
       {preview.itemChanges.proposed.map((item, index) => <li key={item.itemId ?? index}>{item.itemId ? "حفظ" : "افزودن"}: {item.title}{item.dependencies.length ? ` · ${item.dependencies.map(type => labels[type]).join("، ")}` : ""}</li>)}
       {preview.itemChanges.removed.map(item => <li key={item.itemId}>{item.dependencies.length ? "حذف مسدود" : "حذف"}: {item.title}{item.dependencies.length ? ` · ${item.dependencies.map(type => labels[type]).join("، ")}` : ""}</li>)}
     </ul>
+    {preview.installmentChanges.preserved && <p className="text-sm">برنامهٔ فعلی اقساط و تخصیص دریافت‌ها حفظ می‌شود.</p>}
     <div className="grid gap-3 text-sm sm:grid-cols-2">
       {([["اقساط قبلی", preview.installmentChanges.previous], ["اقساط پیشنهادی", preview.installmentChanges.proposed]] as const).map(([label, installments]) => <div key={label}>
         <p className="font-semibold">{label}</p>

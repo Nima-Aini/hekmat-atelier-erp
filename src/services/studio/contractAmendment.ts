@@ -15,6 +15,7 @@ export type AmendmentPrice = {
   discountAmount: string;
   expectedDeposit: string;
   paymentPlan?: { expectedDeposit: string; dueDates: string[] };
+  useExistingInstallmentDates?: boolean;
 };
 
 function units(value: string) {
@@ -108,22 +109,33 @@ async function planInstallmentChanges(
     .orderBy(studioInstallments.position, studioInstallments.id);
   const existing = await (lock ? query.for("update") : query);
   const previous = existing.map(row => ({ title: row.title, amount: row.amount, dueDate: row.dueDate.toISOString() }));
-  if (existing.length && !proposal.paymentPlan) {
-    return { previous, proposed: [], blocker: "این قرارداد برنامه اقساط دارد و اصلاح آن باید با برنامهٔ جدید اقساط انجام شود." };
+  if (proposal.useExistingInstallmentDates !== undefined && typeof proposal.useExistingInstallmentDates !== "boolean") {
+    throw new ApiError(422, "انتخاب حفظ سررسیدها معتبر نیست.");
+  }
+  if (proposal.useExistingInstallmentDates && proposal.paymentPlan) {
+    throw new ApiError(422, "حفظ سررسیدها با ارسال برنامهٔ تازه هم‌زمان مجاز نیست.");
+  }
+  if (existing.length && !proposal.paymentPlan && !proposal.useExistingInstallmentDates) {
+    return { previous, proposed: [], preserved: false, blocker: "این قرارداد برنامه اقساط دارد. حفظ سررسیدها یا برنامهٔ جدید را مشخص کنید." };
   }
   const plan = proposal.paymentPlan ? parseContractPlan(proposal.paymentPlan, amounts.total) : null;
   if (plan && plan.expectedDeposit !== amounts.expectedDeposit) {
     throw new ApiError(422, "بیعانهٔ برنامهٔ پرداخت با بیعانهٔ توافقی اصلاحیه یکسان نیست.");
   }
-  const proposed = plan ? splitInstallments(amounts.total, amounts.received, plan.dueDates) : [];
+  const dueDates = proposal.useExistingInstallmentDates ? previous.map(item => item.dueDate) : plan?.dueDates ?? [];
+  if (existing.length && amounts.previous === amounts.total &&
+      dueDates.length === previous.length && dueDates.every((date, index) => date === previous[index].dueDate)) {
+    return { previous, proposed: previous, preserved: true, blocker: null };
+  }
+  const proposed = splitInstallments(amounts.total, amounts.received, dueDates);
   if (existing.length) {
     const [allocation] = await tx.select({ id: studioInstallmentAllocations.id }).from(studioInstallmentAllocations)
       .where(inArray(studioInstallmentAllocations.installmentId, existing.map(row => row.id))).limit(1);
     if (allocation) {
-      return { previous, proposed, blocker: "برای این قرارداد تخصیص پرداخت به قسط وجود دارد و بازسازی خودکار مجاز نیست." };
+      return { previous, proposed, preserved: false, blocker: "برای این قرارداد تخصیص پرداخت به قسط وجود دارد و بازسازی خودکار مجاز نیست." };
     }
   }
-  return { previous, proposed, blocker: null };
+  return { previous, proposed, preserved: false, blocker: null };
 }
 
 function confirmationSnapshot(
@@ -134,7 +146,7 @@ function confirmationSnapshot(
     contract.id, contract.updatedAt.toISOString(),
     proposal.items.map(item => [item.itemId, item.title, item.quantity, item.unitPrice]),
     proposal.discountAmount, proposal.expectedDeposit, proposal.paymentPlan?.expectedDeposit,
-    proposal.paymentPlan?.dueDates, amounts, installments,
+    proposal.paymentPlan?.dueDates, proposal.useExistingInstallmentDates, amounts, installments,
   ])).digest("hex");
 }
 
@@ -350,7 +362,7 @@ export async function applyContractAmendment(
     }
     await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, row.invoice.id));
     await tx.insert(invoiceItems).values(updatedInvoiceItems);
-    if (installmentChanges.previous.length || schedule.length) {
+    if (!installmentChanges.preserved && (installmentChanges.previous.length || schedule.length)) {
       await tx.delete(studioInstallments).where(eq(studioInstallments.contractId, contractId));
       if (schedule.length) {
         await tx.insert(studioInstallments).values(schedule.map((item, position) => ({
