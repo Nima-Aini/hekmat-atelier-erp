@@ -94,6 +94,32 @@ async function readItemDependencies(tx: AmendmentTransaction, itemIds: string[])
   ];
 }
 
+async function planInstallmentChanges(
+  tx: AmendmentTransaction, contractId: string, proposal: AmendmentPrice,
+  amounts: ReturnType<typeof amendmentAmounts>, lock: boolean,
+) {
+  const query = tx.select().from(studioInstallments).where(eq(studioInstallments.contractId, contractId))
+    .orderBy(studioInstallments.position, studioInstallments.id);
+  const existing = await (lock ? query.for("update") : query);
+  const previous = existing.map(row => ({ title: row.title, amount: row.amount, dueDate: row.dueDate.toISOString() }));
+  if (existing.length && !proposal.paymentPlan) {
+    return { previous, proposed: [], blocker: "این قرارداد برنامه اقساط دارد و اصلاح آن باید با برنامهٔ جدید اقساط انجام شود." };
+  }
+  const plan = proposal.paymentPlan ? parseContractPlan(proposal.paymentPlan, amounts.total) : null;
+  if (plan && plan.expectedDeposit !== amounts.expectedDeposit) {
+    throw new ApiError(422, "بیعانهٔ برنامهٔ پرداخت با بیعانهٔ توافقی اصلاحیه یکسان نیست.");
+  }
+  const proposed = plan ? splitInstallments(amounts.total, amounts.received, plan.dueDates) : [];
+  if (existing.length) {
+    const [allocation] = await tx.select({ id: studioInstallmentAllocations.id }).from(studioInstallmentAllocations)
+      .where(inArray(studioInstallmentAllocations.installmentId, existing.map(row => row.id))).limit(1);
+    if (allocation) {
+      return { previous, proposed, blocker: "برای این قرارداد تخصیص پرداخت به قسط وجود دارد و بازسازی خودکار مجاز نیست." };
+    }
+  }
+  return { previous, proposed, blocker: null };
+}
+
 export async function previewAmendmentAmounts(actor: EmployeeContext, id: string, proposal: AmendmentPrice) {
   requireAmendmentPermission(actor);
   assertUuid(id);
@@ -124,8 +150,9 @@ export async function previewAmendmentAmounts(actor: EmployeeContext, id: string
       types.add(link.type);
       linksByItem.set(link.itemId, types);
     }
+    const installmentChanges = await planInstallmentChanges(tx, id, proposal, preview, false);
     return {
-      ...preview, invoiceId: row.invoice.id, revision: row.contract.updatedAt.toISOString(),
+      ...preview, installmentChanges, invoiceId: row.invoice.id, revision: row.contract.updatedAt.toISOString(),
       itemChanges: {
         proposed: items.map(item => ({
           itemId: item.id ?? null, title: item.title, quantity: fixedMoney(units(item.quantity)),
@@ -227,20 +254,9 @@ export async function applyContractAmendment(
     if (dependencies.length) {
       throw new ApiError(409, "این قرارداد وابستگی تجهیز یا اجاره دارد و اقلام آن باید در مسیر حفظ وابستگی‌ها اصلاح شوند.");
     }
-    const installments = await tx.select().from(studioInstallments)
-      .where(eq(studioInstallments.contractId, contractId)).orderBy(studioInstallments.position).for("update");
-    if (installments.length && !input.paymentPlan) {
-      throw new ApiError(409, "این قرارداد برنامه اقساط دارد و اصلاح آن باید با برنامهٔ جدید اقساط انجام شود.");
-    }
-    const plan = input.paymentPlan ? parseContractPlan(input.paymentPlan, preview.total) : null;
-    const schedule = plan ? splitInstallments(preview.total, preview.received, plan.dueDates) : [];
-    if (installments.length) {
-      const installmentIds = installments.map(item => item.id);
-      const [allocation] = await tx.select({ id: studioInstallmentAllocations.id })
-        .from(studioInstallmentAllocations)
-        .where(inArray(studioInstallmentAllocations.installmentId, installmentIds)).limit(1);
-      if (allocation) throw new ApiError(409, "برای این قرارداد تخصیص پرداخت به قسط وجود دارد و بازسازی خودکار مجاز نیست.");
-    }
+    const installmentChanges = await planInstallmentChanges(tx, contractId, input, preview, true);
+    if (installmentChanges.blocker) throw new ApiError(409, installmentChanges.blocker);
+    const schedule = installmentChanges.proposed;
 
     const previousInvoiceItems = await tx.select().from(invoiceItems)
       .where(eq(invoiceItems.invoiceId, row.invoice.id)).orderBy(invoiceItems.createdAt, invoiceItems.id).for("update");
@@ -263,7 +279,7 @@ export async function applyContractAmendment(
     }
     await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, row.invoice.id));
     await tx.insert(invoiceItems).values(updatedInvoiceItems);
-    if (installments.length || schedule.length) {
+    if (installmentChanges.previous.length || schedule.length) {
       await tx.delete(studioInstallments).where(eq(studioInstallments.contractId, contractId));
       if (schedule.length) {
         await tx.insert(studioInstallments).values(schedule.map((item, position) => ({
@@ -275,6 +291,10 @@ export async function applyContractAmendment(
     await tx.update(studioContracts).set({
       totalAmount: preview.total, discountAmount: input.discountAmount, depositAmount: input.expectedDeposit,
       installmentsCount: schedule.length || 1, updatedAt: new Date(),
+      typeMetadata: {
+        ...((row.contract.typeMetadata ?? {}) as Record<string, unknown>),
+        __paymentPlan: { expectedDeposit: preview.expectedDeposit, dueDates: schedule.map(item => item.dueDate) },
+      },
     }).where(eq(studioContracts.id, contractId));
     await tx.update(studioProjects).set({ totalContractValue: preview.total, updatedAt: new Date() })
       .where(eq(studioProjects.id, row.contract.studioProjectId));
@@ -288,6 +308,7 @@ export async function applyContractAmendment(
       requestKey: input.requestKey, reason: input.reason.trim(), previous: row.contract.totalAmount, next: preview.total,
       received: preview.received, outstanding: preview.outstanding, credit: preview.credit, invoiceId: row.invoice.id,
       installmentCount: schedule.length,
+      installmentChanges,
       previousInvoiceItems,
       updatedInvoiceItems,
     };

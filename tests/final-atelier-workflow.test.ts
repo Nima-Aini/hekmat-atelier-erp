@@ -222,13 +222,23 @@ describe("Final Iranian atelier workflow", () => {
     await expect(applyContractAmendment(actor, draft.id, input)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("اقلام فاکتور") });
     expect(await db.select().from(invoiceItems).where(invoiceLine)).toMatchObject([{ lineTotal: "999999.00" }]);
     await db.update(invoiceItems).set({ lineTotal: "1000000.00" }).where(invoiceLine);
-    await expect(previewAmendmentAmounts(actor, draft.id, input)).resolves.toMatchObject({ invoiceId: approved.invoiceId });
+    await expect(previewAmendmentAmounts(actor, draft.id, input)).resolves.toMatchObject({
+      invoiceId: approved.invoiceId, installmentChanges: {
+        previous: [], blocker: null,
+        proposed: input.paymentPlan.dueDates.map(dueDate => ({ dueDate, amount: "500000.00" })),
+      },
+    });
+    const mismatchedDeposit = { ...input, paymentPlan: { ...input.paymentPlan, expectedDeposit: "1.00" } };
+    await expect(previewAmendmentAmounts(actor, draft.id, mismatchedDeposit)).rejects.toMatchObject({ status: 422 });
+    await expect(applyContractAmendment(actor, draft.id, mismatchedDeposit)).rejects.toMatchObject({ status: 422 });
     const results = await Promise.all([applyContractAmendment(actor, draft.id, input), applyContractAmendment(actor, draft.id, input)]);
     expect(results.map(result => result.idempotent).sort()).toEqual([false, true]);
     const result = results.find(item => !item.idempotent);
     expect(result).toMatchObject({ idempotent: false, total: "1000000.00", received: "0.00", outstanding: "1000000.00", installmentCount: 2 });
     const replay = await applyContractAmendment(actor, draft.id, input);
     expect(replay.idempotent).toBe(true);
+    const [amendedContract] = await db.select().from(studioContracts).where(eq(studioContracts.id, draft.id));
+    expect(amendedContract.typeMetadata).toMatchObject({ __paymentPlan: input.paymentPlan });
     const [after] = await db.select().from(invoices).where(eq(invoices.id, approved.invoiceId!));
     expect(after.status).toBe("corrected");
     expect(after.paidAmount).toBe(before.paidAmount);
@@ -278,6 +288,11 @@ describe("Final Iranian atelier workflow", () => {
       installmentId: installmentRow.id, studioPaymentId: projectPayment.id, amount: "1000000.00",
     });
     const [installmentCurrent] = await db.select().from(studioContracts).where(eq(studioContracts.id, installmentContract.id));
+    await expect(previewAmendmentAmounts(actor, installmentContract.id, proposal(installmentCurrent.updatedAt.toISOString())))
+      .resolves.toMatchObject({ installmentChanges: { blocker: expect.stringContaining("تخصیص پرداخت"),
+        previous: [{ amount: "1000000.00", dueDate: "2030-02-01T10:00:00.000Z" }],
+        proposed: [{ amount: "1000000.00", dueDate: "2030-03-01T10:00:00.000Z" }],
+      } });
     await expect(applyContractAmendment(actor, installmentContract.id, proposal(installmentCurrent.updatedAt.toISOString()))).rejects.toThrow("تخصیص پرداخت");
     expect((await db.select().from(studioInstallments).where(eq(studioInstallments.id, installmentRow.id))).length).toBe(1);
 
