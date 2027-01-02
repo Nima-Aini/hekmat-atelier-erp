@@ -7,7 +7,7 @@ import type { EmployeeContext } from "@/services/access";
 import { logAuditEvent } from "@/services/audit";
 
 export type AmendmentPrice = {
-  items: { title?: string; quantity: string; unitPrice: string }[];
+  items: { itemId?: string; title?: string; quantity: string; unitPrice: string }[];
   discountAmount: string;
   expectedDeposit: string;
   paymentPlan?: { expectedDeposit: string; dueDates: string[] };
@@ -27,6 +27,9 @@ export function amendmentAmounts(previous: string, receipts: string[], proposal:
   const zero = BigInt(0), hundred = BigInt(100);
   const subtotal = proposal.items.reduce((sum, item) => {
     const quantity = units(item?.quantity);
+    if (item.title !== undefined && typeof item.title !== "string") {
+      throw new ApiError(422, "عنوان ردیف اصلاحیه معتبر نیست.");
+    }
     const product = quantity * units(item?.unitPrice);
     if (!quantity || quantity > BigInt(1000000) || product % hundred !== zero)
       throw new ApiError(422, "تعداد یا دقت مبلغ ردیف معتبر نیست.");
@@ -146,17 +149,37 @@ export async function applyContractAmendment(
       throw new ApiError(409, "فاکتور و دریافت‌ها پیش از اصلاح باید تطبیق داده شوند.");
     }
     const preview = amendmentAmounts(row.contract.totalAmount, posted.map(p => p.amount), input);
-    const itemRows = await tx.select({ id: studioContractItems.id }).from(studioContractItems)
+    const itemRows = await tx.select().from(studioContractItems)
       .where(eq(studioContractItems.contractId, contractId)).for("update");
-    if (itemRows.length) {
-      const itemIds = itemRows.map(item => item.id);
+    const previousItems = new Map(itemRows.map(item => [item.id, item]));
+    const retainedIds = new Set<string>();
+    const items = input.items.map((item, position) => {
+      if (item.itemId === undefined) {
+        return { contractId, title: item.title?.trim() || `اصلاحیه ${position + 1}`, quantity: item.quantity, unitPrice: item.unitPrice, position };
+      }
+      assertUuid(item.itemId);
+      const previous = previousItems.get(item.itemId);
+      if (!previous || retainedIds.has(previous.id)) {
+        throw new ApiError(422, "شناسهٔ ردیف حفظ‌شده معتبر نیست یا تکرار شده است.");
+      }
+      if ((item.title !== undefined && item.title.trim() !== previous.title) || units(item.quantity) !== units(previous.quantity)) {
+        throw new ApiError(409, "برای ردیف حفظ‌شده فقط تغییر قیمت یا ترتیب مجاز است.");
+      }
+      retainedIds.add(previous.id);
+      return {
+        id: previous.id, contractId, title: previous.title, quantity: previous.quantity, unitPrice: item.unitPrice,
+        position, description: previous.description, notes: previous.notes,
+      };
+    });
+    const removedIds = itemRows.filter(item => !retainedIds.has(item.id)).map(item => item.id);
+    if (removedIds.length) {
       const [planned] = await tx.select({ id: studioPlanningPersonnel.id }).from(studioPlanningPersonnel)
-        .where(inArray(studioPlanningPersonnel.contractItemId, itemIds)).limit(1);
+        .where(inArray(studioPlanningPersonnel.contractItemId, removedIds)).limit(1);
       if (planned) throw new ApiError(409, "این قرارداد تخصیص برنامه‌ریزی دارد و پیش از اصلاح باید برنامه‌ریزی آن بررسی شود.");
       const [reserved] = await tx.select({ id: equipmentReservations.id }).from(equipmentReservations)
-        .where(inArray(equipmentReservations.contractItemId, itemIds)).limit(1);
+        .where(inArray(equipmentReservations.contractItemId, removedIds)).limit(1);
       const [rented] = await tx.select({ id: rentalEquipment.id }).from(rentalEquipment)
-        .where(inArray(rentalEquipment.contractItemId, itemIds)).limit(1);
+        .where(inArray(rentalEquipment.contractItemId, removedIds)).limit(1);
       if (reserved || rented) throw new ApiError(409, "این قرارداد وابستگی تجهیز یا اجاره دارد و اقلام آن باید در مسیر حفظ وابستگی‌ها اصلاح شوند.");
     }
     const installments = await tx.select().from(studioInstallments)
@@ -174,22 +197,25 @@ export async function applyContractAmendment(
       if (allocation) throw new ApiError(409, "برای این قرارداد تخصیص پرداخت به قسط وجود دارد و بازسازی خودکار مجاز نیست.");
     }
 
-    const items = input.items.map((item, position) => ({
-      contractId, title: item.title?.trim() || `اصلاحیه ${position + 1}`, quantity: item.quantity, unitPrice: item.unitPrice, position,
-      updatedAt: new Date(), createdAt: new Date(),
-    }));
     const previousInvoiceItems = await tx.select().from(invoiceItems)
       .where(eq(invoiceItems.invoiceId, row.invoice.id)).orderBy(invoiceItems.createdAt, invoiceItems.id).for("update");
     assertAmendableInvoiceItems(row.invoice, previousInvoiceItems);
     const updatedInvoiceItems = items.map(item => {
       const lineTotal = fixedMoney(units(item.quantity) * units(item.unitPrice) / BigInt(100));
       return {
-        invoiceId: row.invoice.id, productNameSnapshot: item.title, isCustom: true,
+        invoiceId: row.invoice.id, productNameSnapshot: item.title, isCustom: true, customNotes: item.description || item.notes || null,
         quantity: item.quantity, unitPrice: item.unitPrice, lineTotal, lineCogs: "0.00", lineProfit: lineTotal,
       };
     });
-    await tx.delete(studioContractItems).where(eq(studioContractItems.contractId, contractId));
-    await tx.insert(studioContractItems).values(items);
+    if (removedIds.length) await tx.delete(studioContractItems).where(inArray(studioContractItems.id, removedIds));
+    const newItems = items.filter(item => !item.id);
+    if (newItems.length) await tx.insert(studioContractItems).values(newItems);
+    for (const item of items) {
+      if (item.id) {
+        await tx.update(studioContractItems).set({ unitPrice: item.unitPrice, position: item.position, updatedAt: new Date() })
+          .where(eq(studioContractItems.id, item.id));
+      }
+    }
     await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, row.invoice.id));
     await tx.insert(invoiceItems).values(updatedInvoiceItems);
     if (installments.length || schedule.length) {

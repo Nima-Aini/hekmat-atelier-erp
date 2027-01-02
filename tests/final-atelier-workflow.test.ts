@@ -310,6 +310,26 @@ describe("Final Iranian atelier workflow", () => {
     }).returning();
     await expect(applyContractAmendment(actor, equipmentContract.id, proposal(equipmentCurrent.updatedAt.toISOString()))).rejects.toThrow("وابستگی تجهیز یا اجاره");
     expect(await db.select().from(rentalEquipment).where(eq(rentalEquipment.id, rental.id))).toHaveLength(1);
+
+    const retained = {
+      ...proposal(equipmentCurrent.updatedAt.toISOString()),
+      items: [{ itemId: equipmentItem.id, quantity: equipmentItem.quantity, unitPrice: "1100000.00" }],
+    };
+    await expect(applyContractAmendment(actor, equipmentContract.id, {
+      ...retained, items: [{ ...retained.items[0], itemId: item.id }],
+    })).rejects.toMatchObject({ status: 422 });
+    await expect(applyContractAmendment(actor, equipmentContract.id, {
+      ...retained, items: [{ ...retained.items[0], quantity: "2.00" }],
+    })).rejects.toMatchObject({ status: 409 });
+    await expect(applyContractAmendment(actor, equipmentContract.id, retained)).resolves.toMatchObject({
+      idempotent: false, total: "1100000.00",
+    });
+    expect(await db.select().from(studioContractItems).where(eq(studioContractItems.id, equipmentItem.id))).toMatchObject([
+      { title: equipmentItem.title, quantity: equipmentItem.quantity, unitPrice: "1100000.00" },
+    ]);
+    expect(await db.select().from(rentalEquipment).where(eq(rentalEquipment.id, rental.id))).toMatchObject([
+      { contractItemId: equipmentItem.id },
+    ]);
   });
 
   it("plans every contract item with wage snapshots and conflict protection", async () => {
