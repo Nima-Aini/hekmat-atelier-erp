@@ -12,6 +12,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       return NextResponse.json({ success: true, preview: await previewAmendmentAmounts(actor, id, body.proposal) });
     }
     if (body?.action === "apply") {
+      const snapshot = body.input?.confirmationSnapshot;
+      if (body.confirmed !== true || typeof snapshot !== "string" || !/^[a-f0-9]{64}$/.test(snapshot)) {
+        return NextResponse.json({ success: false, error: "پیش‌نمایش و تأیید اصلاحیه الزامی است." }, { status: 422 });
+      }
       return NextResponse.json({ success: true, result: await applyContractAmendment(actor, id, body.input) });
     }
     return NextResponse.json({ success: false, error: "عملیات اصلاحیه معتبر نیست." }, { status: 400 });

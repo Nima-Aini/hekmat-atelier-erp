@@ -231,11 +231,16 @@ describe("Final Iranian atelier workflow", () => {
     const mismatchedDeposit = { ...input, paymentPlan: { ...input.paymentPlan, expectedDeposit: "1.00" } };
     await expect(previewAmendmentAmounts(actor, draft.id, mismatchedDeposit)).rejects.toMatchObject({ status: 422 });
     await expect(applyContractAmendment(actor, draft.id, mismatchedDeposit)).rejects.toMatchObject({ status: 422 });
-    const results = await Promise.all([applyContractAmendment(actor, draft.id, input), applyContractAmendment(actor, draft.id, input)]);
+    const preview = await previewAmendmentAmounts(actor, draft.id, input);
+    const confirmed = { ...input, confirmationSnapshot: preview.confirmationSnapshot };
+    await expect(applyContractAmendment(actor, draft.id, {
+      ...confirmed, discountAmount: "100000.00",
+    })).rejects.toMatchObject({ status: 409, message: expect.stringContaining("پیش‌نمایش تازه") });
+    const results = await Promise.all([applyContractAmendment(actor, draft.id, confirmed), applyContractAmendment(actor, draft.id, confirmed)]);
     expect(results.map(result => result.idempotent).sort()).toEqual([false, true]);
     const result = results.find(item => !item.idempotent);
     expect(result).toMatchObject({ idempotent: false, total: "1000000.00", received: "0.00", outstanding: "1000000.00", installmentCount: 2 });
-    const replay = await applyContractAmendment(actor, draft.id, input);
+    const replay = await applyContractAmendment(actor, draft.id, confirmed);
     expect(replay.idempotent).toBe(true);
     const [amendedContract] = await db.select().from(studioContracts).where(eq(studioContracts.id, draft.id));
     expect(amendedContract.typeMetadata).toMatchObject({ __paymentPlan: input.paymentPlan });

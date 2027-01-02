@@ -1142,6 +1142,33 @@ try {
   "SELECT contract_number,status,official_serial,official_snapshot FROM studio_contracts WHERE id=$1", [lifecycleId],
  );
  assert.ok(priorOfficial, "The synthetic contract used for lifecycle verification must exist");
+ const amendmentPath = `/api/atelier/contracts/${lifecycleId}/amendment`;
+ const unconfirmed = await page.request.post(`${base}${amendmentPath}`, { data: { action: "apply" } });
+ assert.equal(unconfirmed.status(), 422);
+ await page.goto(`${base}/contracts?status=%22approved%22`);
+ const amendCard = page.locator("article").filter({ hasText: priorOfficial.contract_number });
+ await amendCard.getByRole("button", { name: "ویرایش قرارداد تأییدشده", exact: true }).click();
+ const amendmentDialog = page.getByRole("dialog", { name: "ویرایش قرارداد تأییدشده", exact: true });
+ await amendmentDialog.getByLabel("قیمت واحد ردیف 1", { exact: true }).fill("۱۲۰۰۰");
+ await amendmentDialog.getByLabel("دلیل اصلاح", { exact: true }).fill("آزمون ساختگی اصلاح قرارداد");
+ await amendmentDialog.getByRole("button", { name: "پیش‌نمایش اصلاحیه", exact: true }).click();
+ await amendmentDialog.getByText("مبلغ جدید", { exact: true }).waitFor();
+ const submitAmendment = amendmentDialog.getByRole("button", { name: "ثبت اصلاحیه", exact: true });
+ assert.ok(await submitAmendment.isDisabled(), "Saving an amendment requires explicit confirmation");
+ await amendmentDialog.getByRole("checkbox", { name: "جزئیات اصلاحیه را خواندم و تأیید می‌کنم.", exact: true }).check();
+ const savedAmendment = page.waitForResponse(response => response.url().endsWith(amendmentPath) && response.request().method() === "POST");
+ await submitAmendment.click();
+ const amendmentResult = await savedAmendment;
+ assert.ok(amendmentResult.ok(), await amendmentResult.text());
+ await amendmentDialog.waitFor({ state: "hidden" });
+ const { rows: [amendedContract] } = await auditPool.query(
+  "SELECT c.status,c.invoice_id,c.total_amount,i.grand_total,i.paid_amount FROM studio_contracts c JOIN invoices i ON i.id=c.invoice_id WHERE c.id=$1", [lifecycleId],
+ );
+ assert.deepEqual(amendedContract, {
+  status: "signed", invoice_id: lifecycleApprovalBody.contract.invoiceId,
+  total_amount: "12000.00", grand_total: "12000.00", paid_amount: "0.00",
+ });
+
  const historicalId = randomUUID();
  try {
   await auditPool.query(`

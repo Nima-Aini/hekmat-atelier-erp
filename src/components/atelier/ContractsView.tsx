@@ -20,6 +20,7 @@ import {
 } from "@/lib/dateUtils";
 import { AtelierModal } from "./AtelierModal";
 import { OfficialContractHistory } from "./OfficialContractHistory";
+import { ContractAmendmentDialog } from "./ContractAmendmentDialog";
 import { ContractCancellationDialog } from "./ContractCancellationDialog";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
 import { atelierConfirm, atelierToast } from "@/lib/atelierFeedback";
@@ -85,6 +86,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
   const [serialContract, setSerialContract] = useState<{id:string; officialSerial:string} | null>(null);
   const [historyContract, setHistoryContract] = useState<string | null>(null);
   const [printing, setPrinting] = useState<any | null>(null);
+  const [amending, setAmending] = useState<Parameters<typeof ContractAmendmentDialog>[0]["contract"] | null>(null);
   const [cancelling, setCancelling] = useState<any | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   useEffect(() => { fetch("/api/auth/employee-me").then(response => response.json()).then(body => setPermissions(body.navigationPermissions || body.permissions || [])).catch(() => undefined); }, []);
@@ -281,6 +283,9 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2">
                   {((contract.status === "draft" && canDeleteDraft) || (contract.status === "signed" && canCancel)) && <button type="button" onClick={() => setCancelling(contract)} className="atelier-button-secondary text-red-400">{contract.status === "draft" ? "حذف پیش‌قرارداد" : "ابطال قرارداد"}</button>}
+                  {permissions.includes("*") && isIssuedContractStatus(contract.status) && contract.invoiceId && (
+                    <button type="button" className="atelier-button-secondary" onClick={() => setAmending(contract)}>ویرایش قرارداد تأییدشده</button>
+                  )}
                   {canEdit && <button
                     onClick={() => void openContract(contract.id)}
                     className="atelier-button-secondary flex-1"
@@ -329,6 +334,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
           </div>
         )}
         {hasMore && !loading && <button type="button" className="atelier-button-secondary mx-auto block" onClick={() => void load(loadedPage + 1)}>بارگذاری قراردادهای بیشتر</button>}
+        {amending && <ContractAmendmentDialog contract={amending} onClose={() => setAmending(null)} onSaved={() => { setAmending(null); void load(); }} />}
         {cancelling && <ContractCancellationDialog contract={cancelling} onClose={() => setCancelling(null)} onSaved={() => { setCancelling(null); void load(); }} />}
         {editing && (
           <ContractForm

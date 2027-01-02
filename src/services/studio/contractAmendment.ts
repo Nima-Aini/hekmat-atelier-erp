@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, equipmentReservations, invoiceItems, invoices, payments, rentalEquipment, studioContractItems, studioContracts, studioInstallmentAllocations, studioInstallments, studioPlanningPersonnel, studioProjects } from "@/db/schema";
@@ -120,6 +121,18 @@ async function planInstallmentChanges(
   return { previous, proposed, blocker: null };
 }
 
+function confirmationSnapshot(
+  contract: typeof studioContracts.$inferSelect, proposal: AmendmentPrice,
+  amounts: ReturnType<typeof amendmentAmounts>, installments: Awaited<ReturnType<typeof planInstallmentChanges>>,
+) {
+  return createHash("sha256").update(JSON.stringify([
+    contract.id, contract.updatedAt.toISOString(),
+    proposal.items.map(item => [item.itemId, item.title, item.quantity, item.unitPrice]),
+    proposal.discountAmount, proposal.expectedDeposit, proposal.paymentPlan?.expectedDeposit,
+    proposal.paymentPlan?.dueDates, amounts, installments,
+  ])).digest("hex");
+}
+
 export async function previewAmendmentAmounts(actor: EmployeeContext, id: string, proposal: AmendmentPrice) {
   requireAmendmentPermission(actor);
   assertUuid(id);
@@ -152,7 +165,7 @@ export async function previewAmendmentAmounts(actor: EmployeeContext, id: string
     }
     const installmentChanges = await planInstallmentChanges(tx, id, proposal, preview, false);
     return {
-      ...preview, installmentChanges, invoiceId: row.invoice.id, revision: row.contract.updatedAt.toISOString(),
+      ...preview, installmentChanges, confirmationSnapshot: confirmationSnapshot(row.contract, proposal, preview, installmentChanges), invoiceId: row.invoice.id, revision: row.contract.updatedAt.toISOString(),
       itemChanges: {
         proposed: items.map(item => ({
           itemId: item.id ?? null, title: item.title, quantity: fixedMoney(units(item.quantity)),
@@ -172,6 +185,7 @@ export type ContractAmendmentInput = AmendmentPrice & {
   expectedRevision: string;
   reason: string;
   requestKey: string;
+  confirmationSnapshot?: string;
 };
 
 function requireAmendmentPermission(actor: EmployeeContext) {
@@ -256,6 +270,10 @@ export async function applyContractAmendment(
     }
     const installmentChanges = await planInstallmentChanges(tx, contractId, input, preview, true);
     if (installmentChanges.blocker) throw new ApiError(409, installmentChanges.blocker);
+    if (input.confirmationSnapshot !== undefined &&
+        input.confirmationSnapshot !== confirmationSnapshot(row.contract, input, preview, installmentChanges)) {
+      throw new ApiError(409, "اطلاعات اصلاحیه پس از پیش‌نمایش تغییر کرده است. پیش‌نمایش تازه بگیرید.");
+    }
     const schedule = installmentChanges.proposed;
 
     const previousInvoiceItems = await tx.select().from(invoiceItems)
