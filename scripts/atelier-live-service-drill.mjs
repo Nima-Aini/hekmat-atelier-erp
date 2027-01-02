@@ -363,6 +363,22 @@ if (!staging) {
   assert.equal((await request(self, "GET", undefined, oldAlpha)).status, 401);
   assert.equal((await request(self, "GET", undefined, liveBeta)).status, 200);
 
+  const attemptWindowStart = performance.now();
+  const concurrentFailures = await Promise.all(Array.from({ length: 5 }, async () => {
+    const start = performance.now();
+    const response = await login(username, "synthetic-incorrect-password");
+    return { status: response.status, durationMs: Math.round(performance.now() - start) };
+  }));
+  const attemptWindowMs = Math.round(performance.now() - attemptWindowStart);
+  assert(concurrentFailures.every(attempt => attempt.status === 401), "All five fixture attempts must fail authentication.");
+  assert.equal((await login(username, selfServicePassword)).status, 429, "Parallel failures must still count toward the limit.");
+  assert.equal((await request(self, "GET", undefined, liveBeta)).status, 200);
+  console.log("ATELIER_PARALLEL_AUTH_RESOURCE", JSON.stringify({
+    attempts: concurrentFailures.length,
+    wallMs: attemptWindowMs,
+    responseMs: concurrentFailures.map(attempt => attempt.durationMs),
+  }));
+
   systemctl(["stop", "hekmat-atelier-operator.socket", "hekmat-atelier-operator.service"]);
   try {
     assert.equal((await request("/platform")).status, 200);
