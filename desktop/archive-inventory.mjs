@@ -62,7 +62,7 @@ async function checkPdfDigest(path, expected, listed, remaining) {
 }
 
 // Trusted operator input only. Never return names, contract IDs or document content.
-export async function inspectArchive(root, tenant, { verifyDigests = false } = {}) {
+export async function inspectArchive(root, tenant, { verifyDigests = false, assessSources } = {}) {
   if (!isAbsolute(root) || !/^(?:legacy|ws-[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(tenant)) {
     throw new Error("An absolute archive root and valid tenant are required");
   }
@@ -74,6 +74,7 @@ export async function inspectArchive(root, tenant, { verifyDigests = false } = {
     skippedNonRegularEntries: 0, manifest: "missing",
   };
   const indexed = new Set();
+  const references = [];
   const integrity = { verified: 0, mismatch: 0, deferred: 0, unstable: 0, bytesRead: 0 };
   try {
     const entries = await readManifest(directory);
@@ -90,6 +91,7 @@ export async function inspectArchive(root, tenant, { verifyDigests = false } = {
           continue;
         }
         indexed.add(entry.sha256 + ".pdf");
+        if (assessSources) references.push({ id: entry.id, serial: entry.serial, revision: entry.revision });
       }
     }
   } catch (error) {
@@ -120,16 +122,23 @@ export async function inspectArchive(root, tenant, { verifyDigests = false } = {
     }
   }
   report.missingIndexedPdfs = indexed.size;
-  return verifyDigests ? { ...report, integrity } : report;
+  return {
+    ...report,
+    ...(verifyDigests ? { integrity } : {}),
+    ...(assessSources ? { sources: await assessSources(tenant, references) } : {}),
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const [root, tenant, option, ...extra] = process.argv.slice(2);
-    if (!root || !tenant || extra.length || (option && option !== "--verify-digests")) {
-      throw new Error("Expected archive root, tenant and optional --verify-digests");
+    const [root, tenant, ...options] = process.argv.slice(2);
+    if (!root || !tenant || options.length > 2 || options.some(option => !["--verify-digests", "--verify-sources"].includes(option))) {
+      throw new Error("Expected archive root, tenant and optional --verify-digests or --verify-sources");
     }
-    console.log(JSON.stringify(await inspectArchive(root, tenant, { verifyDigests: option === "--verify-digests" })));
+    const assessSources = options.includes("--verify-sources")
+      ? (await import("./archive-source-inventory.ts")).assessBoundArchiveSources
+      : undefined;
+    console.log(JSON.stringify(await inspectArchive(root, tenant, { verifyDigests: options.includes("--verify-digests"), assessSources })));
   } catch {
     console.error("Could not read the archive inventory. Check the directory and manifest.");
     process.exitCode = 1;
