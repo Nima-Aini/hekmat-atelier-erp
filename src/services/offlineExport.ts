@@ -195,8 +195,10 @@ const queries: Record<Module, string> = {
  OR EXISTS(SELECT 1 FROM reservation_managers rm JOIN studio_personnel sp ON sp.id=rm.personnel_id WHERE rm.reservation_id=r.id AND sp.employee_id=$2 AND sp.status='active')`,
   finance: `SELECT c.id,c.contract_number title,c.contract_date date,'contract' kind,c.total_amount amount,NULL::numeric paid,NULL::numeric balance,c.discount_amount discount,c.deposit_amount deposit,c.id "contractId",c.status,NULL::text method
  ${projects} WHERE ${scope} AND ${visible}
- UNION ALL SELECT i.id,i.invoice_number,i.invoice_date,'invoice',i.grand_total,i.paid_amount,i.balance_due,NULL,NULL,c.id,i.status,NULL
- ${projects} JOIN invoices i ON i.id=c.invoice_id AND i.project_id IS NOT DISTINCT FROM p.project_id WHERE ${scope} AND i.status='issued'
+ UNION ALL SELECT i.id,i.invoice_number,i.invoice_date,'invoice',i.grand_total,i.paid_amount,i.balance_due,i.invoice_discount,NULL,c.id,i.status,NULL
+ ${projects} JOIN studio_customers sc ON sc.id=p.studio_customer_id
+ JOIN invoices i ON i.id=c.invoice_id AND i.customer_id=sc.customer_id AND i.project_id IS NOT DISTINCT FROM p.project_id
+ WHERE ${scope} AND c.status IN ('signed','in_progress','completed') AND i.status IN ('issued','corrected')
  UNION ALL SELECT a.id,a.title,a.due_date,'installment',a.amount,COALESCE((
    SELECT SUM(x.amount) FROM studio_installment_allocations x
    JOIN studio_project_payments sp ON sp.id=x.studio_payment_id AND sp.financial_status='posted' AND sp.invoice_id=c.invoice_id

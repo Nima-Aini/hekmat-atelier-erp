@@ -755,6 +755,51 @@ describe("Final Iranian atelier workflow", () => {
     }
   });
 
+  it("keeps matched corrected invoices and excludes cancelled, reversed, and cross-customer invoices offline", async () => {
+    const { collect } = await import("../src/services/offlineExport");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: [source] } = await client.query(`
+        SELECT i.id, i.grand_total, i.paid_amount, i.balance_due, p.project_id, c.id AS contract
+        FROM invoices i JOIN studio_contracts c ON c.invoice_id=i.id
+        JOIN studio_projects p ON p.id=c.studio_project_id
+        WHERE c.id=$1 AND c.status='signed'
+      `, [contract.id]);
+      expect(source?.project_id).toBeTruthy();
+      const limited = { ...actor, permissions: new Set(["studio.finance.view"]) };
+      const exported = async (viewer: EmployeeContext) =>
+        (await collect(client, viewer, ["finance"], new Date().toISOString())).data.finance;
+      await client.query("UPDATE invoices SET status='corrected', invoice_discount=12000 WHERE id=$1", [source.id]);
+      expect((await exported(limited))?.some(row => row.id === source.id)).toBe(false);
+      await client.query(`
+        INSERT INTO employee_project_assignments (employee_id,project_id,permission_set)
+        VALUES ($1,$2,'{}') ON CONFLICT (employee_id,project_id)
+        DO UPDATE SET status='active', permission_set=excluded.permission_set
+      `, [limited.employeeId, source.project_id]);
+      expect((await exported(limited))?.find(row => row.id === source.id)).toMatchObject({
+        kind: "invoice", status: "corrected", contractId: source.contract,
+        amount: String(source.grand_total), paid: String(source.paid_amount),
+        balance: String(source.balance_due), discount: "12000.00",
+      });
+      for (const status of ["in_progress", "completed"]) {
+        await client.query("UPDATE studio_contracts SET status=$2 WHERE id=$1", [source.contract, status]);
+        expect((await exported(limited))?.find(row => row.id === source.id)?.status).toBe("corrected");
+      }
+      for (const status of ["cancelled", "reversed"]) {
+        await client.query("UPDATE invoices SET status=$2 WHERE id=$1", [source.id, status]);
+        expect((await exported(limited))?.some(row => row.id === source.id)).toBe(false);
+      }
+      const { rows: [foreign] } = await client.query("SELECT id FROM customers WHERE id<>(SELECT customer_id FROM invoices WHERE id=$1) LIMIT 1", [source.id]);
+      expect(foreign?.id).toBeTruthy();
+      await client.query("UPDATE invoices SET status='corrected', customer_id=$2 WHERE id=$1", [source.id, foreign.id]);
+      expect((await exported(limited))?.some(row => row.id === source.id)).toBe(false);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
   it("uses shared name-based financial controls and a portal calendar", () => {
     const finance = readFileSync(new URL("../src/components/atelier/AtelierFinanceView.tsx", import.meta.url), "utf8");
     const controls = readFileSync(new URL("../src/components/atelier/FinanceControls.tsx", import.meta.url), "utf8");

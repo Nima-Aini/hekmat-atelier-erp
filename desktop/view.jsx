@@ -29,7 +29,6 @@ import { CalendarMonthGrid } from "@/components/atelier/CalendarMonthGrid";
 import {
   OverviewCard,
   MetricCard,
-  overviewMoney,
 } from "@/components/atelier/OverviewUi";
 import {
   toJalaliDate,
@@ -42,6 +41,7 @@ import {
 import { atelierLabel } from "@/lib/atelierLabels";
 import { applyAppearance } from "@/lib/appearance";
 import { modules } from "@/lib/offlineFields";
+import { formatOfflineMoney, totalOfflineMoney } from "./offline-money.mjs";
 const Document = React.lazy(() =>
   import("./document.jsx").then((m) => ({ default: m.Document })),
 );
@@ -132,7 +132,7 @@ const normalize = (s) =>
 function format(k, v) {
   if (v == null || v === "") return "—";
   if (["amount", "balance", "deposit", "discount", "paid"].includes(k))
-    return overviewMoney(v);
+    return formatOfflineMoney(v);
   if (["date", "end", "program", "delivery"].includes(k)) return when(v);
   if (["role", "status", "method", "category", "kind"].includes(k))
     return enumNames[v] || atelierLabel(v);
@@ -322,12 +322,6 @@ function Calendar({ rows, stamp, open, compact }) {
   );
 }
 function Totals({ rows }) {
-  const sum = (kind, field) =>
-    overviewMoney(
-      rows
-        .filter((r) => r.kind === kind)
-        .reduce((n, r) => n + Math.round(Number(r[field] || 0) * 100), 0) / 100,
-    );
   return (
     <div className="totals">
       {[
@@ -337,7 +331,7 @@ function Totals({ rows }) {
       ].map(([key, f, name]) => (
         <div key={key}>
           <small>{name}</small>
-          <b>{sum(key, f)}</b>
+          <b>{totalOfflineMoney(rows, key, f)}</b>
         </div>
       ))}
     </div>
@@ -720,7 +714,7 @@ function Detail({ section: k, row: r, s, open, showPdf }) {
               onClick={() => open("finance", f)}
             >
               {format("kind", f.kind)} · {fa(f.title)} · {when(f.date)}
-              <b>{overviewMoney(f.amount)}</b>
+              <b>{formatOfflineMoney(f.amount)}</b>
             </button>
           ))}
         </OverviewCard>
