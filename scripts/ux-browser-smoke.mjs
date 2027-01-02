@@ -782,8 +782,23 @@ try {
  assert.equal(await time.textContent().then(v => v.trim()), "00:00");
  await time.click(); await page.getByLabel("ساعت - ساعت", { exact: true }).selectOption("12"); await page.getByLabel("ساعت - دقیقه", { exact: true }).selectOption("34");
  await page.getByRole("button", { name: "تأیید", exact: true }).click();
+ const editEnd = page.getByRole("checkbox", { name: "تاریخ و ساعت پایان برنامه را تعیین می‌کنم", exact: true });
+ await editEnd.check();
+ const endClock = page.getByRole("button", { name: "ساعت پایان برنامه", exact: true });
+ await endClock.click();
+ await page.getByLabel("ساعت پایان برنامه - ساعت", { exact: true }).selectOption("18");
+ await page.getByRole("button", { name: "تأیید", exact: true }).click();
  await page.getByRole("button", { name: "ذخیره قرارداد", exact: true }).click();
  await page.waitForURL(`${base}/contracts`);
+ const savedSchedule = await page.request.get(`${base}/api/atelier/contracts/${id}`);
+ assert.ok(savedSchedule.ok(), await savedSchedule.text());
+ const distinctSchedule = (await savedSchedule.json()).contract;
+ assert.equal(Date.parse(distinctSchedule.programEndDate) - Date.parse(distinctSchedule.programDate), 6 * 3_600_000);
+ const staleSchedule = await page.request.put(`${base}/api/atelier/contracts/${id}`, { data: {
+  expectedRevision: body.contract.updatedAt, notes: "ویرایش قدیمی نباید ثبت شود",
+ } });
+ assert.equal(staleSchedule.status(), 409);
+
  await page.goto(`${base}/contracts/${id}`); await time.waitFor(); assert.equal((await time.textContent()).trim(), "12:34");
  await page.reload(); await time.waitFor(); assert.equal((await time.textContent()).trim(), "12:34");
  await page.getByRole("button", { name: "بستن", exact: true }).first().click();

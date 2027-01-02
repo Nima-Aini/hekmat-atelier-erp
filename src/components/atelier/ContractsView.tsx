@@ -53,6 +53,14 @@ type ContractMetadata = Record<string, unknown> & {
   paymentDraft?: { accountId?: string };
 };
 type CustomerFormDetails = Record<string, string | boolean>;
+const programClock = (date: Date | string) => {
+  const { hour, minute } = getBusinessDateTimeParts(date);
+  return [hour, minute].map(value => String(value).padStart(2, "0")).join(":");
+};
+const programDuration = (start?: string, end?: string) => {
+  const duration = start && end ? new Date(end).getTime() - new Date(start).getTime() : 0;
+  return duration > 0 ? duration : 4 * 3_600_000;
+};
 const mergeTime = (date: Date, time: string) => {
   const parts = getBusinessDateTimeParts(date);
   const [hour, minute] = time.split(":").map(Number);
@@ -441,16 +449,10 @@ function ContractForm({
   const [programDate, setProgramDate] = useState<Date | null>(
     initial?.programDate ? new Date(initial.programDate) : null,
   );
-  const [time, setTime] = useState(
-    initial?.programDate
-      ? new Intl.DateTimeFormat("en-GB", {
-          timeZone: "Asia/Tehran",
-          hour: "2-digit",
-          minute: "2-digit",
-          hourCycle: "h23",
-        }).format(new Date(initial.programDate))
-      : "",
-  );
+  const [time, setTime] = useState(initial?.programDate ? programClock(initial.programDate) : "");
+  const [editProgramEnd, setEditProgramEnd] = useState(false);
+  const [endDate, setEndDate] = useState<Date | null>(null);
+  const [endTime, setEndTime] = useState("");
   const [location, setLocation] = useState(initial?.executionLocation || "");
   const [paidAmount, setPaidAmount] = useState(
     Number(initial?.paidAmount || initial?.depositAmount || 0),
@@ -596,9 +598,15 @@ function ContractForm({
       selectedParts.day === originalParts.day && selectedParts.hour === originalParts.hour &&
       selectedParts.minute === originalParts.minute);
     const programStart = sameStart && originalStart ? originalStart : selectedStart;
-    const programEnd = sameStart && initial?.programEndDate
-      ? new Date(initial.programEndDate)
-      : new Date(programStart.getTime() + 4 * 3600000);
+    if (editProgramEnd && (!endDate || !endTime)) {
+      return atelierToast("تاریخ و ساعت پایان برنامه را وارد کنید.", "error");
+    }
+    const programEnd = editProgramEnd && endDate
+      ? mergeTime(endDate, endTime)
+      : new Date(programStart.getTime() + programDuration(initial?.programDate, initial?.programEndDate));
+    if (programEnd <= programStart) {
+      return atelierToast("زمان پایان باید پس از زمان شروع برنامه باشد.", "error");
+    }
     const visibleKeys = new Set(contractCustomerFields(config).filter(field => field.visible).map(field => field.key));
     const customerDetailsToSave = Object.fromEntries(Object.entries(customerDetails).filter(([key]) => visibleKeys.has(key)));
     for (const key of ["groomName", "brideName"] as const) {
@@ -613,6 +621,7 @@ function ContractForm({
       contractDate: contractDate.toISOString(),
       programDate: programStart.toISOString(),
       programEndDate: programEnd.toISOString(),
+      expectedRevision: initial?.updatedAt,
       executionLocation: location,
       typeMetadata: { ...metadata, __fieldLabels: Object.fromEntries(fields.map(field => [field.key, field.label])) },
       customerDetails: customerDetailsToSave,
@@ -697,6 +706,23 @@ function ContractForm({
                 type="time"
                 dir="ltr"
               />
+              <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                <input type="checkbox" checked={editProgramEnd} onChange={(event) => {
+                  const checked = event.target.checked;
+                  if (checked && programDate && time) {
+                    const predictedEnd = new Date(mergeTime(programDate, time).getTime() +
+                      programDuration(initial?.programDate, initial?.programEndDate));
+                    setEndDate(predictedEnd);
+                    setEndTime(programClock(predictedEnd));
+                  }
+                  setEditProgramEnd(checked);
+                }} />
+                تاریخ و ساعت پایان برنامه را تعیین می‌کنم
+              </label>
+              {editProgramEnd && <>
+                <JalaliDatePicker label="تاریخ پایان برنامه" value={endDate} required onChange={setEndDate} />
+                <Field label="ساعت پایان برنامه" required value={endTime} onChange={setEndTime} type="time" dir="ltr" />
+              </>}
               <div><Field label="تالار / باغ / لوکیشن" value={location} onChange={setLocation} /><p className="mt-1 text-[10px] text-zinc-600">مثال: تالار محمد / باغ احسان</p></div>
             </section>
             <section className="atelier-panel p-4">
