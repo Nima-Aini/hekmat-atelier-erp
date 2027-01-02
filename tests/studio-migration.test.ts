@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { db } from "../src/db";
 import { migrateDatabase } from "../src/db/migrate";
+import { up as addCalendarPagingIndexes } from "../src/db/migrations/019_atelier_calendar_paging_indexes";
+import { up as addReservationConversionLinks } from "../src/db/migrations/020_reservation_conversion_links";
 import {
   customers,
   employees,
@@ -23,10 +25,12 @@ import {
   roles,
   rolePermissions,
   codeSequences,
+  studioDailyVisits,
   studioDailyVisitTitles,
+  studioReservations,
   employeePermissions,
 } from "../src/db/schema";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 
 describe("Hekmat Atelier (حکمت آتلیه) Database Migration & Schema Verification", () => {
   beforeAll(async () => {
@@ -95,7 +99,75 @@ describe("Hekmat Atelier (حکمت آتلیه) Database Migration & Schema Verif
       "016_reservation_intervals",
       "017_official_contract",
       "018_contract_customer_fields",
+      "019_atelier_calendar_paging_indexes",
+      "020_reservation_conversion_links",
     ]);
+  });
+
+  it("adds the two paging indexes idempotently and resets transaction timeouts", async () => {
+    const timeouts = () => db.select({
+      lock: sql<string>`current_setting('lock_timeout')`,
+      statement: sql<string>`current_setting('statement_timeout')`,
+    });
+    const before = await timeouts();
+    await db.transaction(addCalendarPagingIndexes);
+    await db.transaction(addCalendarPagingIndexes);
+    expect(await timeouts()).toEqual(before);
+    const rows = await db.select({ name: sql<string>`indexname`, definition: sql<string>`indexdef` })
+      .from(sql`pg_indexes`).where(sql`schemaname = current_schema() and indexname in ('idx_studio_contracts_status_program_id', 'idx_studio_reservations_time_id')`);
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.name === "idx_studio_contracts_status_program_id")?.definition).toContain("(status, program_date, id)");
+    expect(rows.find(row => row.name === "idx_studio_reservations_time_id")?.definition).toContain("(reserved_at, id)");
+  });
+
+  it("upgrades pre-conversion reservations in place and preserves existing statuses", async () => {
+    await db.transaction(async tx => {
+      await tx.execute(sql`CREATE TEMP TABLE studio_daily_visits (id uuid PRIMARY KEY) ON COMMIT DROP`);
+      await tx.execute(sql`CREATE TEMP TABLE studio_reservations (
+        id uuid PRIMARY KEY, title text NOT NULL,
+        status text NOT NULL CHECK (status IN ('pending', 'completed', 'cancelled'))
+      ) ON COMMIT DROP`);
+      const statuses = ["pending", "completed", "cancelled"];
+      for (const status of statuses) {
+        await tx.execute(sql`INSERT INTO studio_reservations (id, title, status)
+          VALUES (gen_random_uuid(), ${"نمونهٔ قدیمی " + status}, ${status})`);
+      }
+      const before = await tx.execute(sql`SELECT id, title, status FROM studio_reservations ORDER BY status`);
+      await addReservationConversionLinks(tx);
+      const after = await tx.execute(sql`SELECT id, title, status, converted_visit_id FROM studio_reservations ORDER BY status`);
+      expect(after.rows).toEqual(before.rows.map(row => ({ ...row, converted_visit_id: null })));
+    });
+  });
+
+  it("reapplies reservation conversion constraints without changing existing linked or legacy rows", async () => {
+    const sample = { title: "حفظ رزرو در تکرار مهاجرت", customerName: "آزمایشی مهاجرت", mobile: "09000007170" };
+    const date = new Date("2047-05-01T10:00:00Z");
+    const [visit] = await db.insert(studioDailyVisits).values({ ...sample, visitDate: date }).returning();
+    const [linked, legacy] = await db.insert(studioReservations).values([
+      { ...sample, reservedAt: date, status: "converted", convertedVisitId: visit.id },
+      { ...sample, reservedAt: date, status: "completed" },
+    ]).returning();
+    const timeouts = () => db.select({
+      lock: sql<string>`current_setting('lock_timeout')`,
+      statement: sql<string>`current_setting('statement_timeout')`,
+    });
+    try {
+      const before = await timeouts();
+      await db.transaction(addReservationConversionLinks);
+      await db.transaction(addReservationConversionLinks);
+      expect(await timeouts()).toEqual(before);
+      expect(await db.select().from(studioReservations).where(eq(studioReservations.id, linked.id))).toEqual([linked]);
+      expect(await db.select().from(studioReservations).where(eq(studioReservations.id, legacy.id))).toEqual([legacy]);
+      await expect(db.insert(studioReservations).values({ ...sample, reservedAt: date, status: "converted" }))
+        .rejects.toMatchObject({ cause: { code: "23514", constraint: "studio_reservations_conversion_link_check" } });
+      await expect(db.insert(studioReservations).values({ ...sample, reservedAt: date, status: "converted", convertedVisitId: visit.id }))
+        .rejects.toMatchObject({ cause: { code: "23505", constraint: "uq_studio_reservations_converted_visit" } });
+      await expect(db.delete(studioDailyVisits).where(eq(studioDailyVisits.id, visit.id)))
+        .rejects.toMatchObject({ cause: { code: expect.stringMatching(/^(23001|23503)$/), constraint: "studio_reservations_converted_visit_id_fkey" } });
+    } finally {
+      await db.delete(studioReservations).where(inArray(studioReservations.id, [linked.id, legacy.id]));
+      await db.delete(studioDailyVisits).where(eq(studioDailyVisits.id, visit.id));
+    }
   });
 
   it("enforces new date and amount invariants for new records", async () => {

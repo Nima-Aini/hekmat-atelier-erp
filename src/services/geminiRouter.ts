@@ -5,10 +5,44 @@ import { AIProposalValidationError } from "./aiProposalSchema";
 
 const origin = "https://generativelanguage.googleapis.com";
 type Model = { name: string; input: number; output: number };
-type Health = { failures: number; until: number; latency?: number; success?: number; failedAt?: number; reason?: string };
-type Catalog = { models: Model[]; expires: number; refreshed?: Promise<Model[]>; health: Map<string, Health> };
+type Health = { failures: number; until: number; latency?: number; success?: number; failedAt?: number; reason?: string; status?: number };
+type DiscoveryFailure = { status: number; reason: string; at: string };
+type Catalog = { models: Model[]; expires: number; refreshed?: Promise<Model[]>; health: Map<string, Health>; discoveryFailure?: DiscoveryFailure };
+const providerErrorLimit = 8192;
 const catalogs = new Map<string, Catalog>();
 const transient = new Set([408, 429, 500, 502, 503, 504]);
+function reportsInvalidKey(text: string) {
+  if (text.length > providerErrorLimit) return false;
+  try {
+    const report = JSON.parse(text) as { error?: { details?: unknown } } | null;
+    const details = report?.error?.details;
+    return Array.isArray(details) && details.some(detail => detail?.["@type"] === "type.googleapis.com/google.rpc.ErrorInfo" &&
+      detail.domain === "googleapis.com" && detail.reason === "API_KEY_INVALID");
+  } catch {
+    return false;
+  }
+}
+
+async function discoveryInvalidKey(response: Response) {
+  if (response.status !== 400 || !response.body) return false;
+  const reader = response.body.getReader();
+  const buffer = Buffer.alloc(providerErrorLimit);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return reportsInvalidKey(buffer.toString("utf8", 0, length));
+      if (length + value.length > providerErrorLimit) return false;
+      buffer.set(value, length);
+      length += value.length;
+    }
+  } catch {
+    return false;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 function providerFailure(error: unknown) {
   const raw = error && typeof error === "object" && "status" in error ? error.status : undefined;
   const status = typeof raw === "number" ? raw : 0;
@@ -17,10 +51,12 @@ function providerFailure(error: unknown) {
   const retryMs = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000
     : retryAfter ? Math.max(0, Date.parse(retryAfter) - Date.now()) : 0;
   const message = error instanceof Error ? error.message : "";
+  const access = status === 401 || status === 403 || (status === 400 &&
+    ((error && typeof error === "object" && "invalidKey" in error && error.invalidKey === true) || reportsInvalidKey(message)));
   const globalQuota = status === 429 && /billing|project.*quota|quota.*project|limit: 0/i.test(message);
   const unsupported = status === 400 && /model.{0,60}does not support|not supported.{0,45}model|json mode is not enabled/i.test(message);
-  return { status, retryMs: Number.isFinite(retryMs) ? retryMs : 0, globalQuota, recoverable: !globalQuota && (transient.has(status) || status === 404 || !status || unsupported),
-    reason: globalQuota ? "global_quota" : !status && /abort|timed? ?out/i.test(message) ? "timeout" : status === 401 || status === 403 ? "access" : status === 429 ? "quota" : unsupported ? "capability" : status === 404 ? "model_missing" : !status ? "transport" : "provider" };
+  return { status, retryMs: Number.isFinite(retryMs) ? retryMs : 0, globalQuota, recoverable: !access && !globalQuota && (transient.has(status) || status === 404 || !status || unsupported),
+    reason: globalQuota ? "global_quota" : !status && /abort|timed? ?out/i.test(message) ? "timeout" : access ? "access" : status === 429 ? "quota" : unsupported ? "capability" : status === 404 ? "model_missing" : !status ? "transport" : "provider" };
 }
 
 export function eligibleModels(rows: unknown[], allowPremium = false): Model[] {
@@ -45,7 +81,10 @@ async function discover(endpoint: string, key: string) {
     url.searchParams.set("pageSize", "100");
     if (page) url.searchParams.set("pageToken", page);
     const response = await fetch(url, { headers: { "x-goog-api-key": key }, signal, cache: "no-store", redirect: "error" });
-    if (!response.ok) throw Object.assign(new Error("model discovery rejected"), { status: response.status });
+    if (!response.ok) {
+      const invalidKey = await discoveryInvalidKey(response);
+      throw Object.assign(new Error("model discovery rejected"), { status: response.status, invalidKey });
+    }
     const body = await response.json();
     if (!Array.isArray(body.models) || (body.nextPageToken != null && typeof body.nextPageToken !== "string")) throw new Error("invalid model catalog");
     for (const model of eligibleModels(body.models, process.env.GEMINI_ALLOW_PREMIUM === "true")) models.set(model.name, model);
@@ -73,10 +112,12 @@ export class GeminiRouter {
     if (cache.expires > Date.now()) return cache.models;
     cache.refreshed ??= discover(this.endpoint, this.key).then(models => {
       cache.models = models;
+      cache.discoveryFailure = undefined;
       cache.expires = Date.now()+300_000;
       return models;
     }).catch(error => {
       const failure = providerFailure(error);
+      cache.discoveryFailure = { status: failure.status, reason: failure.reason, at: new Date().toISOString() };
       console.warn("ai.catalog_unavailable", { status: failure.status, reason: failure.reason, cached: Boolean(cache.models.length) });
       if (failure.recoverable && cache.models.length) {
         cache.expires = Date.now()+20_000;
@@ -89,7 +130,17 @@ export class GeminiRouter {
 
   status() {
     const latest = [...this.catalog.health.entries()].filter(([, h]) => h.success).sort((a,b)=>(b[1].success ?? 0)-(a[1].success ?? 0))[0];
-    return { automatic: true, lastModel: latest?.[0] ?? null, lastSuccess: latest?.[1].success ? new Date(latest[1].success).toISOString() : null };
+    const failed = [...this.catalog.health.entries()].filter(([, h]) => h.failedAt).sort((a,b)=>(b[1].failedAt ?? 0)-(a[1].failedAt ?? 0))[0];
+    const lastSuccess = latest?.[1].success ? new Date(latest[1].success).toISOString() : null;
+    const lastDiscoveryFailure = this.catalog.discoveryFailure ?? null;
+    const lastFailure = failed ? { model: failed[0], reason: failed[1].reason ?? "provider", status: failed[1].status ?? 0, at: new Date(failed[1].failedAt!).toISOString() } : null;
+    const recentFailure = lastFailure && (!lastDiscoveryFailure || lastFailure.at >= lastDiscoveryFailure.at)
+      ? lastFailure : lastDiscoveryFailure;
+    let connection: "connected" | "unverified" | "authentication_failed" | "temporarily_unavailable" = lastSuccess ? "connected" : "unverified";
+    if (recentFailure && (!lastSuccess || recentFailure.at >= lastSuccess)) {
+      connection = recentFailure.reason === "access" ? "authentication_failed" : "temporarily_unavailable";
+    }
+    return { automatic: true, lastModel: latest?.[0] ?? null, lastSuccess, lastDiscoveryFailure, lastFailure, connection };
   }
 
   async generate<T>(request: GeminiRequest, prompt: string, instructions: string, parse: (value: string) => T, schema?: Record<string, unknown>, stage = "answer") {
@@ -139,14 +190,15 @@ export class GeminiRouter {
           const malformed = error instanceof AIProposalValidationError;
           const failure = malformed ? { status: 0, retryMs: 0, recoverable: true, reason: error.reason } : providerFailure(error);
           console.warn("ai.generation_attempt_failed", { requestId: request.requestId, stage, model: model.name, attempts, ...failure, elapsedMs: Date.now()-started });
-          if (!failure.recoverable) throw new ApiError(503, "دستیار موقتاً در دسترس نیست. کمی بعد دوباره تلاش کنید.", failure.reason === "access" ? "AI_PROVIDER_ACCESS" : failure.reason === "global_quota" ? "AI_PROVIDER_QUOTA" : "AI_PROVIDER_UNAVAILABLE");
+          const old = this.catalog.health.get(model.name);
+          const failures = (old?.failures ?? 0) + 1;
+          const failedAt = Date.now();
+          this.catalog.health.set(model.name, { ...old, failures, until: failedAt + Math.max(Math.min(120_000, 8000 * 2 ** Math.min(failures - 1, 4)), Math.min(failure.retryMs, 300_000)), failedAt, reason: failure.reason, status: failure.status });
+          if (!failure.recoverable) throw new ApiError(503, "دستیار موقتاً در دسترس نیست. لطفاً دوباره تلاش کنید.", failure.reason === "access" ? "AI_PROVIDER_ACCESS" : failure.reason === "global_quota" ? "AI_PROVIDER_QUOTA" : "AI_PROVIDER_UNAVAILABLE");
           if (malformed) {
             invalid = error;
             if (!corrected && request.remaining > 0) { corrected = true; tryModel = true; continue; }
           }
-          const old = this.catalog.health.get(model.name);
-          const failures = (old?.failures ?? 0) + 1;
-          this.catalog.health.set(model.name, { ...old, failures, until: Date.now() + Math.max(Math.min(120_000, 8000 * 2 ** Math.min(failures - 1, 4)), Math.min(failure.retryMs, 300_000)), failedAt: Date.now(), reason: failure.reason });
           if (failure.status === 404 || failure.reason === "capability") this.catalog.expires = 0;
           const delay = Math.min(350, 50*2**Math.min(attempts,3)) + Math.floor(Math.random()*60);
           if (request.remaining && request.deadline-Date.now()>delay) await new Promise(resolve=>setTimeout(resolve,delay));

@@ -202,6 +202,30 @@ try {
     await page.getByRole("searchbox").fill("تهران");
     await page.getByText("مینا نوری", { exact: true }).waitFor();
     await button("دریافت بستهٔ جدید").click();
+  } else {
+    await choose("structured");
+    await page.locator(".metrics").waitFor();
+    await button("قراردادها").click();
+    await page.getByText("۱۱۰۱", { exact: true }).click();
+    const opening = instance.waitForEvent("window");
+    await page.getByRole("button", { name: /^مشاهده و چاپ نسخهٔ تاریخی/ }).click();
+    const preview = await opening;
+    preview.on("request", r => { if (/^https?:|^wss?:/.test(r.url())) external.add(r.url()); });
+    await preview.getByText("مشتری نسخهٔ تاریخی ساختگی", { exact: true }).waitFor();
+    assert.match(preview.url(), /^hekmat:\/\/print\//);
+    assert.equal(await preview.locator(".paper").count(), 2);
+    assert.equal(await preview.locator("[contenteditable], a[href]").count(), 0);
+    assert.equal(await preview.evaluate(() => typeof window.viewer), "undefined");
+    const officialPdf = await instance.evaluate(async ({ BrowserWindow }, url) => {
+      const windows = (BrowserWindow ?? process.mainModule.require("electron").BrowserWindow).getAllWindows();
+      const preview = windows.find(window => window.webContents.getURL() === url);
+      if (!preview) throw new Error("Missing structured preview window");
+      try {
+        return (await preview.webContents.printToPDF({ pageSize: "A3", preferCSSPageSize: true, printBackground: true })).toString("base64");
+      } finally { preview.close(); }
+    }, preview.url());
+    assert.equal([...Buffer.from(officialPdf, "base64").toString("latin1").matchAll(/\/Type\s*\/Page\b/g)].length, 2);
+    await button("دریافت بستهٔ جدید").click();
   }
   await choose("secretary");
   await page.getByRole("alert").waitFor();

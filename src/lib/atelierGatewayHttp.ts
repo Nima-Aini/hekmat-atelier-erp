@@ -1,7 +1,7 @@
 import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import {
   canonicalTarget, CENTRAL_COOKIE, clearGatewayLegacyCookie, EMPLOYEE_COOKIE, EMPLOYEE_LOGIN_PATH, EMPLOYEE_LOGOUT_PATH,
-  employeeValueFromSetCookie, type GatewayConfig, gatewayRouteCookie, HTTPS_ROUTE_COOKIE, inputCookies, LOCAL_ROUTE_COOKIE,
+  employeeValueFromSetCookie, type GatewayConfig, gatewayRouteCookie, HTTPS_ROUTE_COOKIE, inputCookies, LOCAL_ROUTE_COOKIE, MANAGER_PASSWORD_PATH,
   routeCookieName, routeLoginName, sealGatewaySession, setCookieName, tenantPort, unsealGatewaySession,
 } from "./atelierGateway";
 
@@ -118,7 +118,7 @@ function verifyLocalWorkspace(port: number, expected: string) {
   });
 }
 
-type Destination = { port: number; mode: "platform" | "legacy" | "tenant"; tenant?: string; employeeCookie?: string; loginBody?: Buffer; logout?: boolean; asset?: boolean };
+type Destination = { port: number; mode: "platform" | "legacy" | "tenant"; tenant?: string; employeeCookie?: string; loginBody?: Buffer; endSession?: boolean; asset?: boolean };
 
 function forward(req: IncomingMessage, res: ServerResponse, cfg: GatewayConfig, raw: string, cookies: Map<string, string>, dst: Destination) {
   const headers = copyHeaders(req.headers);
@@ -161,12 +161,12 @@ function forward(req: IncomingMessage, res: ServerResponse, cfg: GatewayConfig, 
         setCookies.push(gatewayRouteCookie(cfg, "", 0));
       }
     }
-    if (dst.logout && dst.mode === "tenant" && status >= 200 && status < 300) {
+    if (dst.endSession && dst.mode === "tenant" && status >= 200 && status < 300) {
       setCookies.push(gatewayRouteCookie(cfg, "", 0), clearGatewayLegacyCookie(cfg));
     }
     if (setCookies.length) outbound["set-cookie"] = setCookies;
     if (!dst.asset) outbound["cache-control"] = "private, no-store";
-    if (dst.loginBody || dst.logout) delete outbound.etag;
+    if (dst.loginBody || dst.endSession) delete outbound.etag;
     res.writeHead(status, outbound);
     reply.on("error", () => res.destroy());
     reply.on("aborted", () => res.destroy());
@@ -230,7 +230,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, cfg: GatewayCon
     if (!cfg.tenantBackups && under(path, "/api/backups")) { sendProblem(res, 403, "پشتیبان‌گیری در این حالت آزمایشی غیرفعال است."); return; }
     if (!await verifyLocalWorkspace(port, ticket.tenant)) { sendProblem(res, 502, "هویت سرویس آتلیه قابل تأیید نیست."); return; }
     forward(req, res, cfg, raw, cookies, { port, mode: "tenant", tenant: ticket.tenant, employeeCookie: ticket.employeeCookie,
-      logout: path === EMPLOYEE_LOGOUT_PATH && method === "POST" });
+      endSession: method === "POST" && (path === EMPLOYEE_LOGOUT_PATH || path === MANAGER_PASSWORD_PATH) });
     return;
   }
 

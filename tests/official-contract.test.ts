@@ -10,7 +10,8 @@ import { employees, studioProjectTypes, studioInstallments, auditLogs, accounts,
 import { getAtelierConfig, saveAtelierConfig, createPendingContract, approveContract, changeOfficialContractSerial, issueApprovedOfficialContract, correctOfficialPresentation, updateContract } from "@/services/studio/finalWorkflow";
 import { contractCustomerFields } from "@/lib/contractCustomerFields";
 import { officialRange, persianDigits } from "@/lib/officialContract";
-import { renderOfficialContract } from "@/lib/officialContractPrint";
+import { renderOfficialContract, renderOfflineOfficialContract } from "@/lib/officialContractPrint";
+import { readOfficialTemplate } from "@/services/studio/officialTemplate";
 import { toJalaliDate } from "@/lib/dateUtils";
 
 const actor={employeeId:"c1710000-0000-4000-8000-000000000001", employeeName:"مدیر آزمایشی", permissions:new Set(["*"])};
@@ -52,6 +53,18 @@ describe("official Fardis contracts",()=>{
     expect(officialRange({contract:{officialStart:"٠٠١٧",officialEnd:"۰۰۲۰"}})).toEqual({start:"0017",end:"0020"});
     expect(()=>officialRange({contract:{officialStart:"17",officialEnd:"0020"}})).toThrow();
   });
+  it("distinguishes an uninstalled template from a malformed asset even when the other page is absent",async()=>{
+    const isolated=await mkdtemp(join(tmpdir(),"atelier-official-missing-"));
+    process.env.ATELIER_OFFICIAL_TEMPLATE_DIR=isolated;
+    try {
+      await expect(readOfficialTemplate()).rejects.toMatchObject({code:"OFFICIAL_TEMPLATE_UNAVAILABLE"});
+      await writeFile(join(isolated,"2.jpg"),Buffer.from([0xff,0xd8]));
+      await expect(readOfficialTemplate()).rejects.toMatchObject({code:"OFFICIAL_TEMPLATE_INTEGRITY_FAILED"});
+    } finally {
+      process.env.ATELIER_OFFICIAL_TEMPLATE_DIR=fixtureDir;
+      await rm(isolated,{recursive:true,force:true});
+    }
+  });
   it("approves without a template, preserves real installments and allows idempotent serial recovery",async()=>{
     const [bad,a,b,c] = await Promise.all([draft("01",{}),draft("02",details),draft("03",details),draft("04",details)]);
     expect(a.officialSerial).toBeNull();
@@ -80,13 +93,49 @@ describe("official Fardis contracts",()=>{
     await expect(changeOfficialContractSerial(actor,aa.id,bb.officialSerial,"آزمون شماره تکراری")).rejects.toThrow("قبلاً");
     await expect(changeOfficialContractSerial(actor,aa.id,"۰۰۱۹","اصلاح آزمایشی")).resolves.toEqual({serial:"0019"});
     await expect(changeOfficialContractSerial(actor,aa.id,aa.officialSerial,"شمارهٔ بازنشسته")).rejects.toThrow("قبلاً");
+    const issuedBeforeAmendment = await approveContract(actor, aa.id);
+    const { applyContractAmendment, listContractAmendments } = await import("@/services/studio/contractAmendment");
+    const { getOfficialContractForPrint, listOfficialContractArchive } = await import("@/services/studio/finalWorkflow");
+    await applyContractAmendment(actor, aa.id, {
+      expectedRevision: issuedBeforeAmendment.updatedAt.toISOString(), requestKey: randomUUID(), reason: "اصلاح مبلغ سند ساختگی",
+      items: issuedBeforeAmendment.items.map(item => ({ itemId: item.id, quantity: item.quantity, unitPrice: "11000000.00" })),
+      discountAmount: "0.00", expectedDeposit: "0.00",
+    });
+    const archive = await listOfficialContractArchive(actor, aa.id);
+    expect(archive.current.snapshot).toMatchObject({ totalNumber: "۱۱۰٬۰۰۰٬۰۰۰", eventVenue: "تالار جدید" });
+    const priorSnapshot = archive.revisions.find(row => row.serial === "0019" && row.snapshot.totalNumber === "۱۰۰٬۰۰۰٬۰۰۰");
+    expect(priorSnapshot).toBeDefined();
+    await expect(getOfficialContractForPrint(actor, aa.id, priorSnapshot!.revisionId)).resolves.toMatchObject({
+      serial: "0019", snapshot: { totalNumber: "۱۰۰٬۰۰۰٬۰۰۰", eventVenue: "تالار جدید" },
+    });
+    const amendmentHistory = await listContractAmendments(actor, aa.id);
+    expect(amendmentHistory.amendments[0].officialRevisionId).toBeTruthy();
+    await expect(getOfficialContractForPrint(actor, aa.id, amendmentHistory.amendments[0].officialRevisionId!)).resolves.toMatchObject({
+      serial: "0019", snapshot: { totalNumber: "۱۱۰٬۰۰۰٬۰۰۰", eventVenue: "تالار جدید" },
+    });
     expect(await approveContract(actor,c.id)).toMatchObject({status:"signed",officialSerial:null});
     const settings = await getAtelierConfig();
     await saveAtelierConfig(actor, {...settings,contract:{officialStart:"0020",officialEnd:"0020"}});
+    const { saveContractInstallments } = await import("@/services/studio/financeCenter");
+    const dates = ["2035-06-10T08:30:00.000Z", "2035-06-25T10:00:00.000Z"];
+    await applyContractAmendment(actor, bad.id, {
+      expectedRevision: ordinary.updatedAt.toISOString(), requestKey: randomUUID(), reason: "بیعانه توافقی ساختگی",
+      items: ordinary.items.map(item => ({ itemId: item.id, quantity: item.quantity, unitPrice: item.unitPrice })),
+      discountAmount: "0.00", expectedDeposit: "3000000.00", paymentPlan: { expectedDeposit: "3000000.00", dueDates: dates },
+    });
+    const previousInstallments = await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, bad.id))
+      .orderBy(studioInstallments.position);
+    await saveContractInstallments(actor, bad.id, previousInstallments.map((row, index) => ({
+      id: row.id, amount: index === 0 ? "5000000.00" : "2000000.00", dueDate: dates[index],
+    })));
     const issued = await issueApprovedOfficialContract(actor,bad.id);
     expect(issued).toEqual({serial:"0020"});
     expect(await issueApprovedOfficialContract(actor,bad.id)).toEqual(issued);
-    expect((await approveContract(actor,bad.id)).invoiceId).toBe(ordinary.invoiceId);
+    const issuedContract = await approveContract(actor,bad.id);
+    expect(issuedContract.invoiceId).toBe(ordinary.invoiceId);
+    expect(issuedContract.officialSnapshot?.firstNumber).toBeUndefined();
+    expect(issuedContract.officialSnapshot?.printWarnings).toContain("شرایط پیش‌چاپ‌شده");
+    expect(await db.select().from(payments).where(eq(payments.invoiceId, ordinary.invoiceId!))).toHaveLength(0);
     const log=await db.select().from(auditLogs).where(and(eq(auditLogs.action,"ATELIER_OFFICIAL_SERIAL_CHANGED"),eq(auditLogs.entityId,aa.id)));
     expect(log).toHaveLength(1);
     const duplicate=await db.execute(sql`SELECT count(*)::int AS n FROM atelier_official_serial_history WHERE contract_id = ${aa.id}::uuid`);
@@ -157,5 +206,22 @@ describe("official Fardis contracts",()=>{
     expect(html).toContain("۰۰۱۷");
     expect(html).toContain("&lt;script&gt;alert(۱)&lt;/script&gt;");
     expect(html.match(/data-field="serial"[^>]+/)?.[0]).not.toContain("contenteditable");
+  });
+
+  it("renders a selected offline revision without editable fields or links and rejects unsupported print data", () => {
+    const snapshot = { templateVersion: "fardis-v1", customerName: "نسخهٔ جدید", customerAddress: "<b>متن ثابت</b>" };
+    const images = ["AA==", "BB=="] as const;
+    const previous = renderOfflineOfficialContract({ ...snapshot, customerName: "نسخهٔ قبلی" }, "0017", images);
+    const selected = renderOfflineOfficialContract(snapshot, "0018", images);
+    expect(previous).toContain("نسخهٔ قبلی");
+    expect(selected).toContain("نسخهٔ جدید");
+    expect(selected).toContain("۰۰۱۸");
+    expect(selected).not.toContain("نسخهٔ قبلی");
+    expect(selected).toContain("&lt;b&gt;متن ثابت&lt;/b&gt;");
+    expect(selected).toContain("connect-src 'none'");
+    expect(selected).not.toMatch(/contenteditable=|<a\b|id="download"/);
+    expect(() => renderOfflineOfficialContract({ ...snapshot, templateVersion: "unknown" }, "0018", images)).toThrow();
+    expect(() => renderOfflineOfficialContract(snapshot, "0018", ['AA="', "BB=="])).toThrow();
+    expect(() => renderOfflineOfficialContract(snapshot, "18", images)).toThrow();
   });
 });

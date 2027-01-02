@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Pool } from "pg";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
 const require = createRequire(import.meta.url);
 const { chromium, request: playwrightRequest } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
 const base = process.env.UX_BASE_URL || "http://127.0.0.1:3310";
@@ -123,7 +124,7 @@ try {
  await verifySectionRendering(page, "light");
  await page.goto(`${base}/settings`);
  await page.getByRole("button", {name:"تنظیمات قرارداد",exact:true}).click();
- const customerFieldsSettings = page.locator("summary").filter({hasText:"فیلدهای اطلاعات مشتری"});
+ const customerFieldsSettings = page.locator("summary").filter({hasText:"مدیریت فیلدهای پرونده مشتری"});
  await customerFieldsSettings.click();
  await page.getByRole("button", {name:"ذخیرهٔ فیلدهای مشتری",exact:true}).waitFor();
  await customerFieldsSettings.scrollIntoViewIfNeeded();
@@ -135,9 +136,22 @@ try {
  await projectType.locator('option[value]:not([value=""])').first().waitFor({state:"attached"});
  await projectType.selectOption({index:1});
  await newContractDialog.getByRole("heading", {name:"اطلاعات پرونده مشتری",exact:true}).waitFor();
+ await newContractDialog.getByLabel("شماره تماس دوم", {exact:true}).waitFor();
+ assert.equal(await newContractDialog.getByLabel("ایمیل", {exact:true}).count(), 0);
  const officialFields = page.locator("summary").filter({hasText:"اطلاعات تکمیلی چاپ رسمی"});
  await officialFields.click();
  await page.screenshot({path:"/tmp/atelier-new-contract-form.png"});
+ // Opt into the optional fields exercised by the profile and lookup regression below.
+ await page.goto(`${base}/settings`);
+ await page.getByRole("button", {name:"تنظیمات قرارداد",exact:true}).click();
+ await customerFieldsSettings.click();
+ for (const label of ["ایمیل","یادداشت مشتری","یادداشت آتلیه","شهر"]) {
+   const row = page.getByRole("button", {name:`انتقال ${label} به بالا`,exact:true}).locator("..");
+   await row.getByRole("checkbox",{name:"نمایش در فرم",exact:true}).check();
+ }
+ const savedLayout = page.waitForResponse(r => r.url().endsWith("/api/atelier/settings") && r.request().method() === "PUT");
+ await page.getByRole("button", {name:"ذخیرهٔ فیلدهای مشتری",exact:true}).click();
+ assert.equal((await (await savedLayout).json()).success, true);
  const settings = await (await page.request.get(`${base}/api/atelier/settings`)).json();
  assert.equal(settings.success, true, settings.error || "Settings request failed");
  // Use a fresh database before the broader application fixtures add customers.
@@ -768,15 +782,58 @@ try {
  assert.equal(await time.textContent().then(v => v.trim()), "00:00");
  await time.click(); await page.getByLabel("ساعت - ساعت", { exact: true }).selectOption("12"); await page.getByLabel("ساعت - دقیقه", { exact: true }).selectOption("34");
  await page.getByRole("button", { name: "تأیید", exact: true }).click();
+ const editEnd = page.getByRole("checkbox", { name: "تاریخ و ساعت پایان برنامه را تعیین می‌کنم", exact: true });
+ await editEnd.check();
+ const endClock = page.getByRole("button", { name: "ساعت پایان برنامه", exact: true });
+ await endClock.click();
+ await page.getByLabel("ساعت پایان برنامه - ساعت", { exact: true }).selectOption("18");
+ await page.getByRole("button", { name: "تأیید", exact: true }).click();
  await page.getByRole("button", { name: "ذخیره قرارداد", exact: true }).click();
  await page.waitForURL(`${base}/contracts`);
+ const savedSchedule = await page.request.get(`${base}/api/atelier/contracts/${id}`);
+ assert.ok(savedSchedule.ok(), await savedSchedule.text());
+ const distinctSchedule = (await savedSchedule.json()).contract;
+ assert.equal(Date.parse(distinctSchedule.programEndDate) - Date.parse(distinctSchedule.programDate), 6 * 3_600_000);
+ const staleSchedule = await page.request.put(`${base}/api/atelier/contracts/${id}`, { data: {
+  expectedRevision: body.contract.updatedAt, notes: "ویرایش قدیمی نباید ثبت شود",
+ } });
+ assert.equal(staleSchedule.status(), 409);
+
  await page.goto(`${base}/contracts/${id}`); await time.waitFor(); assert.equal((await time.textContent()).trim(), "12:34");
  await page.reload(); await time.waitFor(); assert.equal((await time.textContent()).trim(), "12:34");
  await page.getByRole("button", { name: "بستن", exact: true }).first().click();
  await page.waitForURL(`${base}/contracts`);
  await page.getByRole("button", { name: /^مشتریان/ }).first().click(); await page.waitForURL(`${base}/customers`); await page.goBack(); await page.waitForURL(`${base}/contracts`); assert.equal(new URL(page.url()).pathname, "/contracts"); await page.goForward(); await page.waitForURL(`${base}/customers`); assert.equal(new URL(page.url()).pathname, "/customers");
- await page.getByRole("button", { name: "مشاهده مشتری تست مرورگر", exact: true }).click();
+ {
+   await page.getByRole("button",{name:"دریافت شماره مشتریان",exact:true}).click();
+   const exportDialog = page.getByRole("dialog",{name:"دریافت شماره مشتریان"});
+   await exportDialog.getByRole("textbox",{name:"شماره تماس",exact:true}).fill("۰۹۱۲۰۰۰۰۶۶۶");
+   await exportDialog.getByRole("button",{name:"پیش‌نمایش",exact:true}).click();
+   const download = page.waitForEvent("download");
+   await exportDialog.getByRole("button",{name:"دانلود فایل متنی",exact:true}).click();
+   const file = await download;
+   assert.equal(file.suggestedFilename(),"group-send.txt");
+   const {readFile} = await import("node:fs/promises");
+   assert.deepEqual(await readFile(await file.path()),Buffer.from("09120000666","ascii"));
+   assert.equal(body.contract.status, "draft");
+   const [directoryResponse] = await Promise.all([
+     page.waitForResponse(r => new URL(r.url()).pathname === "/api/atelier/customers" && r.request().method() === "GET"),
+     page.reload(),
+   ]);
+   assert.equal(directoryResponse.status(), 200);
+   const directory = await directoryResponse.json();
+   assert.equal(directory.success, true);
+   const matches = directory.customers.filter(row => row.id === body.contract.customer.studioCustomerId);
+   assert.equal(matches.length, 1, "Draft customer missing or duplicated after TXT download");
+   assert.equal(matches[0].name, "تست مرورگر");
+   assert.equal(matches[0].mobile, "09120000666");
+ }
+ const viewDraftCustomer = page.getByRole("button", { name: "مشاهده مشتری تست مرورگر", exact: true });
+ await viewDraftCustomer.waitFor({ state: "visible" });
+ await viewDraftCustomer.click();
+ await page.waitForURL(`${base}/customers/${body.contract.customer.studioCustomerId}`);
  await page.getByRole("button", { name: "ویرایش اطلاعات مشتری", exact: true }).click();
+ await page.getByLabel("شماره تماس دوم", { exact: true }).fill("۰۲۱-۲۲۲۲۳۳۳۳");
  await page.getByLabel("ایمیل", { exact: true }).fill("ux-customer@example.com");
  await page.getByLabel("یادداشت مشتری", { exact: true }).fill("یادداشت پرونده");
  await page.getByLabel("یادداشت آتلیه", { exact: true }).fill("یادداشت داخلی");
@@ -789,6 +846,15 @@ try {
  }
 
  const customerId = new URL(page.url()).pathname.split("/").at(-1);
+ await page.goto(`${base}/customers`);
+ await viewDraftCustomer.waitFor({ state: "visible" });
+ await page.getByText("02122223333", { exact: true }).waitFor();
+ const directoryLookup = page.getByPlaceholder("جستجوی نام یا شماره تماس", { exact: true });
+ await directoryLookup.fill("۰۲۱-۲۲۲۲۳۳۳۴");
+ await viewDraftCustomer.waitFor({ state: "hidden" });
+ await directoryLookup.fill("۰۲۱-۲۲۲۲۳۳۳۳");
+ await viewDraftCustomer.click();
+ await page.waitForURL(`${base}/customers/${customerId}`);
  const ai = (action, data) => page.request.post(`${base}/api/ai`, { data: { action, ...data } });
  const propose = city => ai("prepare_operation", { operation: "customer_update", parameters: { targetId: customerId, input: { city } } });
  const customerCity = async () => (await (await page.request.get(`${base}/api/atelier/customers/${customerId}`)).json()).profile.customer.city;
@@ -843,6 +909,29 @@ try {
  assert.equal((await ai("execute_action", { confirmationId: reservationEdit.id, confirmed: true })).status(), 200);
  const reservationRead = await (await page.request.get(`${base}/api/atelier/reservations/${reservationId}`)).json();
  assert.equal(reservationRead.reservation.title, "رزرو اصلاح‌شده");
+
+ const reservationSearch = new URLSearchParams({ query: JSON.stringify(reservationRead.reservation.title) });
+ await page.goto(`${base}/reservations?${reservationSearch}`);
+ const reservationCard = page.locator("article").filter({ has: page.getByRole("heading", { name: reservationRead.reservation.title, exact: true }) });
+ await reservationCard.getByRole("button", { name: "انتقال به مراجعه روزانه" }).click();
+ const conversion = page.waitForResponse(response => response.url().endsWith(`/api/atelier/reservations/${reservationId}`) && response.request().method() === "PUT");
+ await page.getByRole("dialog").getByRole("button", { name: "ذخیره", exact: true }).click();
+ const conversionResponse = await conversion;
+ assert.ok(conversionResponse.ok(), await conversionResponse.text());
+ const convertedVisit = (await conversionResponse.json()).reservation;
+ assert.ok(convertedVisit.id);
+ await reservationCard.waitFor({ state: "hidden" });
+ const history = page.getByRole("combobox", { name: "وضعیت رزرو" });
+ await history.selectOption("converted");
+ await reservationCard.getByText("تبدیل‌شده", { exact: true }).waitFor();
+ assert.equal(await reservationCard.getByRole("button", { name: /ویرایش|حذف|انتقال/ }).count(), 0);
+ await reservationCard.getByRole("button", { name: "نمایش", exact: true }).click();
+ const historyDialog = page.getByRole("dialog", { name: "جزئیات رزرو" });
+ await historyDialog.getByText("زمان تبدیل", { exact: true }).waitFor();
+ const historyResponse = await page.request.get(`${base}/api/atelier/reservations?status=converted&search=${encodeURIComponent(reservationRead.reservation.title)}`);
+ assert.ok(historyResponse.ok(), await historyResponse.text());
+ assert.deepEqual((await historyResponse.json()).reservations.map(row => [row.id, row.convertedVisitId]), [[reservationId, convertedVisit.id]]);
+
 
 
  // Reproduce the old downstream error independently of the confirmation UUID.
@@ -956,7 +1045,11 @@ try {
 
  const providerStatus = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "provider_status");
  await page.goto(`${base}/ai`);
- assert.ok((await providerStatus).ok());
+ const providerResponse = await providerStatus;
+ assert.ok(providerResponse.ok(), await providerResponse.text());
+ const provider = (await providerResponse.json()).provider;
+ assert.equal(provider.configured, true);
+ assert.ok(["unverified", "connected", "authentication_failed", "temporarily_unavailable"].includes(provider.connection));
  const ask = async message => {
   const pending = page.waitForResponse(response => response.url().endsWith("/api/ai") && response.request().postDataJSON().action === "chat", { timeout: 85000 });
   await page.getByLabel("پرسش از دستیار").fill(message);
@@ -1038,7 +1131,7 @@ try {
  await page.getByRole("button", { name: "قرارداد جدید", exact: true }).click();
  const dialog = page.locator(".app-modal");
  await dialog.locator("select").first().selectOption(settings.projectTypes[0].id);
- await dialog.getByLabel("شماره تماس", { exact: false }).fill("09120000667");
+ await dialog.getByLabel("شماره تماس اول", { exact: false }).fill("09120000667");
  const lookup = page.waitForResponse(response => response.url().includes("/api/studio/customers?search=09120000667"));
  await dialog.getByRole("button", { name: "بارگذاری پرونده با شماره تماس" }).click();
  const listing = await lookup;
@@ -1073,6 +1166,136 @@ try {
  await page.reload(); assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
  await verifyOverviewTheme(page, "dark");
  await verifySectionRendering(page, "dark");
+
+ const lifecycleDraft = await page.request.post(`${base}/api/atelier/contracts`, { data: {
+  idempotencyKey: randomUUID(), projectTypeId: settings.projectTypes[0].id,
+  customerName: "مشتری ساختگی گردش سند", mobile: "09120000668",
+  programDate: "2035-06-22T09:00:00Z", items: [{ title: "خدمت ساختگی گردش سند", unitPrice: 10000 }],
+ } });
+ const lifecycleDraftBody = await lifecycleDraft.json();
+ assert.ok(lifecycleDraft.ok(), JSON.stringify(lifecycleDraftBody));
+ const lifecycleId = lifecycleDraftBody.contract.id;
+ const lifecycleApproval = await page.request.post(`${base}/api/atelier/contracts/${lifecycleId}/approve`);
+ const lifecycleApprovalBody = await lifecycleApproval.json();
+ assert.ok(lifecycleApproval.ok(), JSON.stringify(lifecycleApprovalBody));
+ assert.equal(lifecycleApprovalBody.contract.status, "signed");
+ assert.ok(lifecycleApprovalBody.contract.invoiceId);
+ const { rows: [priorOfficial] } = await auditPool.query(
+  "SELECT contract_number,status,official_serial,official_snapshot FROM studio_contracts WHERE id=$1", [lifecycleId],
+ );
+ assert.ok(priorOfficial, "The synthetic contract used for lifecycle verification must exist");
+ const amendmentPath = `/api/atelier/contracts/${lifecycleId}/amendment`;
+ const unconfirmed = await page.request.post(`${base}${amendmentPath}`, { data: { action: "apply" } });
+ assert.equal(unconfirmed.status(), 422);
+ await page.goto(`${base}/contracts?status=%22approved%22`);
+ const amendCard = page.locator("article").filter({ hasText: priorOfficial.contract_number });
+ const contractSearch = page.getByPlaceholder("جستجو در قراردادها", { exact: true });
+ await contractSearch.fill("۰۹۱۲۰۰۰۰۶۶۸");
+ const contractSort = page.getByRole("combobox", { name: "مرتب‌سازی قراردادها", exact: true });
+ const sortedContracts = page.waitForResponse(response => {
+  const url = new URL(response.url());
+  return url.pathname === "/api/atelier/contracts" && url.searchParams.get("sort") === "date_asc" &&
+   url.searchParams.get("search") === "۰۹۱۲۰۰۰۰۶۶۸";
+ });
+ await contractSort.selectOption("date_asc");
+ const sortedResponse = await sortedContracts;
+ assert.ok(sortedResponse.ok(), await sortedResponse.text());
+ const sortedBody = await sortedResponse.json();
+ assert.equal(sortedBody.total, 1);
+ assert.deepEqual(sortedBody.contracts.map(row => row.id), [lifecycleId]);
+ await page.getByText("۱ قرارداد", { exact: true }).waitFor();
+
+ await amendCard.getByRole("button", { name: "ویرایش قرارداد تأییدشده", exact: true }).click();
+ const amendmentDialog = page.getByRole("dialog", { name: "ویرایش قرارداد تأییدشده", exact: true });
+ await amendmentDialog.getByLabel("تعداد ردیف 1", { exact: true }).fill("۲");
+ await amendmentDialog.getByLabel("قیمت واحد ردیف 1", { exact: true }).fill("۶۰۰۰");
+ await amendmentDialog.getByLabel("دلیل اصلاح", { exact: true }).fill("آزمون ساختگی اصلاح قرارداد");
+ await amendmentDialog.getByRole("button", { name: "پیش‌نمایش اصلاحیه", exact: true }).click();
+ await amendmentDialog.getByText("مبلغ جدید", { exact: true }).waitFor();
+ const submitAmendment = amendmentDialog.getByRole("button", { name: "ثبت اصلاحیه", exact: true });
+ assert.ok(await submitAmendment.isDisabled(), "Saving an amendment requires explicit confirmation");
+ await amendmentDialog.getByRole("checkbox", { name: "جزئیات اصلاحیه را خواندم و تأیید می‌کنم.", exact: true }).check();
+ const savedAmendment = page.waitForResponse(response => response.url().endsWith(amendmentPath) && response.request().method() === "POST");
+ await submitAmendment.click();
+ const amendmentResult = await savedAmendment;
+ assert.ok(amendmentResult.ok(), await amendmentResult.text());
+ await amendmentDialog.waitFor({ state: "hidden" });
+ const { rows: [amendedContract] } = await auditPool.query(
+  "SELECT c.status,c.invoice_id,c.total_amount,i.grand_total,i.paid_amount FROM studio_contracts c JOIN invoices i ON i.id=c.invoice_id WHERE c.id=$1", [lifecycleId],
+ );
+ assert.deepEqual(amendedContract, {
+  status: "signed", invoice_id: lifecycleApprovalBody.contract.invoiceId,
+  total_amount: "12000.00", grand_total: "12000.00", paid_amount: "0.00",
+ });
+ await amendCard.getByRole("button", { name: "سوابق اصلاح قرارداد", exact: true }).click();
+ const amendmentHistory = page.getByRole("dialog", { name: "سوابق اصلاح قرارداد", exact: true });
+ await amendmentHistory.getByText("آزمون ساختگی اصلاح قرارداد", { exact: true }).waitFor();
+ await amendmentHistory.getByText("اقلام فاکتور قبل و بعد", { exact: true }).click();
+ assert.equal(await amendmentHistory.getByText("خدمت ساختگی گردش سند", { exact: false }).count(), 2);
+ await amendmentHistory.getByRole("button", { name: "بستن", exact: true }).click();
+
+
+ const historicalId = randomUUID();
+ try {
+  await auditPool.query(`
+   INSERT INTO audit_logs (id,entity_type,entity_id,action,details)
+   VALUES ($1,'studio_contract',$2,'ATELIER_OFFICIAL_PRESENTATION_CORRECTED',$3::jsonb)
+  `, [historicalId,lifecycleId,JSON.stringify({
+   schema:"atelier-official-revision-v1",serial:"9529",
+   nextSnapshot:{templateVersion:"fardis-v1",customerName:"نسخهٔ تاریخی ساختگی"},
+  })]);
+  for (const [status, caption] of [["in_progress", "در حال اجرا"], ["completed", "تکمیل‌شده"]]) {
+   const stateUpdate = await auditPool.query("UPDATE studio_contracts SET status=$2,official_serial=$3,official_snapshot=$4::jsonb WHERE id=$1", [
+    lifecycleId,status,"9531",JSON.stringify({ templateVersion:"fardis-v1",customerName:"مشتری ساختگی گردش سند" }),
+   ]);
+   assert.equal(stateUpdate.rowCount, 1);
+   await page.goto(`${base}/contracts?status=%22approved%22`);
+   const card = page.locator("article").filter({ hasText: priorOfficial.contract_number });
+   await card.getByText(caption, { exact: true }).waitFor();
+   assert.equal(await card.getByRole("link", { name: "چاپ قرارداد رسمی A3" }).getAttribute("href"),
+    `/api/atelier/contracts/${lifecycleId}/official`);
+   assert.equal(await card.getByRole("button", { name: "اصلاح سریال رسمی" }).count(),0);
+   await card.getByRole("button", { name: "تاریخچهٔ سند رسمی", exact: true }).click();
+   const history = page.getByRole("dialog", { name: "تاریخچهٔ سند رسمی" });
+   const revision = history.getByRole("link", { name: "مشاهده و چاپ نسخه" });
+   await revision.waitFor();
+   assert.equal(await revision.getAttribute("href"), `/api/atelier/contracts/${lifecycleId}/official?revision=${historicalId}`);
+   await history.getByRole("button", { name: "بستن" }).click();
+  }
+ } finally {
+  await auditPool.query("DELETE FROM audit_logs WHERE id=$1", [historicalId]);
+  await auditPool.query("UPDATE studio_contracts SET status=$2,official_serial=$3,official_snapshot=$4::jsonb WHERE id=$1", [
+   lifecycleId,priorOfficial.status,priorOfficial.official_serial,
+   priorOfficial.official_snapshot == null ? null : JSON.stringify(priorOfficial.official_snapshot),
+  ]);
+ }
+
+ const previousBrowserSession = await playwrightRequest.newContext({ storageState: await page.context().storageState() });
+ try {
+  const updatedPassword = `رمز مرورگر ساختگی ${randomUUID()}`;
+  await page.goto(`${base}/settings`);
+  await page.getByRole("button", { name: "امنیت حساب کاربری", exact: true }).click();
+  const currentPassword = page.getByLabel("رمز عبور فعلی", { exact: true });
+  const newPassword = page.getByLabel("رمز عبور جدید", { exact: true });
+  const confirmation = page.getByLabel("تکرار رمز عبور جدید", { exact: true });
+  await currentPassword.fill(process.env.UX_ADMIN_PASSWORD);
+  await newPassword.fill(updatedPassword);
+  await confirmation.fill(updatedPassword);
+  await page.getByRole("button", { name: "نمایش رمز عبور جدید", exact: true }).click();
+  assert.equal(await newPassword.getAttribute("type"), "text");
+  await page.getByRole("button", { name: "نمایش رمز عبور جدید", exact: true }).click();
+  assert.equal(await newPassword.getAttribute("type"), "password");
+  await page.getByRole("button", { name: "ذخیره رمز عبور جدید", exact: true }).click();
+  await page.waitForURL(/employee-login\?passwordChanged=1/);
+  await page.getByRole("status").filter({ hasText: "رمز عبور با موفقیت تغییر کرد." }).waitFor();
+  assert.equal((await previousBrowserSession.get(`${base}/api/auth/employee-me`)).status(), 401);
+  await page.getByPlaceholder("نام کاربری یا شماره همراه").fill(process.env.UX_ADMIN_USERNAME);
+  await page.locator('input[type="password"]').fill(updatedPassword);
+  await page.getByRole("button", { name: "ورود به حساب کاربری" }).click();
+  await page.waitForURL(`${base}/dashboard`);
+ } finally {
+  await previousBrowserSession.dispose();
+ }
  assert.deepEqual(errors, []);
  console.log("UX browser smoke passed: authentication return URL, appearance persistence, contract deep links, time save/refresh, history and 390px mobile picker.");
 } finally {

@@ -14,6 +14,8 @@ import { createStudioExpense, createStudioPayment } from "@/services/studio/proj
 import type { Transaction } from "@/services/product";
 import { buildOverviewAnalytics } from "./overviewAnalytics";
 import { getJalaliPresetRange, getStartOfDayJalali } from "@/lib/dateUtils";
+import { fixedMoney, moneyUnits } from "@/lib/contractPaymentPlan";
+import { isIssuedContractStatus } from "@/lib/officialContract";
 import { atelierInstallmentState } from "@/lib/atelierInstallment";
 import { readPostedInstallmentAllocations } from "./installmentReadModel";
 
@@ -110,14 +112,21 @@ export async function getAtelierFinanceCenter(
     const { remainingAmount, daysToDue, status } = atelierInstallmentState(n(row.amount), paidAmount, row.dueDate, now);
     return { ...row, amount: n(row.amount), paidAmount, remainingAmount, status, daysToDue, customerName: contract.customerName, customerMobile: contract.customerMobile, contractNumber: contract.contract.contractNumber, projectTitle: contract.projectTitle, projectType: contract.projectType, programDate: contract.contract.programDate };
   });
-  const contractFinance = contracts.map(({ contract, invoice, customerName, customerMobile, projectTitle, projectType }) => ({
-    id: contract.id, customerId: invoice?.customerId || null, studioProjectId: contract.studioProjectId, coreProjectId: invoice?.projectId || null, contractNumber: contract.contractNumber, customerName, customerMobile, projectTitle, projectType,
-    itemsSubtotal: contractItems.filter((row) => row.contractId === contract.id).reduce((sum, row) => sum + n(row.quantity) * n(row.unitPrice), 0),
-    discountAmount: n(contract.discountAmount), finalAmount: n(invoice?.grandTotal || contract.totalAmount), paidAmount: n(invoice?.paidAmount), remainingAmount: n(invoice?.balanceDue),
-    financialNotes: contract.financialNotes, programDate: contract.programDate,
-    receipts: receipts.filter((row) => row.invoiceId === contract.invoiceId),
-    corrections: correctionRows.filter((row) => row.entityId === contract.id && ["ATELIER_CONTRACT_FINANCE_UPDATED", "ATELIER_INSTALLMENTS_UPDATED"].includes(row.action)),
-  }));
+  const contractFinance = contracts.map(({ contract, invoice, coreProjectId, customerName, customerMobile, projectTitle, projectType }) => {
+    const difference = invoice && isIssuedContractStatus(contract.status) &&
+      invoice.projectId === coreProjectId && ["issued", "corrected"].includes(invoice.status)
+      ? moneyUnits(invoice.paidAmount, "دریافت") - moneyUnits(invoice.grandTotal, "مبلغ فاکتور")
+      : BigInt(0);
+    return {
+      id: contract.id, customerId: invoice?.customerId || null, studioProjectId: contract.studioProjectId, coreProjectId: invoice?.projectId || null, contractNumber: contract.contractNumber, customerName, customerMobile, projectTitle, projectType,
+      itemsSubtotal: contractItems.filter((row) => row.contractId === contract.id).reduce((sum, row) => sum + n(row.quantity) * n(row.unitPrice), 0),
+      discountAmount: n(contract.discountAmount), finalAmount: n(invoice?.grandTotal || contract.totalAmount), paidAmount: n(invoice?.paidAmount), remainingAmount: n(invoice?.balanceDue),
+      creditAmount: fixedMoney(difference > BigInt(0) ? difference : BigInt(0)),
+      financialNotes: contract.financialNotes, programDate: contract.programDate,
+      receipts: receipts.filter((row) => row.invoiceId === contract.invoiceId),
+      corrections: correctionRows.filter((row) => row.entityId === contract.id && ["ATELIER_CONTRACT_FINANCE_UPDATED", "ATELIER_INSTALLMENTS_UPDATED"].includes(row.action)),
+    };
+  });
   const startOfMonth = getJalaliPresetRange("this_month")!.start;
   const receivedThisMonth = receipts.filter((row) => new Date(row.paymentDate) >= startOfMonth && new Date(row.paymentDate) <= now).reduce((sum, row) => sum + row.amount, 0);
   const paidThisMonth = outgoings.filter((row) => new Date(row.paymentDate) >= startOfMonth && new Date(row.paymentDate) <= now).reduce((sum, row) => sum + row.amount, 0);
@@ -220,7 +229,7 @@ export async function recordAtelierReceipt(actor: EmployeeContext, input: Record
   if (!table) throw new ApiError(400, "منبع دریافت نامعتبر است.");
   return db.transaction(async (tx) => {
     const [row] = await tx.select().from(table).where(eq(table.id, sourceId)).for("update").limit(1);
-    if (!row?.invoiceId || !row.customerId) throw new ApiError(422, "اتصال مالی رکورد کامل نیست.");
+    if (!row?.invoiceId || !row.customerId || (sourceType === "reservation" && row.status === "converted")) throw new ApiError(422, "اتصال مالی رکورد کامل نیست.");
     const payment = await postCanonicalReceipt(tx, { requestKey: `atelier-${sourceType}-receipt:${key}`, requestHash: hash({ sourceType, sourceId, amount, accountId, paidAt: paidAt.toISOString() }), customerId: row.customerId, invoiceId: row.invoiceId, accountId, amount, paymentDate: paidAt, paymentMethod: String(input.paymentMethod || "card_transfer"), referenceNumber: String(input.referenceNumber || "") || null, notes: String(input.notes || "") || null }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName });
     const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, row.invoiceId)).limit(1);
     await tx.update(table).set({ paidAmount: invoice!.paidAmount, updatedAt: new Date() }).where(eq(table.id, sourceId));
@@ -234,7 +243,7 @@ export async function saveContractInstallments(actor: EmployeeContext, contractI
     const [lockedContract] = await tx.select().from(studioContracts).where(eq(studioContracts.id, contractId)).for("update").limit(1);
     if (!lockedContract || lockedContract.status !== "signed") throw new ApiError(404, "قرارداد تأییدشده یافت نشد.");
     const [project] = await tx.select({ coreProjectId: studioProjects.projectId }).from(studioProjects).where(eq(studioProjects.id, lockedContract.studioProjectId)).limit(1);
-    const [invoice] = lockedContract.invoiceId ? await tx.select({ balance: invoices.balanceDue, total: invoices.grandTotal }).from(invoices).where(eq(invoices.id, lockedContract.invoiceId)).limit(1) : [];
+    const [invoice] = lockedContract.invoiceId ? await tx.select({ balance: invoices.balanceDue, total: invoices.grandTotal }).from(invoices).where(eq(invoices.id, lockedContract.invoiceId)).for("update").limit(1) : [];
     await assertFinanceScope(actor, project?.coreProjectId);
     const current = await tx.select().from(studioInstallments).where(eq(studioInstallments.contractId, contractId));
     const allocations = current.length ? await tx.select().from(studioInstallmentAllocations).where(inArray(studioInstallmentAllocations.installmentId, current.map((r) => r.id))) : [];
@@ -244,25 +253,43 @@ export async function saveContractInstallments(actor: EmployeeContext, contractI
     if (total > n(invoice?.total || lockedContract.totalAmount)) throw new ApiError(422, "جمع اقساط از مبلغ نهایی قرارداد بیشتر است.");
     const currentById = new Map(current.map((row) => [row.id, row]));
     const submittedIds = new Set<string>();
-    const result = [];
     for (const value of values) {
-      if (value.id) {
-        assertUuid(value.id); const existing = currentById.get(value.id);
-        if (!existing) throw new ApiError(422, "یکی از اقساط متعلق به این قرارداد نیست.");
-        if (submittedIds.has(value.id)) throw new ApiError(422, "قسط تکراری در برنامه ارسال شده است.");
-        submittedIds.add(value.id);
-        const paid = allocations.filter((row) => row.installmentId === value.id).reduce((sum, row) => sum + n(row.amount), 0);
-        if (n(value.amount) < paid) throw new ApiError(422, `مبلغ «${value.title}» از دریافتی ثبت‌شده آن کمتر است.`);
-        const [updated] = await tx.update(studioInstallments).set({ title: value.title, amount: value.amount, dueDate: value.dueDate, position: value.position, updatedAt: new Date() }).where(eq(studioInstallments.id, value.id)).returning();
-        result.push(updated);
-      } else {
-        const [created] = await tx.insert(studioInstallments).values({ contractId, title: value.title, amount: value.amount, dueDate: value.dueDate, position: value.position }).returning();
-        result.push(created);
+      if (!value.id) continue;
+      assertUuid(value.id);
+      if (!currentById.has(value.id)) throw new ApiError(422, "یکی از اقساط متعلق به این قرارداد نیست.");
+      if (submittedIds.has(value.id)) throw new ApiError(422, "قسط تکراری در برنامه ارسال شده است.");
+      submittedIds.add(value.id);
+      const paid = allocations.filter(row => row.installmentId === value.id).reduce((sum, row) => sum + n(row.amount), 0);
+      if (n(value.amount) < paid) throw new ApiError(422, `مبلغ «${value.title}» از دریافتی ثبت‌شده آن کمتر است.`);
+    }
+    const removed = current.filter(row => !submittedIds.has(row.id));
+    for (const row of removed) {
+      if (allocations.some(allocation => allocation.installmentId === row.id)) {
+        throw new ApiError(409, `قسط «${row.title}» دریافت دارد و قابل حذف نیست.`);
       }
     }
-    for (const existing of current) if (!submittedIds.has(existing.id)) {
-      if (allocations.some((row) => row.installmentId === existing.id)) throw new ApiError(409, `قسط «${existing.title}» دریافت دارد و قابل حذف نیست.`);
-      await tx.delete(studioInstallments).where(eq(studioInstallments.id, existing.id));
+    if (removed.length) {
+      await tx.delete(studioInstallments).where(inArray(studioInstallments.id, removed.map(row => row.id)));
+    }
+    // Move changing positions out of the final range before swapping or inserting rows.
+    const occupied = new Set(current.map(row => row.position));
+    let temporaryPosition = -1;
+    for (const value of values) {
+      if (!value.id || currentById.get(value.id)?.position === value.position) continue;
+      while (occupied.has(temporaryPosition)) temporaryPosition -= 1;
+      await tx.update(studioInstallments).set({ position: temporaryPosition }).where(eq(studioInstallments.id, value.id));
+      temporaryPosition -= 1;
+    }
+    const result = [];
+    for (const { id, ...value } of values) {
+      if (id) {
+        const [updated] = await tx.update(studioInstallments).set({ ...value, updatedAt: new Date() })
+          .where(eq(studioInstallments.id, id)).returning();
+        result.push(updated);
+      } else {
+        const [created] = await tx.insert(studioInstallments).values(value).returning();
+        result.push(created);
+      }
     }
     await logAuditEvent("ATELIER_INSTALLMENTS_UPDATED", "studio_contract", contractId, { count: result.length, total }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
     return result;

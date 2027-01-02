@@ -1,4 +1,5 @@
-import { GeminiRouter, geminiRequest, type GeminiRequest } from "./geminiRouter";
+import { geminiRequest, type GeminiRequest, type GeminiRouter } from "./geminiRouter";
+import { configuredGeminiRouter } from "./geminiRuntime";
 import { getAtelierReports } from "@/services/studio/reports";
 import { getStudioDashboard } from "@/services/studio/dashboard";
 import { ApiError } from "@/lib/apiError";
@@ -20,15 +21,9 @@ export interface ChatMessage {
 }
 
 function router() {
-  const fixture = process.env.APP_ENV === "test" && process.env.AI_TEST_GEMINI_URL === "http://127.0.0.1:3311";
-  const key = fixture ? "disposable-browser-fixture" : process.env.GEMINI_API_KEY?.trim();
-  if (!key) throw new ApiError(503, "کلید اتصال Gemini در تنظیمات سرور ثبت نشده است.", "AI_PROVIDER_NOT_CONFIGURED");
-  return new GeminiRouter(key, fixture ? "http://127.0.0.1:3311" : undefined);
-}
-
-export function geminiStatus() {
-  const configured = Boolean(process.env.GEMINI_API_KEY?.trim());
-  return configured ? { configured, ...router().status() } : { configured, automatic: true, lastModel: null, lastSuccess: null };
+  const provider = configuredGeminiRouter();
+  if (!provider) throw new ApiError(503, "کلید اتصال Gemini در تنظیمات سرور ثبت نشده است.", "AI_PROVIDER_NOT_CONFIGURED");
+  return provider;
 }
 
 const stringField = { type: "string" };

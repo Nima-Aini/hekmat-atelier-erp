@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { apiError } from "@/lib/apiError";
+import { ApiError, apiError, pageNumber } from "@/lib/apiError";
 import { canAccessPermission, getScopedProjectIds, requirePermission } from "@/services/access";
 import { redactContractFinance } from "@/services/studio/financialPrivacy";
 import {
@@ -10,14 +10,33 @@ import {
 export async function GET(req: NextRequest) {
   try {
     const actor = await requirePermission("studio.contract.view");
-    const value = new URL(req.url).searchParams.get("status");
+    const params = new URL(req.url).searchParams;
+    const value = params.get("status");
     const status =
-      value === "pending" || value === "approved" ? value : undefined;
-    const contracts = await listContracts(status, await getScopedProjectIds(["studio.contract.view"]));
+      value === "approved" ? "active" : value === "pending" ? "pending" : undefined;
+    const sort = params.get("sort");
+    if (sort !== null && sort !== "date_desc" && sort !== "date_asc" && sort !== "amount_desc") {
+      throw new ApiError(400, "مرتب‌سازی قرارداد معتبر نیست.");
+    }
+    const paginated = params.has("page") || params.has("pageSize") || params.has("search") || sort !== null;
+    const page = pageNumber(params.get("page"), 1);
+    const pageSize = Math.min(pageNumber(params.get("pageSize"), 100), 200);
+    const scoped = await getScopedProjectIds(["studio.contract.view"]);
+    const financeSortProjectIds = sort === "amount_desc" ? await getScopedProjectIds(["studio.finance.view"]) : undefined;
+    const contracts = paginated
+      ? await listContracts(status, scoped, false, {
+          search: params.get("search")?.trim() || undefined,
+          sort: sort ?? undefined,
+          financeSortProjectIds,
+          limit: pageSize,
+          offset: (page - 1) * pageSize,
+        })
+      : await listContracts(status, scoped);
     const visible = await Promise.all(contracts.map(async (contract) => await canAccessPermission(actor, "studio.finance.view", contract.project.projectId) ? contract : redactContractFinance(contract)));
     return NextResponse.json({
       success: true,
       contracts: visible,
+      ...(paginated ? { page, pageSize, total: contracts.total, hasMore: contracts.hasMore } : {}),
     });
   } catch (error) {
     return apiError(error, "دریافت قراردادها");

@@ -16,7 +16,7 @@ import {
   Camera,
 } from "lucide-react";
 import { gregorianToJalali, jalaliToGregorian, toBusinessGregorianDateString, toJalaliDate } from "@/lib/dateUtils";
-import { type CalendarDay, type CalendarThresholds } from "@/lib/atelierCalendar";
+import { useAtelierCalendarMonth } from "@/lib/useAtelierCalendarMonth";
 import { CalendarMonthGrid } from "./CalendarMonthGrid";
 import { dashboardPresetSelection, type DashboardDateSelection } from "@/lib/dashboardDateSelection";
 import { DashboardRangeFilter } from "./DashboardRangeFilter";
@@ -50,20 +50,7 @@ export function FinalDashboard({
   const [data, setData] = useState<any>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
-  const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
-  const [calendarThresholds, setCalendarThresholds] = useState<CalendarThresholds>();
-  const [calendarError, setCalendarError] = useState("");
-  const [calendarLoading, setCalendarLoading] = useState(true);
   const canSeeCalendar = canSeeAtelierSection("calendar", permissions);
-  useEffect(() => {
-    if (!canSeeCalendar) return;
-    const controller = new AbortController();
-    fetch("/api/atelier/calendar", { cache: "no-store", signal: controller.signal })
-      .then(response => response.json())
-      .then(body => { if (!controller.signal.aborted) { if (body.success) { setCalendarDays(body.calendar?.days || []); setCalendarThresholds(body.calendar?.thresholds); setCalendarError(""); } else setCalendarError(body.error || "دریافت تقویم ممکن نشد."); setCalendarLoading(false); } })
-      .catch(() => { if (!controller.signal.aborted) { setCalendarError("دریافت تقویم ممکن نشد."); setCalendarLoading(false); } });
-    return () => controller.abort();
-  }, [canSeeCalendar]);
   const load = useCallback(async () => {
     controller.current?.abort();
     const current = new AbortController(); controller.current = current;
@@ -228,7 +215,7 @@ export function FinalDashboard({
               onClick={() => navigate("customers")}
             />
           </div>
-          {canSeeCalendar && <CalendarPreview days={calendarDays} thresholds={calendarThresholds} error={calendarError} loading={calendarLoading} onOpen={() => navigate("calendar")} />}
+          {canSeeCalendar && <CalendarPreview onOpen={() => navigate("calendar")} />}
           <div className="overview-analytics-grid grid items-stretch gap-5 lg:grid-cols-[1.7fr_1fr]">
             {finance ? (
               <CashChart
@@ -426,14 +413,15 @@ export function FinalDashboard({
   );
 }
 
-function CalendarPreview({ days, thresholds, error, loading, onOpen }: { days: CalendarDay[]; thresholds?: CalendarThresholds; error: string; loading: boolean; onOpen: () => void }) {
+function CalendarPreview({ onOpen }: { onOpen: () => void }) {
   const today = gregorianToJalali(new Date());
   const [view, setView] = useState({ year: today.year, month: today.month });
   const [selectedDate, setSelectedDate] = useState(toBusinessGregorianDateString(new Date()));
-  const selected = days.find(day => day.date === selectedDate);
+  const { data, error, retry } = useAtelierCalendarMonth(view);
+  const selected = data?.days.find(day => day.date === selectedDate);
   return <OverviewCard title="تقویم" icon={CalendarDays} action={<button type="button" className="overview-range" onClick={onOpen}>مشاهده تقویم</button>}>
-    {error ? <p role="alert" className="text-xs text-amber-300">{error}</p> : loading ? <p role="status" className="text-xs text-slate-400">در حال دریافت برنامه‌ها…</p> : <div className="grid min-w-0 gap-3 md:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
-      <CalendarMonthGrid compact view={view} onViewChange={next => { setView(next); setSelectedDate(toBusinessGregorianDateString(jalaliToGregorian({ ...next, day: 1 }))); }} days={days} thresholds={thresholds} selectedDate={selectedDate} onSelect={day => setSelectedDate(day.date)} />
+    {error ? <div className="space-y-2"><p role="alert" className="text-xs text-amber-300">{error}</p><button type="button" className="overview-range" onClick={retry}>تلاش دوباره</button></div> : !data ? <p role="status" className="text-xs text-slate-400">در حال دریافت برنامه‌ها…</p> : <div className="grid min-w-0 gap-3 md:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
+      <CalendarMonthGrid compact view={view} onViewChange={next => { setView(next); setSelectedDate(toBusinessGregorianDateString(jalaliToGregorian({ ...next, day: 1 }))); }} days={data.days} thresholds={data.thresholds} selectedDate={selectedDate} onSelect={day => setSelectedDate(day.date)} />
       <section aria-live="polite" className="min-w-0">
         <h3 className="mb-2 text-xs font-bold text-slate-200">برنامه‌های {toJalaliDate(new Date(`${selectedDate}T12:00:00+03:30`))}</h3>
         <p className="mb-2 text-[10px] text-slate-500">مستقل از بازهٔ آمار داشبورد</p>

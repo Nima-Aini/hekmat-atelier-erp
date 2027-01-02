@@ -39,7 +39,7 @@ export const AI_OPERATION_SCHEMAS: Readonly<Record<string, OperationSchema>> = {
   settings_update: { input: { name: str("نام آتلیه"), phone: str("تلفن آتلیه", 50, true), address: str("آدرس آتلیه", 2000, true), printInfo: str("اطلاعات سربرگ", 2000, true) } },
   calendar_event_create: { input: { title: req("عنوان رویداد", 180), start: req("تاریخ و ساعت شروع", 100), end: req("تاریخ و ساعت پایان", 100), eventType: req("نوع رویداد", 80) } },
   daily_visit_create: { input: { customerRef: str("نام یا شماره مشتری"), customerId: identifier("شناسه مشتری"), title: req("عنوان یا آیتم فعال مراجعه", 180), date: req("تاریخ و ساعت مراجعه", 100), notes: note } },
-  customer_create: { input: { name: req("نام مشتری", 180), mobile: req("شماره همراه", 32) } },
+  customer_create: { input: { name: req("نام مشتری", 180), mobile: req("شماره تماس اول", 32), phone: str("شماره تماس دوم", 32) } },
   reservation_create: { input: {
     title: req("عنوان رزرو", 180), customerRef: str("نام یا شماره مشتری"), customerId: identifier("شناسه مشتری"), date: req("تاریخ و ساعت رزرو", 100), duration: str("مدت رزرو به دقیقه", 32), personnelRef: str("پرسنل رزرو"), equipmentRefs: str("نام تجهیزات رزرو جدا با ویرگول", 500), managerRefs: str("مدیران رزرو جدا با ویرگول", 500), notes: note,
   } },

@@ -8,7 +8,7 @@ const lookups = {
   customer: sql`SELECT s.id, c.name AS label, c.mobile AS reference FROM studio_customers s JOIN customers c ON c.id=s.customer_id`,
   coreCustomer: sql`SELECT id, name AS label, mobile AS reference FROM customers`,
   contract: sql`SELECT id, contract_number AS label, contract_number AS reference FROM studio_contracts`,
-  reservation: sql`SELECT id, title AS label, mobile AS reference, customer_name, reserved_at FROM studio_reservations WHERE status <> 'cancelled'`,
+  reservation: sql`SELECT id, title AS label, mobile AS reference, customer_name, reserved_at FROM studio_reservations WHERE status NOT IN ('cancelled', 'converted')`,
   visit: sql`SELECT id, title AS label, mobile AS reference FROM studio_daily_visits WHERE status='active'`,
   personnel: sql`SELECT id, full_name AS label, mobile AS reference FROM studio_personnel`,
   equipment: sql`SELECT id, title AS label, serial_number AS reference FROM studio_equipment`,

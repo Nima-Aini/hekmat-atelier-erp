@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 const state = vi.hoisted(() => ({ actorId: "da000000-0000-4000-8000-000000000001", deniedProject: "", allowed: [] as string[] }));
 vi.mock("@/services/access", async () => {
   const { ApiError } = await import("../src/lib/apiError");
@@ -20,6 +20,12 @@ import { getFinalCalendar, getFinalDashboard } from "../src/services/studio/fina
 import { getAtelierReports } from "../src/services/studio/reports";
 import { getAtelierFinanceCenter } from "../src/services/studio/financeCenter";
 import { parseDashboardRange } from "../src/lib/dashboardRange";
+import { jalaliToGregorian } from "../src/lib/dateUtils";
+import { GET as readCalendar } from "../src/app/api/atelier/calendar/route";
+import { GET as readContracts } from "../src/app/api/atelier/contracts/route";
+import { canAccessPermission, getScopedProjectIds } from "../src/services/access";
+import { NextRequest } from "next/server";
+
 import { POST as createAccount, PUT as editAccount } from "../src/app/api/accounts/route";
 import { GET as listPayments } from "../src/app/api/payments/route";
 import { GET as listExpenses } from "../src/app/api/expenses/route";
@@ -126,10 +132,110 @@ describe("Production audit regression on disposable database", () => {
       expect(await db.select().from(accounts).where(eq(accounts.name, "نباید ذخیره شود"))).toHaveLength(0);
     } finally { state.actorId = validActor; }
   });
+  it("sorts and searches contract pages on the server without using hidden amounts for ranking", async () => {
+    const top = randomUUID();
+    await db.insert(studioContracts).values({
+      id: top, contractNumber: "SORT-12345", studioProjectId: a.project.id, projectTypeId: a.projectTypeId,
+      totalAmount: "4000", status: "completed", programDate: new Date("2029-01-02T00:00:00Z"),
+      deliveryCommitmentDate: new Date("2029-01-03T00:00:00Z"),
+    });
+    try {
+      await db.update(studioContracts).set({ totalAmount: "9000" }).where(eq(studioContracts.id, b.id));
+      for (const [page, id] of [[1, top], [2, a.id], [3, b.id]] as const) {
+        vi.mocked(getScopedProjectIds).mockResolvedValueOnce([a.project.projectId!, b.project.projectId!])
+          .mockResolvedValueOnce([a.project.projectId!]);
+        vi.mocked(canAccessPermission).mockResolvedValueOnce(id !== b.id);
+        const response = await readContracts(new NextRequest(`http://localhost/api/atelier/contracts?status=approved&pageSize=1&page=${page}&sort=amount_desc`));
+        expect(response.status).toBe(200);
+        const data = await response.json();
+        expect(data).toMatchObject({ contracts: [{ id }], hasMore: page < 3, total: 3 });
+        if (id === b.id) expect(data.contracts[0].totalAmount).toBeNull();
+      }
+      const matching = await readContracts(new NextRequest("http://localhost/api/atelier/contracts?status=approved&sort=date_asc&search=" + encodeURIComponent("۱۲۳۴۵")));
+      expect((await matching.json()).contracts.map((row: { id: string }) => row.id)).toEqual([top]);
+      const literal = await readContracts(new NextRequest("http://localhost/api/atelier/contracts?status=approved&search=%25"));
+      expect((await literal.json()).contracts).toEqual([]);
+      const invalid = await readContracts(new NextRequest("http://localhost/api/atelier/contracts?sort=bogus"));
+      expect(invalid.status).toBe(400);
+    } finally {
+      await db.delete(studioContracts).where(eq(studioContracts.id, top));
+      await db.update(studioContracts).set({ totalAmount: b.totalAmount }).where(eq(studioContracts.id, b.id));
+    }
+  });
   it("reports more than 300 contracts, including completed statuses, without N+1 hydration", async () => {
     await db.insert(studioContracts).values(Array.from({ length: 300 }, () => ({ contractNumber: `AUDIT-${randomUUID()}`, studioProjectId: a.project.id, projectTypeId: a.projectTypeId, status: "completed", createdAt: range.start, deliveryCommitmentDate: range.end })));
     expect(await listContracts(undefined, state.allowed, true)).toHaveLength(301);
     expect((await getFinalDashboard(state.allowed, false, { range, actor })).overview.contractCount).toBe(301);
     expect(await listContracts(undefined, state.allowed)).toHaveLength(1);
+  });
+  it("retains complete ordering and search through the last page of 10,000 authorized contracts", async () => {
+    const prefix = "AUDIT-DEEP-PAGE-";
+    const contractNumber = (position: number) => prefix + String(position).padStart(5, "0");
+    await db.execute(sql`
+      INSERT INTO studio_contracts (contract_number, studio_project_id, project_type_id, status, program_date, delivery_commitment_date)
+      SELECT ${prefix} || lpad(position::text, 5, '0'), ${a.project.id}::uuid, ${a.projectTypeId}::uuid,
+        CASE WHEN position % 2 = 0 THEN 'completed' ELSE 'in_progress' END,
+        '2040-01-01'::timestamp + position * interval '1 minute', '2040-02-01'::timestamp
+      FROM generate_series(1, 10000) AS position
+    `);
+    await db.insert(studioContracts).values({
+      contractNumber: contractNumber(10001), studioProjectId: b.project.id, projectTypeId: b.projectTypeId,
+      status: "completed", programDate: new Date("2040-03-01T00:00:00Z"),
+      deliveryCommitmentDate: new Date("2040-03-02T00:00:00Z"),
+    });
+    try {
+      const read = async (page: number, search = prefix) => {
+        const response = await readContracts(new NextRequest(
+          `http://localhost/api/atelier/contracts?status=approved&page=${page}&pageSize=200&sort=date_asc&search=${encodeURIComponent(search)}`,
+        ));
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      const started = performance.now();
+      const last = await read(50);
+      const duration = Math.round(performance.now() - started);
+      const first = await read(1);
+      const prior = await read(49);
+      expect(first.contracts[0].contractNumber).toBe(contractNumber(1));
+      expect(prior.contracts.at(-1).contractNumber).toBe(contractNumber(9800));
+      expect(last.contracts.map((row: { contractNumber: string }) => row.contractNumber))
+        .toEqual(Array.from({ length: 200 }, (_, index) => contractNumber(9801 + index)));
+      expect(last).toMatchObject({ hasMore: false, total: 10000 });
+      expect(await read(51)).toMatchObject({ contracts: [], hasMore: false, total: 10000 });
+      expect((await read(1, prefix + "۱۰۰۰۰")).contracts.map((row: { contractNumber: string }) => row.contractNumber))
+        .toEqual([contractNumber(10000)]);
+      console.info(`Synthetic contract page 50: ${duration} ms (10,000 authorized rows)`);
+    } finally {
+      await db.delete(studioContracts).where(sql`strpos(${studioContracts.contractNumber}, ${prefix}) = 1`);
+    }
+  }, 30000);
+  it("counts all authorized contracts in a Tehran calendar month and excludes both adjacent months", async () => {
+    const start = jalaliToGregorian({ year: 1410, month: 1, day: 1 });
+    const end = jalaliToGregorian({ year: 1410, month: 2, day: 1 });
+    const rows = [
+      ...Array.from({ length: 1000 }, (_, index) => ({
+        id: randomUUID(), studioProjectId: a.project.id,
+        programDate: index === 0 ? start : new Date(+end - 1),
+      })),
+      { id: randomUUID(), studioProjectId: a.project.id, programDate: new Date(+start - 1) },
+      { id: randomUUID(), studioProjectId: a.project.id, programDate: end },
+      { id: randomUUID(), studioProjectId: b.project.id, programDate: start },
+    ];
+    await db.insert(studioContracts).values(rows.map(row => ({
+      ...row, contractNumber: `AUDIT-CALENDAR-${row.id}`, projectTypeId: a.projectTypeId!,
+      deliveryCommitmentDate: row.programDate, status: "signed",
+    })));
+    try {
+      const request = (query: string) => new Request(`http://localhost/api/atelier/calendar?${query}`);
+      const response = await readCalendar(request("year=1410&month=1"));
+      expect(response.status).toBe(200);
+      const { calendar } = await response.json() as { calendar: Awaited<ReturnType<typeof getFinalCalendar>> };
+      expect(calendar.days.map(day => day.count).sort((a, b) => a - b)).toEqual([1, 999]);
+      expect(new Set(calendar.days.flatMap(day => day.contracts.map(row => row.id))))
+        .toEqual(new Set(rows.slice(0, 1000).map(row => row.id)));
+      expect((await readCalendar(request("year=1410&month=13"))).status).toBe(400);
+    } finally {
+      await db.delete(studioContracts).where(inArray(studioContracts.id, rows.map(row => row.id)));
+    }
   });
 });

@@ -56,7 +56,7 @@ export async function readAICollection(actor: EmployeeContext, read: { kind: Bus
   }
   if (read.kind === "reservations") {
     const scope = await reservationScope(actor);
-    query = sql`FROM studio_reservations WHERE status <> 'cancelled' ${scope ? sql`AND ${scope}` : sql``} ${dateFilter(sql`reserved_at`)}`;
+    query = sql`FROM studio_reservations WHERE status NOT IN ('cancelled', 'converted') ${scope ? sql`AND ${scope}` : sql``} ${dateFilter(sql`reserved_at`)}`;
     const rows = await db.execute(sql`SELECT title,customer_name,reserved_at,status ${query} ORDER BY reserved_at,id LIMIT ${read.count ? 0 : pageSize} OFFSET ${(page - 1) * pageSize}`);
     return result(query, rows.rows.map(row => [String(row.title), String(row.customer_name), time(row.reserved_at), status(row.status)]));
   }

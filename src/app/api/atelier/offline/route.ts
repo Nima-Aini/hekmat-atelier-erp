@@ -51,7 +51,7 @@ export async function POST(request: Request) {
       }
       chunks.push(part.value);
     }
-    const { result, id, time } = await makeExport(
+    const { result, id, time, coverage } = await makeExport(
       parseExport(JSON.parse(Buffer.concat(chunks).toString("utf8"))),
     );
     return new Response(new Uint8Array(result), {
@@ -60,6 +60,7 @@ export async function POST(request: Request) {
         "Content-Type": "application/octet-stream",
         "Content-Disposition": 'attachment; filename="' + id + '.hekmat"',
         "X-Exported-At": time,
+        ...(coverage ? { "X-Official-Document-Coverage": JSON.stringify(coverage) } : {}),
       },
     });
   } catch (e) {

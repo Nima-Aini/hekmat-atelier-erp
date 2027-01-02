@@ -8,6 +8,7 @@ export const LOCAL_ROUTE_COOKIE = "hekmat_atelier_route_dev";
 export const TENANT_SESSION_SECONDS = 12 * 60 * 60;
 export const EMPLOYEE_LOGIN_PATH = "/api/auth/employee-login";
 export const EMPLOYEE_LOGOUT_PATH = "/api/auth/employee-logout";
+export const MANAGER_PASSWORD_PATH = "/api/auth/manager-password";
 const SESSION_VALUE = /^[A-Za-z0-9._~-]{1,2048}$/;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 

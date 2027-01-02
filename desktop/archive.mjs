@@ -19,6 +19,7 @@ import {
 } from "node:fs/promises";
 import { join, resolve, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
+import { readArchiveScan } from "./archive-scan.mjs";
 
 export async function publish(browser) {
   const root = process.env.HEKMAT_OFFLINE_PDF_ARCHIVE;
@@ -92,17 +93,9 @@ export async function publish(browser) {
     );
     // Keyset cursor across bounded passes. Do not fetch the whole archive into Node.
     const cursor = join(dir, "scan.json");
-    let last = null;
-    try {
-      if (
-        (await realpath(cursor)) !== cursor ||
-        (await stat(cursor)).size > 200
-      )
-        throw Error();
-      last = JSON.parse(await readFile(cursor, "utf8"));
-    } catch (e) {
-      if (e.code !== "ENOENT") throw e;
-    }
+    const scan = readArchiveScan(dir);
+    if (scan.state === "invalid") throw Error("Invalid archive scan marker");
+    const last = scan.cursor ?? null;
     await db.query("SET statement_timeout='5s'");
     const { rows } = await db.query(
       "SELECT id,official_serial serial,encode(sha256(convert_to(official_snapshot::text,'UTF8')),'hex') revision FROM studio_contracts WHERE status='signed' AND approved_at >= $1 AND official_snapshot IS NOT NULL AND official_serial IS NOT NULL AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 100",

@@ -1,7 +1,7 @@
 import { contractCustomerFields, financialCustomerField, isCustomCustomerField, normalizeCustomCustomerValue } from "@/lib/contractCustomerFields";
 import { readOfficialTemplate } from "./officialTemplate";
-import { checkedOfficialInput, checkedOfficialRange, lockedOfficialConfig, prepareOfficialContract, reserveOfficialSerial } from "./officialContract";
-import { normalizeSerial, officialPresentationFields, recordOf } from "@/lib/officialContract";
+import { checkedOfficialInput, checkedOfficialRange, createOfficialRevision, lockedOfficialConfig, prepareOfficialContract, readVerifiedInitialReceipt, reserveOfficialSerial } from "./officialContract";
+import { isIssuedContractStatus, normalizeSerial, officialPresentationFields, recordOf } from "@/lib/officialContract";
 import crypto from "node:crypto";
 import { moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import { saveContractInstallments } from "./financeCenter";
@@ -9,6 +9,7 @@ import { normalizeDailyVisitOptions, resolveDailyVisitItem } from "@/lib/dailyVi
 import {
   and,
   asc,
+  count,
   desc,
   eq,
   gt,
@@ -24,6 +25,7 @@ import {
 import { db } from "@/db";
 import {
   accounts,
+  auditLogs,
   atelierExpenseSources,
   customers,
   employeeProjectAssignments,
@@ -898,6 +900,7 @@ export async function approveContract(
         officialSerial,
         studioProjectId: contract.studioProjectId,
         total: contract.totalAmount,
+        postedDeposit,
       },
       {
         userId: actor.employeeId,
@@ -936,11 +939,17 @@ export async function issueApprovedOfficialContract(actor: EmployeeContext, cont
     if (!customer) throw new ApiError(409, "پروندهٔ مشتری قرارداد یافت نشد.");
     const installments = await tx.select({ amount: studioInstallments.amount, dueDate: studioInstallments.dueDate })
       .from(studioInstallments).where(eq(studioInstallments.contractId, contractId)).orderBy(asc(studioInstallments.position));
+    const [invoice] = await tx.select({ paidAmount: invoices.paidAmount, status: invoices.status }).from(invoices)
+      .where(eq(invoices.id, contract.invoiceId)).for("update").limit(1);
+    if (!invoice || !["issued", "corrected"].includes(invoice.status)) {
+      throw new ApiError(409, "فاکتور فعال قرارداد برای صدور سند یافت نشد.");
+    }
+    const initialReceipt = await readVerifiedInitialReceipt(tx, contract, invoice.paidAmount);
     const snapshot = prepareOfficialContract({
       details: contract.officialDetails, config, customerName: customer.name, customerMobile: customer.mobile,
       customerAddress: contractCustomerFields(config).find(field => field.key === "address")?.print ? customer.address : null, contractDate: contract.contractDate, programDate: contract.programDate,
       venue: contract.executionLocation,
-      amount: contract.totalAmount, paid: contract.depositAmount,
+      amount: contract.totalAmount, paid: initialReceipt,
       plan: metadata.__paymentPlan ? parseContractPlan(metadata.__paymentPlan, contract.totalAmount) : null,
       installments,
     });
@@ -961,7 +970,7 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
     throw new ApiError(403, "اصلاح نسخهٔ رسمی به دسترسی مدیر نیاز دارد.");
   }
   const body = recordOf(input);
-  const note = cleanText(body.reason, "دلیل اصلاح نسخهٔ رسمی", true, 250);
+  const note = cleanText(body.reason, "دلیل اصلاح نسخهٔ رسمی", true, 250) ?? "";
   if (typeof body.revision !== "string" || body.confirmed !== true) {
     throw new ApiError(422, "پیش‌نمایش اصلاح را بررسی و تأیید کنید.");
   }
@@ -985,13 +994,128 @@ export async function correctOfficialPresentation(actor: EmployeeContext, contra
       changed.push(key);
     }
     if (!changed.length) return { serial: contract.officialSerial };
+    const revision = createOfficialRevision({
+      serial: contract.officialSerial!,
+      previousSnapshot: contract.officialSnapshot!,
+      nextSnapshot: snapshot,
+      changedFields: changed,
+      reason: note,
+      previousUpdatedAt: contract.updatedAt.toISOString(),
+    });
     await tx.update(studioContracts).set({ officialSnapshot: snapshot, updatedAt: new Date() })
       .where(eq(studioContracts.id, contractId));
     await logAuditEvent("ATELIER_OFFICIAL_PRESENTATION_CORRECTED", "studio_contract", contractId,
-      { serial: contract.officialSerial, fields: changed, reason: note },
+      revision,
       { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
     return { serial: contract.officialSerial };
   });
+}
+
+async function assertOfficialContractReadAccess(tx: Transaction, actor: EmployeeContext, projectId: string | null) {
+  if (!await canAccessPermission(actor, "studio.contract.view", projectId, tx) ||
+      !await canAccessPermission(actor, "studio.finance.view", projectId, tx)) {
+    throw new ApiError(403, "مشاهدهٔ سند رسمی به مجوز مشاهدهٔ قرارداد و اطلاعات مالی همان پروژه نیاز دارد.");
+  }
+}
+
+export async function getOfficialContractForPrint(actor: EmployeeContext, contractId: string, revisionId?: string) {
+  assertUuid(contractId);
+  if (revisionId) assertUuid(revisionId);
+  return db.transaction(async tx => {
+    const [row] = await tx.select({ id: studioContracts.id, serial: studioContracts.officialSerial, snapshot: studioContracts.officialSnapshot, status: studioContracts.status, projectId: studioProjects.projectId })
+      .from(studioContracts)
+      .innerJoin(studioProjects, eq(studioProjects.id, studioContracts.studioProjectId))
+      .where(eq(studioContracts.id, contractId))
+      .limit(1);
+    if (!row) throw new ApiError(404, "قرارداد یافت نشد.");
+    await assertOfficialContractReadAccess(tx, actor, row.projectId);
+    if (!isIssuedContractStatus(row.status)) {
+      throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
+    }
+    if (!revisionId) {
+      if (!row.serial || !row.snapshot) throw new ApiError(409, "نسخهٔ رسمی صادرشده برای چاپ در دسترس نیست.");
+      return { serial: row.serial, snapshot: row.snapshot, revisionId: null };
+    }
+    const [revision] = await tx.select({ details: auditLogs.details })
+      .from(auditLogs)
+      .where(and(
+        eq(auditLogs.id, revisionId),
+        eq(auditLogs.entityType, "studio_contract"),
+        eq(auditLogs.entityId, contractId),
+        eq(auditLogs.action, "ATELIER_OFFICIAL_PRESENTATION_CORRECTED"),
+      ))
+      .limit(1);
+    const details = recordOf(revision?.details);
+    const selected = recordOf(details.nextSnapshot);
+    if (details.schema !== "atelier-official-revision-v1" || !Object.keys(selected).length) {
+      throw new ApiError(404, "نسخهٔ رسمی انتخاب‌شده یافت نشد.");
+    }
+    const serial = typeof details.serial === "string" && details.serial ? details.serial : row.serial;
+    if (!serial) throw new ApiError(409, "شمارهٔ نسخهٔ رسمی در تاریخچه موجود نیست.");
+    return { serial, snapshot: selected, revisionId };
+  });
+}
+
+export async function listOfficialContractRevisions(actor: EmployeeContext, contractId: string) {
+  assertUuid(contractId);
+  return db.transaction(async tx => {
+    const [row] = await tx.select({ id: studioContracts.id, serial: studioContracts.officialSerial, snapshot: studioContracts.officialSnapshot, status: studioContracts.status, projectId: studioProjects.projectId })
+      .from(studioContracts)
+      .innerJoin(studioProjects, eq(studioProjects.id, studioContracts.studioProjectId))
+      .where(eq(studioContracts.id, contractId))
+      .limit(1);
+    if (!row) throw new ApiError(404, "قرارداد یافت نشد.");
+    await assertOfficialContractReadAccess(tx, actor, row.projectId);
+    const revisions = await tx.select({
+      id: auditLogs.id,
+      createdAt: auditLogs.createdAt,
+      actorEmployeeId: auditLogs.actorEmployeeId,
+      userName: auditLogs.userName,
+      details: auditLogs.details,
+    }).from(auditLogs)
+      .where(and(
+        eq(auditLogs.entityType, "studio_contract"),
+        eq(auditLogs.entityId, contractId),
+        eq(auditLogs.action, "ATELIER_OFFICIAL_PRESENTATION_CORRECTED"),
+      ))
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id));
+    return {
+      contractId: row.id,
+      serial: row.serial,
+      status: row.status,
+      currentSnapshot: row.snapshot,
+      revisions: revisions.map(revision => ({
+        id: revision.id,
+        createdAt: revision.createdAt,
+        actorEmployeeId: revision.actorEmployeeId,
+        userName: revision.userName,
+        details: revision.details,
+      })),
+    };
+  });
+}
+
+export async function listOfficialContractArchive(actor: EmployeeContext, contractId: string) {
+  const history = await listOfficialContractRevisions(actor, contractId);
+  const revisions = history.revisions
+    .filter(revision => recordOf(revision.details).schema === "atelier-official-revision-v1")
+    .map(revision => {
+      const details = recordOf(revision.details);
+      return {
+        revisionId: revision.id,
+        createdAt: revision.createdAt,
+        serial: typeof details.serial === "string" && details.serial ? details.serial : history.serial,
+        snapshot: recordOf(details.nextSnapshot),
+        source: "audit" as const,
+      };
+    });
+  return {
+    contractId: history.contractId,
+    serial: history.serial,
+    status: history.status,
+    current: { revisionId: null, snapshot: history.currentSnapshot, source: "current" as const },
+    revisions,
+  };
 }
 
 export async function changeOfficialContractSerial(actor: EmployeeContext, contractId: string, value: unknown, reason: unknown) {
@@ -1109,27 +1233,65 @@ async function getContractRecords(ids: string[], client: typeof db | Transaction
   });
 }
 
+export type ContractListSort = "date_desc" | "date_asc" | "amount_desc";
+
+export type ContractListFilters = {
+  search?: string;
+  programFrom?: Date;
+  programTo?: Date;
+  sort?: ContractListSort;
+  financeSortProjectIds?: string[] | null;
+  limit?: number;
+  offset?: number;
+};
+
 export async function listContracts(
-  status?: "pending" | "approved",
+  status?: "pending" | "approved" | "active" | "directory",
   allowedCoreProjectIds: string[] | null = null,
   reporting = false,
+  filters: ContractListFilters = {},
 ) {
   const statusCondition =
     status === "pending"
       ? eq(studioContracts.status, CONTRACT_PENDING)
       : status === "approved"
         ? eq(studioContracts.status, CONTRACT_APPROVED)
-        : reporting ? undefined : inArray(studioContracts.status, [
-            CONTRACT_PENDING,
-            CONTRACT_APPROVED,
-          ]);
+        : status === "active"
+          ? inArray(studioContracts.status, [CONTRACT_APPROVED, "in_progress", "completed"])
+          : status === "directory"
+            ? inArray(studioContracts.status, [CONTRACT_PENDING, CONTRACT_APPROVED, "in_progress", "completed"])
+            : reporting ? undefined : inArray(studioContracts.status, [
+              CONTRACT_PENDING,
+              CONTRACT_APPROVED,
+            ]);
   const scopeCondition =
     allowedCoreProjectIds === null
       ? undefined
       : allowedCoreProjectIds.length
         ? inArray(studioProjects.projectId, allowedCoreProjectIds)
         : sql`false`;
-  const query = db
+  const conditions = [statusCondition, scopeCondition];
+  if (filters.programFrom) conditions.push(gte(studioContracts.programDate, filters.programFrom));
+  if (filters.programTo) conditions.push(lt(studioContracts.programDate, filters.programTo));
+  if (filters.search?.trim()) {
+    const normalize = (value: string) => toLatinDigits(value).replace(/[يى]/g, "ی").replace(/ك/g, "ک");
+    const term = normalize(filters.search.trim());
+    const source = "يىك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩";
+    const target = "ییک01234567890123456789";
+    conditions.push(or(...[studioContracts.contractNumber, studioProjects.title, customers.name, customers.mobile, studioProjectTypes.title]
+      .map(column => sql`strpos(lower(translate(${column}, ${source}, ${target})), lower(${term})) > 0`))!);
+  }
+  const dateSort = sql`${studioContracts.programDate} DESC NULLS LAST`;
+  const financeProjectIds = filters.financeSortProjectIds;
+  const amount = financeProjectIds === null ? studioContracts.totalAmount
+    : financeProjectIds?.length
+      ? sql`CASE WHEN ${inArray(studioProjects.projectId, financeProjectIds)} THEN ${studioContracts.totalAmount} END`
+      : sql`NULL::numeric`;
+  const sort = filters.sort === "amount_desc" ? [sql`${amount} DESC NULLS LAST`, dateSort]
+    : filters.sort === "date_asc" ? [asc(studioContracts.programDate)]
+    : filters.sort === "date_desc" ? [dateSort]
+    : [status === "approved" ? asc(studioContracts.programDate) : desc(studioContracts.createdAt)];
+  const match = (client: typeof db | Transaction) => client
     .select({
       id: studioContracts.id,
       status: studioContracts.status,
@@ -1137,32 +1299,39 @@ export async function listContracts(
       programDate: studioContracts.programDate,
     })
     .from(studioContracts)
-    .innerJoin(
-      studioProjects,
-      eq(studioProjects.id, studioContracts.studioProjectId),
-    )
-    .where(and(statusCondition, scopeCondition))
-    .orderBy(
-      status === "approved"
-        ? asc(studioContracts.programDate)
-        : desc(studioContracts.createdAt),
-    );
-  const rows = reporting ? await query : await query.limit(300);
-  const records = await getContractRecords(rows.map((row) => row.id));
-  const byId = new Map(records.map((row) => [row.id, row]));
-  const contracts = rows.flatMap((row) => byId.has(row.id) ? [byId.get(row.id)!] : []);
-  if (status === "approved") {
-    const now = Date.now();
-    contracts.sort((a, b) => {
-      const aTime = a.programDate ? +new Date(a.programDate) : Number.MAX_SAFE_INTEGER;
-      const bTime = b.programDate ? +new Date(b.programDate) : Number.MAX_SAFE_INTEGER;
-      const aFuture = aTime >= now;
-      const bFuture = bTime >= now;
-      if (aFuture !== bFuture) return aFuture ? -1 : 1;
-      return aFuture ? aTime - bTime : bTime - aTime;
-    });
-  }
-  return contracts;
+    .innerJoin(studioProjects, eq(studioProjects.id, studioContracts.studioProjectId))
+    .innerJoin(studioCustomers, eq(studioCustomers.id, studioProjects.studioCustomerId))
+    .innerJoin(customers, eq(customers.id, studioCustomers.customerId))
+    .leftJoin(studioProjectTypes, eq(studioProjectTypes.id, studioContracts.projectTypeId))
+    .where(and(...conditions));
+  const paged = filters.limit !== undefined;
+  const pageSize = paged ? Math.max(1, Math.min(filters.limit || 100, 200)) : 1000000;
+  const offset = paged ? Math.max(0, filters.offset || 0) : 0;
+  const read = async (client: typeof db | Transaction) => {
+    const query = match(client).orderBy(...sort, asc(studioContracts.id));
+    const page = paged ? await query.limit(pageSize).offset(offset) : (await query).slice(0, pageSize);
+    const total = paged
+      ? (await client.select({ total: count() }).from(match(client).as("matching_contracts")))[0].total
+      : page.length;
+    const records = await getContractRecords(page.map((row) => row.id), client);
+    const byId = new Map(records.map((row) => [row.id, row]));
+    const contracts = page.flatMap((row) => byId.has(row.id) ? [byId.get(row.id)!] : []);
+    if (status === "approved" && !filters.sort) {
+      const now = Date.now();
+      contracts.sort((a, b) => {
+        const aTime = a.programDate ? +new Date(a.programDate) : Number.MAX_SAFE_INTEGER;
+        const bTime = b.programDate ? +new Date(b.programDate) : Number.MAX_SAFE_INTEGER;
+        const aFuture = aTime >= now;
+        const bFuture = bTime >= now;
+        if (aFuture !== bFuture) return aFuture ? -1 : 1;
+        return aFuture ? aTime - bTime : bTime - aTime;
+      });
+    }
+    return Object.assign(contracts, { hasMore: paged && offset + page.length < total, pageSize, offset, total });
+  };
+  return paged
+    ? db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" })
+    : read(db);
 }
 
 export async function updateContract(
@@ -1291,22 +1460,47 @@ export async function updateContract(
         .set({ totalContractValue: total.toFixed(2), updatedAt: new Date() })
         .where(eq(studioProjects.id, current.studioProjectId));
     }
-    await tx
-      .update(studioContracts)
-      .set(patch)
-      .where(eq(studioContracts.id, contractId));
-    if (approved && patch.programDate)
-      await tx
-        .update(studioCalendarEvents)
-        .set({
-          startTime: patch.programDate,
-          endTime:
-            patch.programEndDate ||
-            new Date(patch.programDate.getTime() + 4 * 60 * 60 * 1000),
-          location: patch.executionLocation,
-          updatedAt: new Date(),
-        })
-        .where(eq(studioCalendarEvents.contractId, contractId));
+    if (isIssuedContractStatus(current.status) && (
+      patch.programDate !== undefined || patch.programEndDate !== undefined ||
+      patch.executionLocation !== undefined || patch.notes !== undefined
+    )) {
+      const start = current.programDate ?? current.deliveryCommitmentDate;
+      const defaultEnd = new Date(start.getTime() + 4 * 60 * 60 * 1000);
+      const end = current.programEndDate ?? defaultEnd;
+      const nextStart = patch.programDate ?? start;
+      const nextEnd = patch.programEndDate ?? new Date(nextStart.getTime() + (end.getTime() - start.getTime()));
+      if (nextEnd <= nextStart) throw new ApiError(422, "زمان پایان باید پس از زمان شروع برنامه باشد.");
+      const moved = nextStart.getTime() !== start.getTime() || nextEnd.getTime() !== end.getTime();
+      const eventScope = and(eq(studioCalendarEvents.contractId, contractId),
+        eq(studioCalendarEvents.studioProjectId, current.studioProjectId),
+        eq(studioCalendarEvents.eventType, "shooting"), ne(studioCalendarEvents.status, "cancelled"));
+      if (moved) {
+        const events = await tx.select({ personnel: studioCalendarEvents.assignedPersonnelIds })
+          .from(studioCalendarEvents).where(eventScope).for("update");
+        const items = await tx.select({ id: studioContractItems.id }).from(studioContractItems)
+          .where(eq(studioContractItems.contractId, contractId)).for("update");
+        const itemIds = items.map(item => item.id);
+        const [dependencies] = itemIds.length ? await tx.select({
+          present: sql<boolean>`EXISTS (SELECT 1 FROM ${studioPlanningPersonnel} WHERE ${inArray(studioPlanningPersonnel.contractItemId, itemIds)})
+            OR EXISTS (SELECT 1 FROM ${equipmentReservations} WHERE ${inArray(equipmentReservations.contractItemId, itemIds)})
+            OR EXISTS (SELECT 1 FROM ${rentalEquipment} WHERE ${inArray(rentalEquipment.contractItemId, itemIds)})`,
+        }).from(studioContracts).where(eq(studioContracts.id, contractId)) : [];
+        if (dependencies?.present || events.some(event => Array.isArray(event.personnel) && event.personnel.length)) {
+          throw new ApiError(409, "پیش از تغییر زمان، وابستگی‌های برنامه‌ریزی پرسنل، تجهیزات یا اجاره را بررسی کنید.");
+        }
+        if (current.programEndDate && patch.programEndDate === undefined && patch.programDate) patch.programEndDate = nextEnd;
+      }
+      await tx.update(studioCalendarEvents).set({
+        ...(moved ? { startTime: nextStart, endTime: nextEnd } : {}),
+        location: patch.executionLocation, notes: patch.notes, updatedAt: new Date(),
+      }).where(eventScope);
+      if (patch.programDate !== undefined || patch.executionLocation !== undefined) {
+        await tx.update(studioProjects).set({
+          eventDate: patch.programDate ?? undefined, mainLocation: patch.executionLocation, updatedAt: new Date(),
+        }).where(eq(studioProjects.id, current.studioProjectId));
+      }
+    }
+    await tx.update(studioContracts).set(patch).where(eq(studioContracts.id, contractId));
     await logAuditEvent(
       "ATELIER_CONTRACT_UPDATED",
       "studio_contract",
@@ -1378,14 +1572,15 @@ export async function listDailyVisits(
     conditions.push(eq(studioDailyVisits.price, studioDailyVisits.paidAmount));
   if (filters.payment === "due")
     conditions.push(gt(studioDailyVisits.price, studioDailyVisits.paidAmount));
-  const rows = await db
+  const query = db
     .select({ record: studioDailyVisits, coreProjectId: invoices.projectId, invoicePaid: invoices.paidAmount, invoiceBalance: invoices.balanceDue })
     .from(studioDailyVisits)
     .leftJoin(invoices, eq(invoices.id, studioDailyVisits.invoiceId))
     .where(conditions.length ? and(...conditions) : undefined)
-    .orderBy(filters.createdFrom ? desc(studioDailyVisits.createdAt) : desc(studioDailyVisits.visitDate))
-    .limit(filters.limit ?? 300)
-    .offset(filters.offset ?? 0);
+    .orderBy(filters.createdFrom ? desc(studioDailyVisits.createdAt) : desc(studioDailyVisits.visitDate));
+  const rows = filters.limit === undefined
+    ? await query
+    : await query.limit(Math.max(1, filters.limit)).offset(Math.max(0, filters.offset ?? 0));
   const visitIds = rows.map(({ record }) => record.id);
   const invoiceIds = rows.map(({ record }) => record.invoiceId).filter((id): id is string => Boolean(id));
   const assignments = visitIds.length ? await db.select().from(studioDailyVisitPersonnel).where(and(inArray(studioDailyVisitPersonnel.dailyVisitId, visitIds), eq(studioDailyVisitPersonnel.status, "active"))).orderBy(asc(studioDailyVisitPersonnel.createdAt)) : [];
@@ -1500,15 +1695,18 @@ export async function saveDailyVisit(
   actor: EmployeeContext,
   value: SimpleMoneyInput,
   id?: string,
+  client: typeof db | Transaction = db,
 ) {
   if (!await canAccessPermission(actor, "studio.daily_visits.manage")) throw new ApiError(403, "دسترسی مدیریت مراجعات روزانه وجود ندارد.", "PERMISSION_REQUIRED");
   await assertDailyVisitFinancialPermissions(actor, value as Record<string, unknown>, !id);
-  return db.transaction(async (tx) => {
+  const run = async (tx: Transaction) => {
     const key = id ? null : cleanText(value.idempotencyKey, "کلید درخواست", false, 160) || crypto.randomUUID();
     if (key) {
+      if (client === db && key.startsWith("reservation-conversion:")) throw new ApiError(400, "کلید تبدیل رزرو مخصوص عملیات انتقال است.");
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`daily-visit:${key}`}, 0))`);
       const [prior] = await tx.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key)).limit(1);
       if (prior) {
+        if (key.startsWith("reservation-conversion:")) throw new ApiError(409, "این رزرو سابقه مراجعه دارد و نیازمند بررسی است.");
         const personnel = await syncDailyVisitPersonnel(tx, actor, prior, undefined);
         return { ...prior, remainingAmount: Number(prior.price) - Number(prior.paidAmount), ...personnel };
       }
@@ -1576,7 +1774,8 @@ export async function saveDailyVisit(
       remainingAmount: Number(row.price) - Number(row.paidAmount),
       ...personnel,
     };
-  });
+  };
+  return client === db ? db.transaction(run) : run(client as Transaction);
 }
 export async function deleteDailyVisit(actor: EmployeeContext, id: string) {
   assertUuid(id);
@@ -1604,14 +1803,88 @@ export async function deleteDailyVisit(actor: EmployeeContext, id: string) {
   });
 }
 
-export async function listReservations(reporting = false, actor?: EmployeeContext) {
+export type ReservationListFilters = {
+  search?: string;
+  status?: string;
+  from?: Date;
+  to?: Date;
+  scope?: "all" | "mine" | "shared";
+  personnelId?: string;
+  ownerEmployeeId?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export async function listReservations(reporting = false, actor?: EmployeeContext, filters: ReservationListFilters = {}) {
   const { reservationScope } = await import("./reservationAccess");
-  const query = db.select().from(studioReservations).where(await reservationScope(actor)).orderBy(asc(studioReservations.reservedAt));
-  const rows = await (reporting ? query : query.limit(300));
-  if (!rows.length) return [];
-  const managerRows = await db.execute(sql`SELECT reservation_id, personnel_id FROM reservation_managers WHERE reservation_id IN (${sql.join(rows.map(row => sql`${row.id}::uuid`), sql`, `)})`);
-  const assignments = (managerRows as unknown as { rows: { reservation_id: string; personnel_id: string }[] }).rows || [];
-  return rows.map(row => ({ ...row, managerPersonnelIds: assignments.filter(m => m.reservation_id === row.id).map(m => m.personnel_id) }));
+  const conditions = [await reservationScope(actor)];
+  if (filters.status && ["pending", "completed", "cancelled", "converted"].includes(filters.status)) {
+    conditions.push(eq(studioReservations.status, filters.status));
+  } else {
+    conditions.push(ne(studioReservations.status, "converted"));
+  }
+  if (filters.from) conditions.push(gte(studioReservations.reservedAt, filters.from));
+  if (filters.to) conditions.push(lt(studioReservations.reservedAt, filters.to));
+  if (filters.search) {
+    const term = filters.search.trim();
+    if (term) conditions.push(or(
+      ilike(studioReservations.title, `%${term}%`),
+      ilike(studioReservations.customerName, `%${term}%`),
+      sql`translate(${studioReservations.mobile}, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') ILIKE ${`%${toLatinDigits(term)}%`}`,
+    )!);
+  }
+  if (filters.ownerEmployeeId) conditions.push(eq(studioReservations.ownerEmployeeId, filters.ownerEmployeeId));
+  if (filters.scope === "mine" && actor) conditions.push(eq(studioReservations.ownerEmployeeId, actor.employeeId));
+  if (filters.scope === "shared" && actor) conditions.push(ne(studioReservations.ownerEmployeeId, actor.employeeId));
+  if (filters.personnelId) {
+    conditions.push(or(
+      eq(studioReservations.assignedPersonnelId, filters.personnelId),
+      sql`${studioReservations.sharedPersonnelIds} @> ${JSON.stringify([filters.personnelId])}::jsonb`,
+      sql`exists (select 1 from reservation_managers m where m.reservation_id=${studioReservations.id} and m.personnel_id=${filters.personnelId}::uuid)`,
+    )!);
+  }
+  const pageSize = reporting ? 512 : Math.max(1, Math.min(filters.limit ?? 100, 200));
+  const offset = reporting ? 0 : Math.max(0, filters.offset ?? 0);
+  const where = and(...conditions);
+  const read = async (client: typeof db | Transaction) => {
+    const query = (cursorId?: string) => client.select().from(studioReservations)
+      .where(and(where, cursorId
+        ? sql`(${studioReservations.reservedAt}, ${studioReservations.id}) >
+          (SELECT reserved_at, id FROM studio_reservations WHERE id = ${cursorId}::uuid)`
+        : undefined))
+      .orderBy(asc(studioReservations.reservedAt), asc(studioReservations.id));
+    const withManagers = async (page: (typeof studioReservations.$inferSelect)[]) => {
+      if (!page.length) return [];
+      const { rows: assignments } = await client.execute<{ reservation_id: string; personnel_id: string }>(
+        sql`SELECT reservation_id, personnel_id FROM reservation_managers WHERE reservation_id IN (${sql.join(page.map(row => sql`${row.id}::uuid`), sql`, `)})`,
+      );
+      const managers = new Map<string, string[]>();
+      for (const assignment of assignments) {
+        const ids = managers.get(assignment.reservation_id);
+        if (ids) ids.push(assignment.personnel_id);
+        else managers.set(assignment.reservation_id, [assignment.personnel_id]);
+      }
+      return page.map(row => ({ ...row, managerPersonnelIds: managers.get(row.id) ?? [] }));
+    };
+    if (reporting) {
+      const result: Awaited<ReturnType<typeof withManagers>> = [];
+      let cursorId: string | undefined;
+      while (true) {
+        const page = await query(cursorId).limit(pageSize);
+        result.push(...await withManagers(page));
+        if (page.length < pageSize) break;
+        cursorId = page.at(-1)!.id;
+      }
+      return Object.assign(result, { hasMore: false, pageSize, offset, total: result.length });
+    }
+
+    const rows = await query().limit(pageSize + 1).offset(offset);
+    const [count] = await client.select({ total: sql<number>`count(*)::int` })
+      .from(studioReservations).where(where);
+    const result = await withManagers(rows.slice(0, pageSize));
+    return Object.assign(result, { hasMore: rows.length > pageSize, pageSize, offset, total: count.total });
+  };
+  return db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 export async function assertReservationTimeSlot(date: Date, client: typeof db | Transaction = db, excludeId?: string, until?: Date | null, strict = true) {
   if (until && (until <= date || +until - +date > 86400000)) throw new ApiError(422, "پایان رزرو باید بعد از شروع و در بازهٔ حداکثر ۲۴ ساعت باشد.");
@@ -1619,7 +1892,7 @@ export async function assertReservationTimeSlot(date: Date, client: typeof db | 
   const overlap = or(gt(studioReservations.reservedUntil, date),
     strict || until ? and(sql`${studioReservations.reservedUntil} IS NULL`, gte(studioReservations.reservedAt, date)) : undefined);
   const [existing] = await client.select({ id: studioReservations.id }).from(studioReservations)
-    .where(and(start, overlap, sql`${studioReservations.status} <> 'cancelled'`, excludeId ? ne(studioReservations.id, excludeId) : undefined)).limit(1);
+    .where(and(start, overlap, sql`${studioReservations.status} NOT IN ('cancelled', 'converted')`, excludeId ? ne(studioReservations.id, excludeId) : undefined)).limit(1);
   if (existing) throw new ApiError(409, "برای این تاریخ و ساعت رزرو فعال ثبت شده است. ساعت دیگری انتخاب کنید.", "AI_RESERVATION_TIME_CONFLICT");
 }
 
@@ -1671,9 +1944,9 @@ export async function saveReservation(
     if (id) {
       assertUuid(id);
       const [existing] = await tx.select().from(studioReservations).where(and(eq(studioReservations.id, id), await (await import("./reservationAccess")).reservationScope(actor))).for("update").limit(1);
-      if (!existing || existing.status === "cancelled") throw new ApiError(404, "رزرو یافت نشد.");
+      if (!existing || ["cancelled", "converted"].includes(existing.status)) throw new ApiError(404, "رزرو یافت نشد.");
       if (value.expectedRevision !== undefined && value.expectedRevision !== existing.updatedAt.toISOString()) throw new ApiError(409, "رزرو پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه بگیرید.", "AI_RECORD_REVISION_CHANGED");
-      await (await import("./reservationAccess")).assertReservationManage(actor, id);
+      await (await import("./reservationAccess")).assertReservationManage(actor, id, tx);
       if (requestedDuration === null && existing.reservedUntil) reservedUntil = new Date(+vals.reservedAt + (+existing.reservedUntil - +existing.reservedAt));
       if (requestedPersonnel === undefined) personnelId = existing.assignedPersonnelId && existing.reservedUntil ? existing.assignedPersonnelId : null;
       if (newEquipment === undefined) equipmentIds = (await tx.select({ id: equipmentReservations.equipmentId }).from(equipmentReservations).where(eq(equipmentReservations.studioReservationId,id))).map(row => row.id);
@@ -1738,7 +2011,7 @@ async function hardDeleteReservation(actor: EmployeeContext, id: string, action:
   await (await import("./reservationAccess")).assertReservationAccess(actor, id);
   return db.transaction(async (tx) => {
     const [current] = await tx.select().from(studioReservations).where(and(eq(studioReservations.id, id), await (await import("./reservationAccess")).reservationScope(actor))).for("update").limit(1);
-    if (!current) throw new ApiError(404, "رزرو یافت نشد.");
+    if (!current || current.status === "converted") throw new ApiError(404, "رزرو یافت نشد.");
     await logAuditEvent(
       action,
       "studio_reservation",
@@ -1763,26 +2036,72 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
   assertUuid(id);
   if (!await canAccessPermission(actor, "studio.reservations.edit")) throw new ApiError(403, "دسترسی ویرایش رزرو وجود ندارد.", "PERMISSION_REQUIRED");
   if (!await canAccessPermission(actor, "studio.daily_visits.manage")) throw new ApiError(403, "دسترسی مدیریت مراجعات روزانه وجود ندارد.", "PERMISSION_REQUIRED");
-  const [reservation] = await db.select().from(studioReservations).where(eq(studioReservations.id, id)).limit(1);
-  if (!reservation) {
-    const converted = (await listDailyVisits()).find(
-      (visit) => visit.idempotencyKey === `reservation-conversion:${id}`,
+  const { reservationScope } = await import("./reservationAccess");
+  if (!await canAccessPermission(actor, "studio.reservations.delete")) throw new ApiError(403, "حذف رزرو مجاز نیست.");
+  await assertDailyVisitFinancialPermissions(actor, value as Record<string, unknown>, true);
+  const key = `reservation-conversion:${id}`;
+  return db.transaction(async (tx) => {
+    const [reservation] = await tx.select().from(studioReservations)
+      .where(and(eq(studioReservations.id, id), await reservationScope(actor))).for("update").limit(1);
+    if (!reservation) {
+      const [converted] = await tx.select().from(studioDailyVisits)
+        .where(and(eq(studioDailyVisits.idempotencyKey, key),
+          actor.permissions.has("*") ? undefined : and(
+            eq(studioDailyVisits.createdById, actor.employeeId),
+            sql`exists (select 1 from audit_logs a where a.entity_id=${id}::uuid and a.entity_type='studio_reservation'
+              and a.action='RESERVATION_CONVERTED_TO_DAILY_VISIT' and a.actor_employee_id=${actor.employeeId}::uuid
+              and a.details->>'dailyVisitId'=${studioDailyVisits.id}::text
+              and a.details->'before'->>'ownerEmployeeId'=${actor.employeeId})`,
+          ))).limit(1);
+      if (converted) return { ...converted, remainingAmount: Number(converted.price) - Number(converted.paidAmount) };
+      throw new ApiError(404, "رزرو یافت نشد.");
+    }
+    if (!actor.permissions.has("*")) {
+      if (reservation.ownerEmployeeId !== actor.employeeId) throw new ApiError(403, "دسترسی حذف رزرو وجود ندارد.");
+      await (await import("./reservationAccess")).assertReservationManage(actor, id, tx);
+    }
+    const [existingVisit] = await tx.select().from(studioDailyVisits)
+      .where(eq(studioDailyVisits.idempotencyKey, key)).limit(1);
+    if (reservation.status === "converted" && existingVisit && reservation.convertedVisitId === existingVisit.id) {
+      return { ...existingVisit, remainingAmount: Number(existingVisit.price) - Number(existingVisit.paidAmount) };
+    }
+    if (existingVisit || reservation.status === "converted" || reservation.convertedVisitId) {
+      throw new ApiError(409, "پیوند مراجعهٔ قبلی با رزرو نیاز به بررسی دارد.", "RESERVATION_CONVERSION_REQUIRES_RECONCILIATION");
+    }
+    const [existingInvoice] = await tx.select({ id: invoices.id }).from(invoices)
+      .where(eq(invoices.requestKey, "atelier-daily_visit:" + key)).limit(1);
+    if (existingInvoice) throw new ApiError(409, "برای این تبدیل قبلاً سند مالی ثبت شده است و نیاز به بررسی دارد.");
+    const visit = await saveDailyVisit(actor, {
+      ...value,
+      title: value.title ?? reservation.title,
+      date: value.date ?? reservation.reservedAt,
+      customerName: value.customerName ?? reservation.customerName,
+      mobile: value.mobile ?? reservation.mobile,
+      notes: value.notes ?? reservation.notes,
+      idempotencyKey: key,
+    }, undefined, tx);
+    // A stale or reassigned mobile must never move an existing link to another debtor.
+    // The visit and its financial entries are still inside this transaction.
+    if (reservation.customerId && visit.customerId !== reservation.customerId) {
+      throw new ApiError(409, "شماره تماس با مشتری متصل به رزرو مطابقت ندارد. پرونده را بررسی کنید.", "RESERVATION_CUSTOMER_CHANGED");
+    }
+    await logAuditEvent(
+      "RESERVATION_CONVERTED_TO_DAILY_VISIT",
+      "studio_reservation",
+      id,
+      { before: reservation, dailyVisitId: visit.id, atomic: true },
+      { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName },
+      tx,
     );
-    if (converted) return converted;
-    throw new ApiError(404, "رزرو یافت نشد.");
-  }
-  await (await import("./reservationAccess")).assertReservationAccess(actor, id);
-  const visit = await saveDailyVisit(actor, {
-    ...value,
-    title: value.title ?? reservation.title,
-    date: value.date ?? reservation.reservedAt,
-    customerName: value.customerName ?? reservation.customerName,
-    mobile: value.mobile ?? reservation.mobile,
-    notes: value.notes ?? reservation.notes,
-    idempotencyKey: `reservation-conversion:${id}`,
+    const convertedAt = new Date();
+    await tx.update(studioReservations).set({
+      status: "converted", convertedVisitId: visit.id, completedAt: convertedAt,
+      completedById: actor.employeeId, updatedAt: convertedAt,
+    }).where(eq(studioReservations.id, id));
+    await tx.update(equipmentReservations).set({ status: "cancelled", updatedAt: convertedAt })
+      .where(and(eq(equipmentReservations.studioReservationId, id), eq(equipmentReservations.status, "reserved")));
+    return visit;
   });
-  await hardDeleteReservation(actor, id, "RESERVATION_CONVERTED_TO_DAILY_VISIT");
-  return visit;
 }
 
 async function approvedItem(tx: Transaction, itemId: string) {

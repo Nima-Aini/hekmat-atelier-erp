@@ -85,7 +85,7 @@ export async function readManagementReport(actor: EmployeeContext, read: Managem
   const [calendar, reservations] = await Promise.all([
     getFinalCalendar(null, []),
     db.execute(sql`SELECT to_char(reserved_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Tehran','YYYY-MM-DD') AS day,
-      count(*)::int AS count FROM studio_reservations WHERE status!='cancelled'
+      count(*)::int AS count FROM studio_reservations WHERE status NOT IN ('cancelled', 'converted')
       AND reserved_at BETWEEN (${from}::timestamptz AT TIME ZONE 'UTC') AND (${to}::timestamptz AT TIME ZONE 'UTC') GROUP BY day`),
   ]);
   const dates = new Map<string, { bookings: number; contracts: number }>();

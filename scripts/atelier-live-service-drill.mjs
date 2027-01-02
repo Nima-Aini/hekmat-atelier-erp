@@ -53,6 +53,15 @@ async function waitFor(status, ids) {
   }
   assert.fail("Timed out waiting for " + status);
 }
+async function checkPlatformGemini() {
+  if (staging) return;
+  const current = await jobs();
+  for (const id of ids) {
+    const job = current.find(row => row.id === id);
+    assert.equal(job?.gemini, "unverified", "Expected a configured runtime before any Gemini request");
+  }
+}
+
 function checkGemini() {
   if (!staging) execFileSync("sudo", [process.execPath, "scripts/atelier-gemini-check.mjs", "--runtimes"], {stdio:"inherit"});
 }
@@ -71,6 +80,7 @@ for (const id of ids) {
 }
 await waitFor("ACTIVE", ids);
 checkGemini();
+await checkPlatformGemini();
 const login = (id, password) => request("/api/auth/employee-login", "POST", { username: id, password });
 const alpha = signedCookie(await login("drill-alpha:manager", password), "__Host-hekmat_atelier_route");
 const beta = signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route");
@@ -104,8 +114,23 @@ if (!staging) {
   const { contract } = await success(await request(contractPath, "POST", {
     idempotencyKey: randomBytes(16).toString("hex"), projectTypeId, customerName: "مشتری آزمایشی مستقل", mobile: "09000000277",
     contractDate: "2035-06-01T10:00:00Z", programDate: "2035-06-20T08:30:00Z",
-    executionLocation: "تالار نمونه", items: [{ title: "عکاسی", unitPrice: 10000000 }],
+    executionLocation: "تالار نمونه", items: [{ title: "عکاسی", notes: "افزوده‌شده از نقره‌ای", unitPrice: 10000000 }],
   }, alpha), "Create draft in independent atelier");
+  const phonesPath = "/api/atelier/customers/phones";
+  const filters = { phone:"۰۹۰۰۰۰۰۰۲۷۷", category:"draft", service:"عکاسی", pack:"نقره‌ای", basis:"event",
+    period:"custom", from:"1414/01/01", to:"1414/12/29" };
+  const preview = await success(await request(phonesPath, "POST", {action:"preview",filters}, alpha), "Preview scoped phones");
+  assert.equal(preview.counts.exported, 1);
+  const download = {action:"download",filters,revision:preview.revision};
+  const text = await request(phonesPath,"POST",download,alpha);
+  assert.equal(text.status, 200);
+  assert.equal(await text.text(), "09000000277");
+  for (const outsider of [legacy,beta]) {
+    const other = await success(await request(phonesPath,"POST",{action:"preview",filters},outsider), "Independent phone preview");
+    assert.equal(other.counts.customers, 0);
+    assert.equal((await request(phonesPath,"POST",download,outsider)).status,409);
+  }
+  console.log("Verified isolated customer exports, combined event and service filters, and denied cross-workspace download.");
   const printPath = contractPath + "/" + contract.id + "/official";
   assert.equal((await request(printPath, "GET", undefined, alpha)).status, 409);
   for (const outsider of [legacy, beta]) {
@@ -150,7 +175,7 @@ if (!staging) {
   execFileSync("sudo",["tee","/etc/hekmat/root.pem"],{input:pair.publicKey.export({format:"pem",type:"spki"}),stdio:["pipe","ignore","ignore"]});
   sudo("chmod","644","/etc/hekmat/root.pem");
   const enroll=(id,cert)=>request(base,"PATCH",{id,action:"offline",cert},platform);
-  const prints=[];
+  const prints=[], scanDirectories=[];
   let other;
   for(const id of ids){
     const info=await success(await enroll(id),"Enrollment request");
@@ -166,9 +191,22 @@ if (!staging) {
     const slot=ids.indexOf(id)+1;
     const d="/var/lib/hekmat-atelier-slot-"+slot+"/"+id+"/issued/ws-"+id;
     sudo("install","-d","-m700","-o","hekmat-at-s"+slot,d);
+    scanDirectories.push(d);
+  }
+  const receipts=ids.map((id,index)=>"/var/backups/hekmat-manager/verified-v2/"+id+"-"+prints[index]);
+  assert.throws(()=>sudo(process.execPath,"desktop/ops/fleet.mjs","backup"));
+  for(const receiptPath of receipts) sudo("test","!","-e",receiptPath);
+  for(const d of scanDirectories){
+    execFileSync("sudo",["tee",d+"/scan.json"],{input:"{}",stdio:["pipe","ignore","ignore"]});
+  }
+  assert.throws(()=>sudo(process.execPath,"desktop/ops/fleet.mjs","backup"));
+  for(const receiptPath of receipts) sudo("test","!","-e",receiptPath);
+
+  for(const d of scanDirectories){
     execFileSync("sudo",["tee",d+"/scan.json"],{input:"null",stdio:["pipe","ignore","ignore"]});
   }
   sudo(process.execPath,"desktop/ops/fleet.mjs","backup");
+  for(const receiptPath of receipts) sudo("test","-s",receiptPath);
   sudo("touch","/etc/hekmat/managers.enabled");
   await sleep(10000);
   await waitFor("ACTIVE",ids);
@@ -200,7 +238,16 @@ if (!staging) {
     assert.equal(pkg.status,200);
     const bytes=Buffer.from(await pkg.arrayBuffer());
     assert.equal(bytes.subarray(9,1+bytes[0]-108).toString(),"ws-"+id);
+    const recordsOnly=await request(api,"POST",{
+      modules:["customers","contracts","finance"],password,pdfs:false,structured:true,
+    },cookies[index]);
+    assert.equal(recordsOnly.status,200,"Document unavailability must preserve the records package");
+    const coverage=JSON.parse(recordsOnly.headers.get("X-Official-Document-Coverage"));
+    assert.equal(coverage.included,0);
+    const recordsBytes=Buffer.from(await recordsOnly.arrayBuffer());
+    assert.equal(recordsBytes.subarray(9,1+recordsBytes[0]-108).toString(),"ws-"+id);
     const sec=signedCookie(await login(id+":secretary-"+id,password),"__Host-hekmat_atelier_route");
+    assert.equal((await request("/api/atelier/customers/phones","POST",{action:"preview",filters:{}},sec)).status,403);
     assert.equal((await request(url,"GET",undefined,sec)).status,404);
     assert.equal((await request(api,"POST",payload,sec)).status,403);
     assert.equal((await request(api,"GET",undefined,platform)).status,403);
@@ -246,6 +293,7 @@ const systemctl = (args, stdio = "ignore") => execFileSync(staging ? "systemctl"
 systemctl(["restart", "hekmat-atelier-operator.service", "hekmat-atelier-runtime@2.service"]);
 await waitFor("ACTIVE", ids);
 checkGemini();
+await checkPlatformGemini();
 assert.equal((await login("drill-beta:manager", password)).status, 200);
 assert.equal((await login("drill-alpha:manager-renamed", patch.password)).status, 200);
 if (staging) {
@@ -264,6 +312,73 @@ if (staging) {
   systemctl(["show", "hekmat-atelier-runtime@1.service", "hekmat-atelier-runtime@2.service", "-p", "CPUUsageNSec", "-p", "MemoryCurrent"], "inherit");
 }
 if (!staging) {
+  const geminiFixture = (...args) => execFileSync("sudo", [
+    process.execPath, "scripts/atelier-gemini-check.mjs", ...args,
+  ], { stdio: "ignore" });
+  const restartTenantRuntimes = () => systemctl(["restart", "hekmat-atelier-runtime@1.service", "hekmat-atelier-runtime@2.service"]);
+  const awaitCredentials = async (...mode) => {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      try { geminiFixture("--runtimes", ...mode); return; }
+      catch { await sleep(1000); }
+    }
+    throw new Error("Tenant processes did not receive the expected fixture credential.");
+  };
+  geminiFixture("--rotate-fixture");
+  try {
+    restartTenantRuntimes();
+    await waitFor("ACTIVE", ids);
+    await awaitCredentials("--rotated-fixture");
+  } finally {
+    geminiFixture("--restore-fixture");
+    restartTenantRuntimes();
+  }
+  await waitFor("ACTIVE", ids);
+  await awaitCredentials();
+  await checkPlatformGemini();
+  console.log("Both tenant runtimes received the rotated and restored synthetic credentials.");
+
+  const username = "drill-alpha:manager-renamed";
+  const oldAlpha = signedCookie(await login(username, patch.password), "__Host-hekmat_atelier_route");
+  const oldAlphaSecond = signedCookie(await login(username, patch.password), "__Host-hekmat_atelier_route");
+  const liveBeta = signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route");
+  const selfServicePassword = randomBytes(22).toString("hex");
+  const passwordResponse = await request("/api/auth/manager-password", "POST", {
+    currentPassword: patch.password, newPassword: selfServicePassword, confirmation: selfServicePassword,
+  }, oldAlpha);
+  assert.equal(passwordResponse.status, 200, "Synthetic routed password change");
+  assert(passwordResponse.headers.getSetCookie().some(value => value.startsWith("__Host-hekmat_atelier_route=;")));
+  const self = "/api/auth/employee-me";
+  assert.equal((await request(self, "GET", undefined, oldAlphaSecond)).status, 401);
+  assert.equal((await request(self, "GET", undefined, liveBeta)).status, 200);
+  systemctl(["restart", "hekmat-atelier-runtime@1.service"]);
+  await waitFor("ACTIVE", ids);
+  let alphaReady = false;
+  for (let attempt = 0; attempt < 30 && !alphaReady; attempt++) {
+    alphaReady = (await request("/api/health", "GET", undefined, oldAlpha)).ok;
+    if (!alphaReady) await sleep(1000);
+  }
+  assert(alphaReady, "Synthetic alpha service did not become ready after restart.");
+  assert.equal((await login(username, patch.password)).status, 401);
+  assert.equal((await login(username, selfServicePassword)).status, 200);
+  assert.equal((await request(self, "GET", undefined, oldAlpha)).status, 401);
+  assert.equal((await request(self, "GET", undefined, liveBeta)).status, 200);
+
+  const attemptWindowStart = performance.now();
+  const concurrentFailures = await Promise.all(Array.from({ length: 5 }, async () => {
+    const start = performance.now();
+    const response = await login(username, "synthetic-incorrect-password");
+    return { status: response.status, durationMs: Math.round(performance.now() - start) };
+  }));
+  const attemptWindowMs = Math.round(performance.now() - attemptWindowStart);
+  assert(concurrentFailures.every(attempt => attempt.status === 401), "All five fixture attempts must fail authentication.");
+  assert.equal((await login(username, selfServicePassword)).status, 429, "Parallel failures must still count toward the limit.");
+  assert.equal((await request(self, "GET", undefined, liveBeta)).status, 200);
+  console.log("ATELIER_PARALLEL_AUTH_RESOURCE", JSON.stringify({
+    attempts: concurrentFailures.length,
+    wallMs: attemptWindowMs,
+    responseMs: concurrentFailures.map(attempt => attempt.durationMs),
+  }));
+
   systemctl(["stop", "hekmat-atelier-operator.socket", "hekmat-atelier-operator.service"]);
   try {
     assert.equal((await request("/platform")).status, 200);

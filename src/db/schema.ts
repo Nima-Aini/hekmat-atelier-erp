@@ -1029,7 +1029,11 @@ export const studioContracts = pgTable("studio_contracts", {
   approvedById: uuid("approved_by_id").references(() => employees.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-}, (t) => [uniqueIndex("uq_studio_contracts_invoice").on(t.invoiceId), uniqueIndex("uq_studio_contracts_idempotency").on(t.idempotencyKey)]);
+}, (t) => [
+  uniqueIndex("uq_studio_contracts_invoice").on(t.invoiceId),
+  uniqueIndex("uq_studio_contracts_idempotency").on(t.idempotencyKey),
+  index("idx_studio_contracts_status_program_id").on(t.status, t.programDate, t.id),
+]);
 
 export const studioContractItems = pgTable("studio_contract_items", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -1304,12 +1308,17 @@ export const studioReservations = pgTable("studio_reservations", {
   financialStatus: text("financial_status").default("draft").notNull(),
   notes: text("notes"),
   status: text("status").default("pending").notNull(),
+  convertedVisitId: uuid("converted_visit_id").references(() => studioDailyVisits.id, { onDelete: "restrict" }),
   completedAt: timestamp("completed_at"),
   completedById: uuid("completed_by_id").references(() => employees.id, { onDelete: "set null" }),
   createdById: uuid("created_by_id").references(() => employees.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-}, (t) => [index("idx_studio_reservations_date_status").on(t.reservedAt, t.status)]);
+}, (t) => [
+  index("idx_studio_reservations_date_status").on(t.reservedAt, t.status),
+  uniqueIndex("uq_studio_reservations_converted_visit").on(t.convertedVisitId).where(sql`${t.convertedVisitId} IS NOT NULL`),
+  index("idx_studio_reservations_time_id").on(t.reservedAt, t.id),
+]);
 
 // 16.12. Studio Tasks
 export const studioCustomerTasks = pgTable("studio_customer_tasks", {

@@ -10,7 +10,7 @@ import { freemem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { provisionRestoreDestination } from "./atelier-restore-destination";
-import { liveWorkspaceId, readControlBody, type LiveAtelier, type LiveStatus } from "../src/lib/atelierLiveProvision";
+import { liveWorkspaceId, readControlBody, runtimeGeminiState, type LiveAtelier, type LiveStatus, type RuntimeGeminiState } from "../src/lib/atelierLiveProvision";
 import { assertPrivateDirectory, checkedOperatorUrl, readPrivateManifest } from "../src/lib/atelierProvisioning";
 import { parseQueuedAtelier } from "../src/lib/atelierProvisionQueue";
 import { parseAccountPatch, parseInitialAdmin, PlatformError, UUID, type PlatformConfig } from "../src/lib/platformAccounts";
@@ -28,6 +28,7 @@ const jobs = new Map<string, Job>();
 const locks = new Set<string>();
 const desktop = new Map<string,Pick<LiveAtelier,"desktop"|"approval"|"offlineAllowed"|"offlineReason">>();
 const running = new Set<string>();
+const geminiByWorkspace = new Map<string, RuntimeGeminiState>();
 const checked = new Map<string,number>();
 async function prepareDesktop(job:Job,cert?:string,request=false){
   const dir=join(state,"instances",job.id,"offline");
@@ -91,6 +92,9 @@ async function save(job: Job, status: LiveStatus, error?: string) {
 }
 
 async function releaseSlot(slot: Slot) {
+  for (const job of jobs.values()) {
+    if (job.slot === slot) geminiByWorkspace.delete(job.id);
+  }
   await rm(grantPath(slot),{force:true});
   await unlink(slotSpec(slot)).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
@@ -110,6 +114,7 @@ function updateRoutes() {
 
 function view({ id, label, status, error }: Job): LiveAtelier {
   return { id, label, status, ...(error ? { error } : {}),
+    ...(["STARTING", "VERIFYING", "ACTIVE"].includes(status) ? { gemini: geminiByWorkspace.get(id) ?? "runtime_unavailable" } : {}),
     ...(status==="ACTIVE"?desktop.get(id)??{desktop:"preparing" as const}:{desktop:status==="FAILED"?"review" as const:status==="SUSPENDED"?"off" as const:"preparing" as const}) };
 }
 
@@ -129,11 +134,13 @@ async function configuration(job: Job): Promise<PlatformConfig> {
 }
 
 async function checkReady(job: Job) {
+  geminiByWorkspace.delete(job.id);
   try {
     const origin = "http://127.0.0.1:" + port(job.slot);
     const options = { signal: AbortSignal.timeout(2000), redirect: "error" as const };
-    const identity = await fetch(origin + "/api/internal/workspace-identity", options);
+    const identity = await fetch(origin + "/api/internal/workspace-identity", { ...options, headers: { "x-hekmat-health": "gemini" } });
     if (!identity.ok || !identity.headers.get("content-type")?.startsWith("text/plain") || await identity.text() !== job.id) return false;
+    geminiByWorkspace.set(job.id, runtimeGeminiState(identity.headers.get("x-hekmat-gemini")));
     if(identity.headers.get("x-hekmat-desktop")==="ready")running.add(job.id);else running.delete(job.id);
     const ready = await fetch(origin + "/api/readiness", options);
     const health = await ready.json();

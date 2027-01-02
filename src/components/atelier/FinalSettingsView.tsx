@@ -23,7 +23,9 @@ import { normalizeSerial, persianDigits } from "@/lib/officialContract";
 import { officialPageUploadLimit, readOfficialResponse, type OfficialPage, type OfficialReadiness } from "@/lib/officialReadiness";
 
 import { AppearanceSettings } from "./AppearanceSettings";
+import { ManagerPasswordSettings } from "./ManagerPasswordSettings";
 
+const ACCOUNT_SECURITY = "امنیت حساب کاربری";
 const TABS = [
   "ظاهر و رنگ‌بندی",
   "اطلاعات آتلیه",
@@ -61,6 +63,7 @@ export function FinalSettingsView() {
     [expenseCategories, setExpenseCategories] = useState<any[]>([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
+    [canChangeManagerPassword, setCanChangeManagerPassword] = useState(false),
     [saving, setSaving] = useState(false),
     [officialSaveState,setOfficialSaveState] = useState({revision:0,ok:false,text:""}),
     [system, setSystem] = useState<"status" | "backup" | "audit">("status");
@@ -76,6 +79,7 @@ export function FinalSettingsView() {
         setCatalog(data.catalog || []);
         setDailyVisitTitles(data.dailyVisitTitles || []);
         setExpenseCategories(data.expenseCategories || []);
+        setCanChangeManagerPassword(data.canChangeManagerPassword === true);
         setError("");
       })
       .catch((reason) => setError(reason.message))
@@ -119,7 +123,7 @@ export function FinalSettingsView() {
           <p className="atelier-kicker">تنظیمات اختصاصی حکمت آتلیه</p>
           <h1 className="mt-1 text-2xl font-black">تنظیمات</h1>
         </div>
-        {!['ظاهر و رنگ‌بندی','نوع پروژه','آیتم‌ها','پکیج‌ها','عناوین مراجعات روزانه','مدیریت سیستم'].includes(tab) && (
+        {!['ظاهر و رنگ‌بندی','نوع پروژه','آیتم‌ها','پکیج‌ها','عناوین مراجعات روزانه','مدیریت سیستم',ACCOUNT_SECURITY].includes(tab) && (
           <button
             onClick={() => void save()}
             disabled={saving}
@@ -131,7 +135,7 @@ export function FinalSettingsView() {
         )}
       </div>
       <div className="flex gap-2 overflow-x-auto pb-1">
-        {TABS.map((item) => (
+        {(canChangeManagerPassword ? [...TABS, ACCOUNT_SECURITY] : TABS).map((item) => (
           <button
             key={item}
             onClick={() => setTab(item)}
@@ -143,6 +147,7 @@ export function FinalSettingsView() {
       </div>
       <section className="atelier-panel p-4 sm:p-6">
         {tab === "ظاهر و رنگ‌بندی" && <AppearanceSettings />}
+        {tab === ACCOUNT_SECURITY && canChangeManagerPassword && <ManagerPasswordSettings />}
         {tab === "اطلاعات آتلیه" && (
           <Grid>
             <Text
@@ -835,7 +840,12 @@ function NumberField({
 function ContractCustomerFieldsSettings({value, set, save, saving}: {
   value?: ContractCustomerField[]; set: (fields: ContractCustomerField[]) => void; save: () => Promise<void>; saving: boolean;
 }) {
-  const fields = value ?? contractCustomerFields({});
+  const fields = (() => {
+    // Preserve uncommitted labels and option separators during typing.
+    if (value && !(value[0]?.label === "تلفن دوم" && value.every(field => field.visible))) return value;
+    try { return contractCustomerFields({ contract: { customerFields: value } }); }
+    catch { return value ?? contractCustomerFields({}); }
+  })();
   const [preview, setPreview] = useState(false);
   const edit = (index: number, patch: Partial<ContractCustomerField>) =>
     set(fields.map((field, position) => position === index ? {...field, ...patch} : field));
@@ -845,7 +855,8 @@ function ContractCustomerFieldsSettings({value, set, save, saving}: {
     set(next);
   };
   return <details className="atelier-panel space-y-3 p-4 sm:col-span-2">
-    <summary className="cursor-pointer font-semibold">فیلدهای اطلاعات مشتری</summary>
+    <summary className="cursor-pointer font-semibold">مدیریت فیلدهای پرونده مشتری</summary>
+    <p className="text-xs">نام مشتری و شماره تماس اول همیشه الزامی هستند. تغییر نمایش فیلدها داده‌های قبلی را حذف نمی‌کند.</p>
     {fields.map((field, index) => {
       const custom = isCustomCustomerField(field.key);
       return <div key={field.key} className="grid gap-2 rounded border border-zinc-500/30 p-3 md:grid-cols-2">
@@ -866,6 +877,7 @@ function ContractCustomerFieldsSettings({value, set, save, saving}: {
       </div>;
     })}
     {preview && <ul className="grid gap-2 p-3 sm:grid-cols-2">
+      <li>نام مشتری (الزامی)</li><li>شماره تماس اول (الزامی)</li>
       {fields.filter(field => field.visible).map(field => <li key={field.key}>{field.label}{field.required && " (الزامی برای تأیید)"}</li>)}
     </ul>}
     <div className="flex flex-wrap gap-2">
@@ -875,7 +887,7 @@ function ContractCustomerFieldsSettings({value, set, save, saving}: {
       <button type="button" className="atelier-button-secondary" onClick={() => setPreview(!preview)}>{preview ? "بستن پیش‌نمایش" : "پیش‌نمایش فرم"}</button>
       <button type="button" className="atelier-button-secondary" onClick={() => set([
         ...contractCustomerFields({}), ...fields.filter(field => isCustomCustomerField(field.key) && field.label.trim()).map(field => ({...field, visible: false, required: false})),
-      ])}>بازگردانی پیش‌فرض‌ها</button>
+      ])}>بازگردانی فرم سه‌فیلدی</button>
       <button type="button" className="atelier-button" disabled={saving} onClick={() => void save()}>{saving ? "در حال ذخیره…" : "ذخیرهٔ فیلدهای مشتری"}</button>
     </div>
   </details>;

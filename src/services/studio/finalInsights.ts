@@ -1,7 +1,8 @@
 import { toBusinessGregorianDateString, toJalaliDate } from "@/lib/dateUtils";
 import { db } from "@/db";
-import { studioNotifications, studioNotificationReads } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
+import { contractCustomerFields } from "@/lib/contractCustomerFields";
+import { customers, studioNotifications, studioNotificationReads } from "@/db/schema";
+import { desc, eq, inArray } from "drizzle-orm";
 import { ApiError, assertUuid } from "@/lib/apiError";
 import type { EmployeeContext } from "@/services/access";
 import { canAccessPermission } from "@/services/access";
@@ -161,8 +162,9 @@ export async function listContractCustomers(
   includeFinance = true,
   financeProjectIds: string[] | null = null,
   editableProjectIds?: string[] | null,
+  scope: "active" | "directory" = "active",
 ) {
-  const contracts = await listContracts(undefined, allowedCoreProjectIds);
+  const contracts = await listContracts(scope, allowedCoreProjectIds);
   const grouped = new Map<
     string,
     {
@@ -214,18 +216,39 @@ export async function listContractCustomers(
     }
     grouped.set(current.id, current);
   }
-  return [...grouped.values()].map(({ hasFinance, ...customer }) => hasFinance ? customer : { ...customer, total: null, remaining: null });
+  const directory = [...grouped.values()].map(({ hasFinance, ...customer }) =>
+    hasFinance ? customer : { ...customer, total: null, remaining: null });
+  if (scope !== "directory" || !directory.length ||
+      !contractCustomerFields(await getAtelierConfig()).some(field => field.key === "phone" && field.visible)) {
+    return directory;
+  }
+  // Only resolve current, visible contacts for customers already in project scope.
+  const phones = new Map<string, string | null>();
+  for (let offset = 0; offset < directory.length; offset += 1000) {
+    const ids = directory.slice(offset, offset + 1000).map(row => row.customerId);
+    const contacts = await db.select({ id: customers.id, phone: customers.phone })
+      .from(customers).where(inArray(customers.id, ids));
+    for (const contact of contacts) phones.set(contact.id, contact.phone);
+  }
+  return directory.map(row => ({ ...row, phone: phones.get(row.customerId) ?? null }));
 }
 
-export async function getFinalCalendar(allowedCoreProjectIds: string[] | null, financeIds?: string[] | null) {
+export async function getFinalCalendar(
+  allowedCoreProjectIds: string[] | null,
+  financeIds?: string[] | null,
+  period?: { start: Date; end: Date },
+) {
   const [contracts, config] = await Promise.all([
-    listContracts("approved", allowedCoreProjectIds, true),
+    listContracts("approved", allowedCoreProjectIds, true, { programFrom: period?.start, programTo: period?.end }),
     getAtelierConfig(),
   ]);
   const days = new Map<string, ContractRecord[]>();
   for (const contract of contracts) {
     const key = dayKey(contract.programDate);
-    if (key) days.set(key, [...(days.get(key) || []), contract]);
+    if (!key) continue;
+    const items = days.get(key);
+    if (items) items.push(contract);
+    else days.set(key, [contract]);
   }
   const calendar = (config.calendar || {}) as Record<string, unknown>;
   return {

@@ -46,6 +46,7 @@ vi.mock("@/services/studio/finalWorkflow", () => workflow);
 vi.mock("@/services/studio/financeCenter", () => ({ recordAtelierReceipt: vi.fn(async () => ({ id: "payment" })) }));
 vi.mock("@/services/studio/customerService", () => ({
   listStudioCustomers: vi.fn(async () => ({ customers: [], pagination: {} })),
+  createQuickStudioCustomer: vi.fn(async () => ({ id: "customer" })),
   createStudioCustomer: vi.fn(async () => ({ id: "customer" })),
   getStudioCustomerById: vi.fn(async () => ({ projects: [] })),
   updateStudioCustomer: vi.fn(async () => ({ id: "customer" })),
@@ -56,6 +57,7 @@ import { POST as createVisit } from "../src/app/api/atelier/daily-visits/route";
 import { PUT as updateVisit } from "../src/app/api/atelier/daily-visits/[id]/route";
 import { POST as payVisit } from "../src/app/api/atelier/daily-visits/[id]/payments/route";
 import { PUT as updateReservation } from "../src/app/api/atelier/reservations/[id]/route";
+import { createQuickStudioCustomer } from "../src/services/studio/customerService";
 import { POST as createStudioCustomerRoute } from "../src/app/api/studio/customers/route";
 import { PUT as updateStudioCustomerRoute, DELETE as deleteStudioCustomerRoute } from "../src/app/api/studio/customers/[id]/route";
 import { PUT as updateAtelierCustomerRoute } from "../src/app/api/atelier/customers/[id]/route";
@@ -99,8 +101,12 @@ describe("Atelier backend granular permissions", () => {
   });
 
   it("uses customer create, edit, and delete permissions on customer CRUD", async () => {
+    expect((await createStudioCustomerRoute(request("POST", { name: "الف", mobile: "09120000000" }))).status).toBe(403);
+    expect(createQuickStudioCustomer).not.toHaveBeenCalled();
     state.permissions.add("studio.customers.create");
     expect((await createStudioCustomerRoute(request("POST", { name: "الف", mobile: "09120000000" }))).status).toBe(201);
+    expect(createQuickStudioCustomer).toHaveBeenCalledTimes(1);
+    expect(createQuickStudioCustomer).toHaveBeenCalledWith({ name: "الف", mobile: "09120000000" });
     expect(state.required).toContain("studio.customers.create");
     state.permissions = new Set(["studio.customers.edit"]);
     expect((await updateStudioCustomerRoute(request("PUT", { name: "ب" }), params)).status).toBe(200);

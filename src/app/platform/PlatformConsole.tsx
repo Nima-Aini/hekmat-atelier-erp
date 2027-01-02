@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import type { LiveAtelier, LiveStatus } from "@/lib/atelierLiveProvision";
+import type { LiveAtelier, LiveStatus, RuntimeGeminiState } from "@/lib/atelierLiveProvision";
 
 type ProvisionRequest = LiveAtelier | { id: string; label: string; status: "prepared" | "attention" | "pending"; error?: undefined };
 const statuses: Record<ProvisionRequest["status"], string> = {
@@ -9,6 +9,15 @@ const statuses: Record<ProvisionRequest["status"], string> = {
   REQUESTED: "درخواست ثبت شد", PROVISIONING: "در حال آماده‌سازی پایگاه داده", DATABASE_READY: "آمادهٔ ثبت مدیر اولیه",
   MANAGER_READY: "مدیر اولیه ثبت شد", STARTING: "در حال اجرای برنامه", VERIFYING: "در حال بررسی آمادگی",
   ACTIVE: "فعال", FAILED: "راه‌اندازی ناموفق", SUSPENDED: "تعلیق‌شده",
+};
+
+const geminiLabels: Record<RuntimeGeminiState, string> = {
+  not_configured: "تنظیم نشده",
+  unverified: "تنظیم شده، اتصال بررسی نشده",
+  connected: "آخرین اتصال موفق",
+  authentication_failed: "رد احراز هویت",
+  temporarily_unavailable: "خطا در اتصال",
+  runtime_unavailable: "وضعیت اجرا در دسترس نیست",
 };
 
 type Workspace = { id: string; label: string; legacy?: true };
@@ -138,6 +147,8 @@ export default function PlatformConsole() {
           const operation = { ACTIVE: "suspend", SUSPENDED: "activate", FAILED: "retry" }[req.status as "ACTIVE" | "SUSPENDED" | "FAILED"];
           return <li key={req.id} className="flex flex-wrap items-center gap-2">
             <span>{req.label} · {statuses[req.status]}{req.error && " · " + req.error}</span>
+            {liveProvision && "gemini" in req && req.gemini &&
+              <span className="text-sm">Gemini · {geminiLabels[req.gemini]}</span>}
             {liveProvision && "desktop" in req && req.desktop && <span className="text-sm" role="status">
               نسخه ویندوز · {({preparing:"در حال آماده‌سازی",ready:"آماده استفاده",review:"نیازمند بررسی",off:"غیرفعال"})[req.desktop]}
             </span>}

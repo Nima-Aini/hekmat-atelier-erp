@@ -143,11 +143,11 @@ export async function GET(req: Request) {
           })
           .from(studioReservations)
           .where(
-            or(
+            and(sql`${studioReservations.status} <> 'converted'`, or(
               ilike(studioReservations.title, term),
               ilike(studioReservations.customerName, term),
               ilike(studioReservations.mobile, term),
-            ),
+            )),
           )
           .limit(8),
       ]);

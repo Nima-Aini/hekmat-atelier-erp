@@ -8,6 +8,7 @@ for (const name of [
   "unlock",
   "prefs",
   "erase",
+  "openOfficial",
   "pdf",
   "savePdf",
   "print",

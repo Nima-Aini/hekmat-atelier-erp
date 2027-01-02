@@ -9,7 +9,7 @@ import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import type { CustomerProfileData } from "@/lib/customerProfile";
 import { contractCustomerFields, customerOptionLabels, financialCustomerField, isCustomCustomerField } from "@/lib/contractCustomerFields";
-import { officialInputs, officialPresentationFields, persianDigits, type OfficialValues } from "@/lib/officialContract";
+import { isIssuedContractStatus, officialInputs, officialPresentationFields, persianDigits, type OfficialValues } from "@/lib/officialContract";
 import { expandPackageToContractItems } from "@/lib/atelierCatalog";
 import {
   getBusinessDateTimeParts,
@@ -19,6 +19,9 @@ import {
   toLatinDigits,
 } from "@/lib/dateUtils";
 import { AtelierModal } from "./AtelierModal";
+import { OfficialContractHistory } from "./OfficialContractHistory";
+import { ContractAmendmentHistory } from "./ContractAmendmentHistory";
+import { ContractAmendmentDialog } from "./ContractAmendmentDialog";
 import { ContractCancellationDialog } from "./ContractCancellationDialog";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
 import { atelierConfirm, atelierToast } from "@/lib/atelierFeedback";
@@ -50,6 +53,14 @@ type ContractMetadata = Record<string, unknown> & {
   paymentDraft?: { accountId?: string };
 };
 type CustomerFormDetails = Record<string, string | boolean>;
+const programClock = (date: Date | string) => {
+  const { hour, minute } = getBusinessDateTimeParts(date);
+  return [hour, minute].map(value => String(value).padStart(2, "0")).join(":");
+};
+const programDuration = (start?: string, end?: string) => {
+  const duration = start && end ? new Date(end).getTime() - new Date(start).getTime() : 0;
+  return duration > 0 ? duration : 4 * 3_600_000;
+};
 const mergeTime = (date: Date, time: string) => {
   const parts = getBusinessDateTimeParts(date);
   const [hour, minute] = time.split(":").map(Number);
@@ -63,6 +74,9 @@ const mergeTime = (date: Date, time: string) => {
 export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (contractId: string) => void }) {
   const [status, setStatus] = useUrlState<"pending" | "approved">("status", "pending");
   const [contracts, setContracts] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadedPage, setLoadedPage] = useState(1);
   const [types, setTypes] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [config, setConfig] = useState<any>({});
@@ -80,7 +94,10 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
   }, [pathname]);
   const [presentationContract, setPresentationContract] = useState<{id:string; updatedAt:string; officialSnapshot:OfficialValues} | null>(null);
   const [serialContract, setSerialContract] = useState<{id:string; officialSerial:string} | null>(null);
+  const [historyContract, setHistoryContract] = useState<string | null>(null);
   const [printing, setPrinting] = useState<any | null>(null);
+  const [amendmentHistory, setAmendmentHistory] = useState<string | null>(null);
+  const [amending, setAmending] = useState<Parameters<typeof ContractAmendmentDialog>[0]["contract"] | null>(null);
   const [cancelling, setCancelling] = useState<any | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   useEffect(() => { fetch("/api/auth/employee-me").then(response => response.json()).then(body => setPermissions(body.navigationPermissions || body.permissions || [])).catch(() => undefined); }, []);
@@ -93,32 +110,40 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
   const [saving, setSaving] = useState(false);
   const [query, setQuery] = useUrlState("query", "");
   const [sort, setSort] = useState("date_desc");
-  const visibleContracts = useMemo(() => contracts.filter((contract) => `${contract.contractNumber} ${contract.customer.name} ${contract.customer.mobile} ${contract.projectType.title}`.includes(query.trim())).sort((a, b) => sort === "date_asc" ? +new Date(a.programDate) - +new Date(b.programDate) : sort === "amount_desc" ? Number(b.totalAmount) - Number(a.totalAmount) : +new Date(b.programDate) - +new Date(a.programDate)), [contracts, query, sort]);
+  const loadAbort = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (page = 1) => {
+    loadAbort.current?.abort();
+    const request = new AbortController();
+    loadAbort.current = request;
     setLoading(true);
     setError("");
     try {
       const [contractData, settingsData, accountData] = await Promise.all([
-        fetch(`/api/atelier/contracts?status=${status}`).then((r) => r.json()),
-        fetch("/api/atelier/settings").then((r) => r.json()),
-        fetch("/api/accounts").then((r) => r.json()),
+        fetch(`/api/atelier/contracts?status=${status}&page=${page}&pageSize=100&search=${encodeURIComponent(query.trim())}&sort=${encodeURIComponent(sort)}`, { signal: request.signal }).then((r) => r.json()),
+        fetch("/api/atelier/settings", { signal: request.signal }).then((r) => r.json()),
+        fetch("/api/accounts", { signal: request.signal }).then((r) => r.json()),
       ]);
+      if (request.signal.aborted) return;
       if (!contractData.success)
         throw new Error(contractData.error || "دریافت قراردادها ممکن نشد.");
-      setContracts(contractData.contracts || []);
+      setContracts(current => page === 1 ? (contractData.contracts || []) : [...current, ...(contractData.contracts || [])]);
+      setHasMore(Boolean(contractData.hasMore));
+      setTotal(contractData.total);
+      setLoadedPage(page);
       setTypes(settingsData.projectTypes || []);
       setConfig(settingsData.config || {});
       setCatalog(settingsData.catalog || []);
       setAccounts(accountData.accounts || []);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "خطای نامشخص");
+      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : "خطای نامشخص");
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
-  }, [status]);
+  }, [status, query, sort]);
   useEffect(() => {
     void load();
+    return () => loadAbort.current?.abort();
   }, [load]);
   useEffect(() => {
     const listener = (event: Event) => {
@@ -206,13 +231,13 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
         </div>
         <div className="atelier-panel grid gap-3 p-3 sm:grid-cols-[1fr_auto]">
           <label className="relative"><Search className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-600" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="جستجو در قراردادها" className="atelier-input w-full py-2.5 pr-9" /></label>
-          <select value={sort} onChange={(event) => setSort(event.target.value)} className="atelier-input py-2.5"><option value="date_desc">جدیدترین برنامه</option><option value="date_asc">نزدیک‌ترین برنامه</option><option value="amount_desc">بیشترین مبلغ</option></select>
+          <select aria-label="مرتب‌سازی قراردادها" value={sort} onChange={(event) => setSort(event.target.value)} className="atelier-input py-2.5"><option value="date_desc">جدیدترین برنامه</option><option value="date_asc">تاریخ برنامه صعودی</option><option value="amount_desc">بیشترین مبلغ</option></select>
         </div>
         {loading ? (
           <LoadingState />
         ) : error ? (
           <ErrorState text={error} retry={load} />
-        ) : !visibleContracts.length ? (
+        ) : !contracts.length ? (
           <EmptyState
             text={
               status === "pending"
@@ -222,7 +247,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
           />
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
-            {visibleContracts.map((contract) => (
+            {contracts.map((contract) => (
               <article
                 key={contract.id}
                 className="atelier-panel group p-4 transition hover:border-red-950 sm:p-5"
@@ -240,9 +265,9 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                     </p>
                   </div>
                   <span
-                    className={`rounded-full border px-2.5 py-1 text-[10px] ${contract.status === "signed" ? "border-emerald-900 bg-emerald-950/30 text-emerald-400" : "border-orange-900 bg-orange-950/30 text-orange-400"}`}
+                    className={`rounded-full border px-2.5 py-1 text-[10px] ${isIssuedContractStatus(contract.status) ? "border-emerald-900 bg-emerald-950/30 text-emerald-400" : "border-orange-900 bg-orange-950/30 text-orange-400"}`}
                   >
-                    {contract.status === "signed" ? "تایید شده" : "پیش‌قرارداد"}
+                    {contract.status === "completed" ? "تکمیل‌شده" : contract.status === "in_progress" ? "در حال اجرا" : contract.status === "signed" ? "تایید شده" : "پیش‌قرارداد"}
                   </span>
                 </div>
                 <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-black/30 p-3 text-xs">
@@ -275,6 +300,12 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2">
                   {((contract.status === "draft" && canDeleteDraft) || (contract.status === "signed" && canCancel)) && <button type="button" onClick={() => setCancelling(contract)} className="atelier-button-secondary text-red-400">{contract.status === "draft" ? "حذف پیش‌قرارداد" : "ابطال قرارداد"}</button>}
+                  {permissions.includes("*") && isIssuedContractStatus(contract.status) && contract.invoiceId && (
+                    <button type="button" className="atelier-button-secondary" onClick={() => setAmending(contract)}>ویرایش قرارداد تأییدشده</button>
+                  )}
+                  {isIssuedContractStatus(contract.status) && contract.totalAmount != null && (
+                    <button type="button" className="atelier-button-secondary" onClick={() => setAmendmentHistory(contract.id)}>سوابق اصلاح قرارداد</button>
+                  )}
                   {canEdit && <button
                     onClick={() => void openContract(contract.id)}
                     className="atelier-button-secondary flex-1"
@@ -295,13 +326,14 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                       <button onClick={() => onNavigateFinance?.(contract.id)} className="atelier-button-secondary flex-1">
                         <Banknote className="h-4 w-4" /> مشاهده در مالی
                       </button>
-                      {contract.status === "signed" && contract.officialSerial && contract.totalAmount != null ? <>
+                      {isIssuedContractStatus(contract.status) && contract.officialSerial && contract.officialSnapshot && contract.totalAmount != null ? <>
                         <a className="atelier-button flex-1" href={`/api/atelier/contracts/${encodeURIComponent(contract.id)}/official`} target="_blank" rel="noopener noreferrer">
                           <Printer className="h-4 w-4" /> چاپ قرارداد رسمی A3
                         </a>
                         <span className="self-center text-sm text-emerald-600">شمارهٔ رسمی: {persianDigits(contract.officialSerial)}</span>
-                        {canEdit && hasPermission("admin.settings") && <button className="atelier-button-secondary" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>}
-                        {canEdit && hasPermission("admin.settings") && contract.officialSnapshot &&
+                        <button className="atelier-button-secondary" type="button" onClick={() => setHistoryContract(contract.id)}>تاریخچهٔ سند رسمی</button>
+                        {contract.status === "signed" && canEdit && hasPermission("admin.settings") && <button className="atelier-button-secondary" type="button" onClick={()=>setSerialContract(contract)}>اصلاح سریال رسمی</button>}
+                        {contract.status === "signed" && canEdit && hasPermission("admin.settings") &&
                           <button className="atelier-button-secondary" type="button" onClick={()=>setPresentationContract(contract)}>اصلاح اطلاعات نسخهٔ رسمی</button>}
                       </> : <>
                         {contract.status === "signed" && <div className="flex flex-col gap-1">
@@ -321,6 +353,10 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
             ))}
           </div>
         )}
+        {!loading && !error && total > 0 && <p className="text-center text-xs text-zinc-500">{total.toLocaleString("fa-IR")} قرارداد</p>}
+        {hasMore && !loading && <button type="button" className="atelier-button-secondary mx-auto block" onClick={() => void load(loadedPage + 1)}>بارگذاری قراردادهای بیشتر</button>}
+        {amendmentHistory && <ContractAmendmentHistory key={amendmentHistory} contractId={amendmentHistory} onClose={() => setAmendmentHistory(null)} />}
+        {amending && <ContractAmendmentDialog contract={amending} onClose={() => setAmending(null)} onSaved={() => { setAmending(null); void load(); }} />}
         {cancelling && <ContractCancellationDialog contract={cancelling} onClose={() => setCancelling(null)} onSaved={() => { setCancelling(null); void load(); }} />}
         {editing && (
           <ContractForm
@@ -362,6 +398,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
         )}
       </div>
       {presentationContract && <OfficialPresentationEditor contract={presentationContract} onClose={() => setPresentationContract(null)} onSaved={load} />}
+      {historyContract && <OfficialContractHistory key={historyContract} contractId={historyContract} onClose={() => setHistoryContract(null)} />}
         {serialContract && <SerialEditor contract={serialContract} onClose={()=>setSerialContract(null)} onSaved={load} />}
       {printing && (
         <PrintPreview
@@ -393,7 +430,7 @@ function ContractForm({
   onClose: () => void;
   onSave: (body: any) => Promise<void>;
 }) {
-  const approved = initial?.status === "signed";
+  const approved = isIssuedContractStatus(initial?.status ?? "");
   const [officialDetails, setOfficialDetails] = useState<Record<string,string>>(initial?.officialDetails ?? {});
 
   const [projectTypeId, setProjectTypeId] = useState(
@@ -412,16 +449,10 @@ function ContractForm({
   const [programDate, setProgramDate] = useState<Date | null>(
     initial?.programDate ? new Date(initial.programDate) : null,
   );
-  const [time, setTime] = useState(
-    initial?.programDate
-      ? new Intl.DateTimeFormat("en-GB", {
-          timeZone: "Asia/Tehran",
-          hour: "2-digit",
-          minute: "2-digit",
-          hourCycle: "h23",
-        }).format(new Date(initial.programDate))
-      : "",
-  );
+  const [time, setTime] = useState(initial?.programDate ? programClock(initial.programDate) : "");
+  const [editProgramEnd, setEditProgramEnd] = useState(false);
+  const [endDate, setEndDate] = useState<Date | null>(null);
+  const [endTime, setEndTime] = useState("");
   const [location, setLocation] = useState(initial?.executionLocation || "");
   const [paidAmount, setPaidAmount] = useState(
     Number(initial?.paidAmount || initial?.depositAmount || 0),
@@ -458,7 +489,7 @@ function ContractForm({
     const version = ++lookupVersion.current;
     setLookupBusy(true);
     try {
-      const search = new URLSearchParams({ search: requestedMobile, pageSize: "20" });
+      const search = new URLSearchParams({ search: requestedMobile, exactMobile: "1", pageSize: "2" });
       const listing = await fetch(`/api/studio/customers?${search}`, { cache: "no-store" });
       const candidates = await listing.json();
       if (!listing.ok || !candidates.success) throw new Error(candidates.error || "جستجوی پرونده ممکن نشد.");
@@ -567,9 +598,15 @@ function ContractForm({
       selectedParts.day === originalParts.day && selectedParts.hour === originalParts.hour &&
       selectedParts.minute === originalParts.minute);
     const programStart = sameStart && originalStart ? originalStart : selectedStart;
-    const programEnd = sameStart && initial?.programEndDate
-      ? new Date(initial.programEndDate)
-      : new Date(programStart.getTime() + 4 * 3600000);
+    if (editProgramEnd && (!endDate || !endTime)) {
+      return atelierToast("تاریخ و ساعت پایان برنامه را وارد کنید.", "error");
+    }
+    const programEnd = editProgramEnd && endDate
+      ? mergeTime(endDate, endTime)
+      : new Date(programStart.getTime() + programDuration(initial?.programDate, initial?.programEndDate));
+    if (programEnd <= programStart) {
+      return atelierToast("زمان پایان باید پس از زمان شروع برنامه باشد.", "error");
+    }
     const visibleKeys = new Set(contractCustomerFields(config).filter(field => field.visible).map(field => field.key));
     const customerDetailsToSave = Object.fromEntries(Object.entries(customerDetails).filter(([key]) => visibleKeys.has(key)));
     for (const key of ["groomName", "brideName"] as const) {
@@ -584,6 +621,7 @@ function ContractForm({
       contractDate: contractDate.toISOString(),
       programDate: programStart.toISOString(),
       programEndDate: programEnd.toISOString(),
+      expectedRevision: initial?.updatedAt,
       executionLocation: location,
       typeMetadata: { ...metadata, __fieldLabels: Object.fromEntries(fields.map(field => [field.key, field.label])) },
       customerDetails: customerDetailsToSave,
@@ -641,7 +679,7 @@ function ContractForm({
                 onChange={setCustomerName}
               />
               <Field
-                label="شماره تماس"
+                label="شماره تماس اول"
                 required
                 value={mobile}
                 onChange={changeMobile}
@@ -668,6 +706,23 @@ function ContractForm({
                 type="time"
                 dir="ltr"
               />
+              <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                <input type="checkbox" checked={editProgramEnd} onChange={(event) => {
+                  const checked = event.target.checked;
+                  if (checked && programDate && time) {
+                    const predictedEnd = new Date(mergeTime(programDate, time).getTime() +
+                      programDuration(initial?.programDate, initial?.programEndDate));
+                    setEndDate(predictedEnd);
+                    setEndTime(programClock(predictedEnd));
+                  }
+                  setEditProgramEnd(checked);
+                }} />
+                تاریخ و ساعت پایان برنامه را تعیین می‌کنم
+              </label>
+              {editProgramEnd && <>
+                <JalaliDatePicker label="تاریخ پایان برنامه" value={endDate} required onChange={setEndDate} />
+                <Field label="ساعت پایان برنامه" required value={endTime} onChange={setEndTime} type="time" dir="ltr" />
+              </>}
               <div><Field label="تالار / باغ / لوکیشن" value={location} onChange={setLocation} /><p className="mt-1 text-[10px] text-zinc-600">مثال: تالار محمد / باغ احسان</p></div>
             </section>
             <section className="atelier-panel p-4">

@@ -25,11 +25,11 @@ import {
   Moon,
   Search,
 } from "lucide-react";
+import { isIssuedContractStatus } from "@/lib/officialContract";
 import { CalendarMonthGrid } from "@/components/atelier/CalendarMonthGrid";
 import {
   OverviewCard,
   MetricCard,
-  overviewMoney,
 } from "@/components/atelier/OverviewUi";
 import {
   toJalaliDate,
@@ -42,6 +42,7 @@ import {
 import { atelierLabel } from "@/lib/atelierLabels";
 import { applyAppearance } from "@/lib/appearance";
 import { modules } from "@/lib/offlineFields";
+import { formatOfflineMoney, totalOfflineMoney } from "./offline-money.mjs";
 const Document = React.lazy(() =>
   import("./document.jsx").then((m) => ({ default: m.Document })),
 );
@@ -84,6 +85,8 @@ const enumNames = {
   operational_alert: "یادآوری برنامه",
   draft: "پیش‌نویس",
   signed: "تأییدشده",
+  in_progress: "در حال اجرا",
+  completed: "تکمیل‌شده",
   scheduled: "برنامه‌ریزی‌شده",
   active: "فعال",
   issued: "صادرشده",
@@ -132,7 +135,7 @@ const normalize = (s) =>
 function format(k, v) {
   if (v == null || v === "") return "—";
   if (["amount", "balance", "deposit", "discount", "paid"].includes(k))
-    return overviewMoney(v);
+    return formatOfflineMoney(v);
   if (["date", "end", "program", "delivery"].includes(k)) return when(v);
   if (["role", "status", "method", "category", "kind"].includes(k))
     return enumNames[v] || atelierLabel(v);
@@ -322,12 +325,6 @@ function Calendar({ rows, stamp, open, compact }) {
   );
 }
 function Totals({ rows }) {
-  const sum = (kind, field) =>
-    overviewMoney(
-      rows
-        .filter((r) => r.kind === kind)
-        .reduce((n, r) => n + Math.round(Number(r[field] || 0) * 100), 0) / 100,
-    );
   return (
     <div className="totals">
       {[
@@ -337,7 +334,7 @@ function Totals({ rows }) {
       ].map(([key, f, name]) => (
         <div key={key}>
           <small>{name}</small>
-          <b>{sum(key, f)}</b>
+          <b>{totalOfflineMoney(rows, key, f)}</b>
         </div>
       ))}
     </div>
@@ -466,13 +463,13 @@ function Records({ section, rows, open, reports, customer }) {
       decorated.filter(
         (r) =>
           !invalid &&
-          (!status || status === r.status) &&
+          (!status || (section === "contracts" && status === "signed" ? isIssuedContractStatus(r.status ?? "") : status === r.status)) &&
           (!kind || kind === r.kind) &&
           (!start || Date.parse(r.date) >= +start) &&
           (!end || Date.parse(r.date) <= +end) &&
           (!needle || index.get(r.id).includes(needle)),
       ),
-    [decorated, needle, index, start, end, invalid, status, kind],
+    [section, decorated, needle, index, start, end, invalid, status, kind],
   );
   const columns = [
     "title",
@@ -523,7 +520,7 @@ function Records({ section, rows, open, reports, customer }) {
               }}
             >
               {v ? enumNames[v] : "همه قراردادها"} ·{" "}
-              {fa(v ? rows.filter((r) => r.status === v).length : rows.length)}
+              {fa(v ? rows.filter((r) => v === "signed" ? isIssuedContractStatus(r.status ?? "") : r.status === v).length : rows.length)}
             </button>
           ))}
         </div>
@@ -617,6 +614,7 @@ function Records({ section, rows, open, reports, customer }) {
   );
 }
 function Detail({ section: k, row: r, s, open, showPdf }) {
+  const [printError, setPrintError] = useState(null);
   const contracts = (s.data.contracts || []).filter((c) =>
     k === "customers" ? c.customerId === r.id : c.id === (r.contractId || r.id),
   );
@@ -633,6 +631,14 @@ function Detail({ section: k, row: r, s, open, showPdf }) {
       ((k === "contracts" && d.kind === "official") ||
         (k === "finance" && d.kind === "invoice")),
   );
+  const officialRevisions = k === "contracts"
+    ? (s.officialRevisions ?? []).filter(version => version.contractId === r.id)
+    : [];
+  const showOfficial = async version => {
+    setPrintError(null);
+    try { await api.openOfficial(version.contractId, version.revision); }
+    catch { setPrintError(r.id); }
+  };
   return (
     <div className="space-y-4">
       <OverviewCard title={fa(enumNames[r.title] || r.title)}>
@@ -654,13 +660,20 @@ function Detail({ section: k, row: r, s, open, showPdf }) {
             <ChevronLeft size={16} />
           </button>
         )}
+        {officialRevisions.length > 0 && <div className="space-y-2" aria-label="نسخه‌های رسمی قرارداد">
+          {officialRevisions.map(version => <button key={version.revision} className="primary" onClick={() => void showOfficial(version)}>
+            <Printer size={16} />
+            {version.revision === "current" ? "مشاهده و چاپ نسخهٔ جاری" : "مشاهده و چاپ نسخهٔ تاریخی"} · {fa(version.serial)}
+          </button>)}
+          {printError === r.id && <p role="alert" className="hint">بازکردن نسخهٔ رسمی ممکن نشد.</p>}
+        </div>}
         {doc ? (
           <button className="primary" onClick={() => showPdf(doc)}>
             <Printer size={16} />
             مشاهده و چاپ سند
           </button>
         ) : (
-          k === "contracts" && (
+          k === "contracts" && !officialRevisions.length && (
             <p className="hint">
               فایل رسمی در این بسته موجود نیست. از سایت بسته‌ای شامل PDF صادرشدهٔ
               این قرارداد دریافت کنید.
@@ -704,7 +717,7 @@ function Detail({ section: k, row: r, s, open, showPdf }) {
               onClick={() => open("finance", f)}
             >
               {format("kind", f.kind)} · {fa(f.title)} · {when(f.date)}
-              <b>{overviewMoney(f.amount)}</b>
+              <b>{formatOfflineMoney(f.amount)}</b>
             </button>
           ))}
         </OverviewCard>

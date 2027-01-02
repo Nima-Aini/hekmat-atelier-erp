@@ -21,8 +21,13 @@ import {
   type Row,
   type Data,
   type Pdf,
+  type StructuredOfficialArchive,
+  type StructuredOfficialDocument,
 } from "@/lib/offlineFields";
 import { seal, digest } from "@/lib/offlinePackage";
+import { isIssuedContractStatus, issuedContractStatuses } from "@/lib/officialContract";
+
+const issuedStatusesSql = issuedContractStatuses.map(status => `'${status}'`).join(",");
 
 const forbidden = () =>
   new ApiError(403, "دسترسی خروجی آفلاین برای این حساب فعال نیست.");
@@ -51,12 +56,14 @@ export function parseExport(v: unknown) {
     modules: Module[];
     serials?: string;
     pdfs: boolean;
+    structured?: true;
     password: string;
   };
   if (
     !req ||
     Object.keys(req).sort().join() !==
-      "modules,password,pdfs" + (req.serials !== undefined ? ",serials" : "") ||
+      "modules,password,pdfs" + (req.serials !== undefined ? ",serials" : "") +
+      (req.structured !== undefined ? ",structured" : "") ||
     (req.serials !== undefined &&
       (typeof req.serials !== "string" ||
         !/^\d{4}-\d{4}$/.test(req.serials) ||
@@ -72,6 +79,10 @@ export function parseExport(v: unknown) {
     req.modules.some((k) => typeof k !== "string" || !Object.hasOwn(modules, k))
   )
     throw new ApiError(400, "بخش‌های انتخابی یا رمز بسته معتبر نیست.");
+  if (req.structured !== undefined && (req.structured !== true || req.pdfs ||
+    !req.modules.includes("contracts") || !req.modules.includes("finance"))) {
+    throw new ApiError(400, "برای نسخهٔ رسمی ساختاریافته، قراردادها و امور مالی را انتخاب کنید و PDF بایگانی را غیرفعال کنید.");
+  }
   if (
     req.serials &&
     (!req.modules.includes("contracts") ||
@@ -85,10 +96,91 @@ export function parseExport(v: unknown) {
     );
   return req;
 }
+
+export async function collectStructuredOfficial(
+  client: Pick<PoolClient, "query">,
+  data: Data,
+  budget: number,
+  loadTemplate: () => Promise<[Buffer, Buffer]>,
+): Promise<{ archive?: StructuredOfficialArchive; coverage: { included: number; missingSerial: number; missingSnapshot: number; missingTemplate: number } }> {
+  const coverage = { included: 0, missingSerial: 0, missingSnapshot: 0, missingTemplate: 0 };
+  const financialIds = new Set((data.finance ?? []).filter(row => row.kind === "contract").map(row => row.id));
+  const eligible = (data.contracts ?? []).filter(row => isIssuedContractStatus(row.status ?? "") && financialIds.has(row.id));
+  const allowed = new Map(eligible.filter(row => row.serial).map(row => [row.id, row.serial]));
+  coverage.missingSerial = eligible.length - allowed.size;
+  if (!allowed.size) return { coverage };
+  const maxDocuments = 100;
+  if (allowed.size > maxDocuments) throw limit();
+
+  const ids = [...allowed.keys()];
+  type DocumentRow = { id: string; serial: string; revision: string; snapshot: Record<string, string> | null; oversized: boolean | null; missing: boolean };
+  const current = await client.query<DocumentRow>(`
+    SELECT id, official_serial AS serial, 'current' AS revision,
+      official_snapshot IS NULL AS missing,
+      octet_length(official_snapshot::text) > 131072 AS oversized,
+      CASE WHEN octet_length(official_snapshot::text) <= 131072 THEN official_snapshot END AS snapshot
+    FROM studio_contracts WHERE id = ANY($1::uuid[]) AND status IN (${issuedStatusesSql}) ORDER BY id
+  `, [ids]);
+  if (current.rows.length !== ids.length) throw new ApiError(409, "نسخهٔ جاری یک قرارداد در دسترس نیست.");
+  const history = await client.query<DocumentRow>(`
+    SELECT entity_id AS id, details->>'serial' AS serial, id AS revision,
+      false AS missing,
+      octet_length((details->'nextSnapshot')::text) > 131072 AS oversized,
+      CASE WHEN octet_length((details->'nextSnapshot')::text) <= 131072 THEN details->'nextSnapshot' END AS snapshot
+    FROM audit_logs WHERE entity_type='studio_contract' AND action='ATELIER_OFFICIAL_PRESENTATION_CORRECTED'
+      AND entity_id = ANY($1::uuid[]) AND details->>'schema'='atelier-official-revision-v1'
+    ORDER BY created_at DESC, id DESC LIMIT $2
+  `, [ids, maxDocuments - ids.length + 1]);
+  if (current.rows.length + history.rows.length > maxDocuments) throw limit();
+  const version = "fardis-v1";
+  const documents: StructuredOfficialDocument[] = [];
+  for (const row of [...current.rows, ...history.rows]) {
+    if (!allowed.has(row.id) || !/^\d{4}$/.test(row.serial) ||
+      (row.revision === "current" && row.serial !== allowed.get(row.id))) {
+      throw new ApiError(409, "شماره، نسخه یا دادهٔ رسمی یک قرارداد برای بازتولید معتبر نیست.");
+    }
+    if (row.oversized) throw limit();
+    if (row.snapshot === null && row.revision === "current" && row.missing) {
+      coverage.missingSnapshot++;
+      continue;
+    }
+    const snapshot = row.snapshot;
+    const fields = snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)
+      ? Object.entries(snapshot) : null;
+    if (!snapshot || !fields?.length || fields.length > 100 || fields.some(([key, value]) =>
+      !/^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key) || typeof value !== "string" || value.length > 8192) ||
+      (snapshot.templateVersion && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(snapshot.templateVersion))) {
+      throw new ApiError(409, "دادهٔ رسمی ثبت‌شده معتبر نیست.");
+    }
+    if (snapshot.templateVersion !== version) {
+      coverage.missingTemplate++;
+      continue;
+    }
+    const document = { contractId: row.id, revision: row.revision, serial: row.serial, values: snapshot };
+    budget -= Buffer.byteLength(JSON.stringify(document)) + 1;
+    if (budget <= 0) throw limit();
+    documents.push(document);
+  }
+  if (!documents.length) return { coverage };
+  let pages: [Buffer, Buffer];
+  try {
+    pages = await loadTemplate();
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== "OFFICIAL_TEMPLATE_UNAVAILABLE") throw error;
+    coverage.missingTemplate += documents.length;
+    return { coverage };
+  }
+  const [first, second] = pages;
+  const page = (bytes: Buffer) => ({ sha256: digest(bytes), bytes: bytes.toString("base64") });
+  const template: StructuredOfficialArchive["template"] = { version, pages: [page(first), page(second)] };
+  if (Buffer.byteLength(JSON.stringify(template)) >= budget) throw limit();
+  coverage.included = documents.length;
+  return { archive: { template, documents }, coverage };
+}
 const projects =
   " FROM studio_contracts c JOIN studio_projects p ON p.id=c.studio_project_id ";
 const scope = " ($1::uuid[] IS NULL OR p.project_id=ANY($1)) ";
-const visible = " c.status IN ('draft','signed') ";
+const visible = ` c.status IN ('draft',${issuedStatusesSql}) `;
 const queries: Record<Module, string> = {
   customers: `SELECT DISTINCT u.id,u.name title,u.mobile,u.phone,u.address,u.city,sc.notes ${projects}
  JOIN studio_customers sc ON sc.id=p.studio_customer_id JOIN customers u ON u.id=sc.customer_id WHERE ${scope} AND ${visible}`,
@@ -97,23 +189,25 @@ const queries: Record<Module, string> = {
  (SELECT string_agg(i.title || ' × ' || trim_scale(i.quantity)::text,'، ' ORDER BY i.position) FROM studio_contract_items i WHERE i.contract_id=c.id) services
  ${projects} JOIN studio_customers sc ON sc.id=p.studio_customer_id WHERE ${scope} AND ${visible}`,
   calendar: `SELECT c.id,p.title,c.program_date date,c.program_end_date "end",c.execution_location location,c.status
- ${projects} WHERE ${scope} AND c.status='signed' AND c.program_date IS NOT NULL
+ ${projects} WHERE ${scope} AND c.status IN (${issuedStatusesSql}) AND c.program_date IS NOT NULL
  UNION ALL SELECT e.id,e.title,e.start_time,e.end_time,e.location,e.status FROM studio_calendar_events e
  JOIN studio_projects p ON p.id=e.studio_project_id WHERE ${scope} AND e.contract_id IS NULL AND (e.owner_employee_id IS NULL OR e.owner_employee_id=$2 OR $1 IS NULL)`,
   reservations: `SELECT r.id,r.title,r.reserved_at date,r.reserved_until "end",r.status,r.customer_name person,r.mobile
- FROM studio_reservations r WHERE $1::boolean OR r.owner_employee_id=$2::uuid OR r.viewer_employee_ids @> jsonb_build_array($2::uuid::text)
+ FROM studio_reservations r WHERE r.status <> 'converted' AND ($1::boolean OR r.owner_employee_id=$2::uuid OR r.viewer_employee_ids @> jsonb_build_array($2::uuid::text)
  OR EXISTS(SELECT 1 FROM studio_personnel sp WHERE sp.employee_id=$2 AND (sp.id=r.assigned_personnel_id OR r.shared_personnel_ids @> jsonb_build_array(sp.id::text)))
- OR EXISTS(SELECT 1 FROM reservation_managers rm JOIN studio_personnel sp ON sp.id=rm.personnel_id WHERE rm.reservation_id=r.id AND sp.employee_id=$2 AND sp.status='active')`,
+ OR EXISTS(SELECT 1 FROM reservation_managers rm JOIN studio_personnel sp ON sp.id=rm.personnel_id WHERE rm.reservation_id=r.id AND sp.employee_id=$2 AND sp.status='active'))`,
   finance: `SELECT c.id,c.contract_number title,c.contract_date date,'contract' kind,c.total_amount amount,NULL::numeric paid,NULL::numeric balance,c.discount_amount discount,c.deposit_amount deposit,c.id "contractId",c.status,NULL::text method
  ${projects} WHERE ${scope} AND ${visible}
- UNION ALL SELECT i.id,i.invoice_number,i.invoice_date,'invoice',i.grand_total,i.paid_amount,i.balance_due,NULL,NULL,c.id,i.status,NULL
- ${projects} JOIN invoices i ON i.id=c.invoice_id AND i.project_id IS NOT DISTINCT FROM p.project_id WHERE ${scope} AND i.status='issued'
+ UNION ALL SELECT i.id,i.invoice_number,i.invoice_date,'invoice',i.grand_total,i.paid_amount,i.balance_due,i.invoice_discount,NULL,c.id,i.status,NULL
+ ${projects} JOIN studio_customers sc ON sc.id=p.studio_customer_id
+ JOIN invoices i ON i.id=c.invoice_id AND i.customer_id=sc.customer_id AND i.project_id IS NOT DISTINCT FROM p.project_id
+ WHERE ${scope} AND c.status IN (${issuedStatusesSql}) AND i.status IN ('issued','corrected')
  UNION ALL SELECT a.id,a.title,a.due_date,'installment',a.amount,COALESCE((
    SELECT SUM(x.amount) FROM studio_installment_allocations x
    JOIN studio_project_payments sp ON sp.id=x.studio_payment_id AND sp.financial_status='posted' AND sp.invoice_id=c.invoice_id
    JOIN payments pay ON pay.id=sp.payment_id AND pay.status='completed' AND pay.payment_type='customer_receipt'
    JOIN invoices inv ON inv.id=c.invoice_id AND pay.customer_id=inv.customer_id AND pay.invoice_id=inv.id WHERE x.installment_id=a.id),0),NULL,NULL,NULL,c.id,c.status,NULL
- ${projects} JOIN studio_installments a ON a.contract_id=c.id WHERE ${scope} AND c.status='signed'
+ ${projects} JOIN studio_installments a ON a.contract_id=c.id WHERE ${scope} AND c.status IN (${issuedStatusesSql})
  UNION ALL SELECT t.id,COALESCE(t.title,t.payment_number),t.payment_date,CASE WHEN t.payment_type IN ('customer_receipt','manual_receipt') THEN 'payment' ELSE 'outflow' END,
  t.amount,NULL,NULL,NULL,NULL,c.id,t.status,t.payment_method FROM payments t LEFT JOIN studio_contracts c ON c.invoice_id=t.invoice_id
  LEFT JOIN studio_projects p ON p.id=c.studio_project_id WHERE t.status='completed' AND ($1 IS NULL OR (t.project_id=ANY($1) AND (c.id IS NULL OR p.project_id=t.project_id)))
@@ -297,7 +391,7 @@ async function archive(
   );
   const issued = new Map(
     data.contracts
-      ?.filter((c) => c.status === "signed" && c.serial && contracts.has(c.id))
+      ?.filter((c) => isIssuedContractStatus(c.status ?? "") && c.serial && contracts.has(c.id))
       .map((c) => [c.id, c.serial]),
   );
   if (!Array.isArray(index) || index.length > 2000) throw limit();
@@ -315,7 +409,7 @@ async function archive(
   const revisions = new Map<string, string>();
   if (issued.size) {
     const { rows } = await client.query(
-      "SELECT id,encode(sha256(convert_to(official_snapshot::text,'UTF8')),'hex') revision FROM studio_contracts WHERE id=ANY($1::uuid[]) AND status='signed'",
+      `SELECT id,encode(sha256(convert_to(official_snapshot::text,'UTF8')),'hex') revision FROM studio_contracts WHERE id=ANY($1::uuid[]) AND status IN (${issuedStatusesSql})`,
       [[...issued.keys()]],
     );
     for (const row of rows) revisions.set(row.id, row.revision);
@@ -409,7 +503,7 @@ export async function collect(
       const dossiers =
         "SELECT c.id,sc.customer_id " +
         projects +
-        " JOIN studio_customers sc ON sc.id=p.studio_customer_id WHERE c.status='signed' AND c.official_serial BETWEEN $2 AND $3 AND ($4::uuid[] IS NULL OR p.project_id=ANY($4))";
+        ` JOIN studio_customers sc ON sc.id=p.studio_customer_id WHERE c.status IN (${issuedStatusesSql}) AND c.official_serial BETWEEN $2 AND $3 AND ($4::uuid[] IS NULL OR p.project_id=ANY($4))`;
       params.push(...serials.split("-"), contractIds);
       if (k === "customers") sql += " AND c.id IN (SELECT id FROM dossier)";
       const where =
@@ -542,7 +636,7 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
   busy = true;
   try {
     let approvedPermissions: string[] = [];
-    const snapshot = await readOnly(async (client) => {
+    const { snapshot, coverage } = await readOnly(async (client) => {
       const { actor, atelier, atelierName } = await authorized(client);
       approvedPermissions = [...actor.permissions].sort();
       const time = (
@@ -568,10 +662,9 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
             20 * 1024 * 1024 - bytes,
           )
         : [];
-      return {
+      const base = {
         access,
         version: 1 as const,
-        reader: 1 as const,
         id: randomUUID(),
         atelier,
         atelierName,
@@ -583,6 +676,14 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
         reports,
         data,
         pdfs,
+      };
+      if (!input.structured) return { snapshot: { ...base, reader: 1 as const }, coverage: undefined };
+      const { readOfficialTemplate } = await import("./studio/officialTemplate");
+      const { archive: officialDocuments, coverage } = await collectStructuredOfficial(client, data, 20 * 1024 * 1024 - bytes,
+        () => readOfficialTemplate(drizzle(client)));
+      return {
+        snapshot: officialDocuments ? { ...base, reader: 2 as const, officialDocuments } : { ...base, reader: 1 as const },
+        coverage,
       };
     });
     const keyFile = process.env.HEKMAT_OFFLINE_SIGNING_KEY_FILE;
@@ -614,10 +715,12 @@ export async function makeExport(input: ReturnType<typeof parseExport>) {
         JSON.stringify({
           modules: snapshot.scope,
           pdfCount: snapshot.pdfs.length,
+          ...(snapshot.reader === 2 ? { officialCount: snapshot.officialDocuments.documents.length } : {}),
+          ...(coverage ? { officialCoverage: coverage } : {}),
         }),
       ],
     );
-    return { result, id: snapshot.id, time: snapshot.time };
+    return { result, id: snapshot.id, time: snapshot.time, coverage };
   } finally {
     busy = false;
   }

@@ -33,6 +33,10 @@ export const officialPresentationFields = [
   ["extras", "تجهیزات اضافی"], ["deliveryDetails", "توضیحات تحویل"],
 ] as const;
 export type OfficialValues = Record<string, string>;
+export const issuedContractStatuses = ["signed", "in_progress", "completed"] as const;
+export function isIssuedContractStatus(value: string) {
+  return issuedContractStatuses.some(status => status === value);
+}
 export function cleanOfficialInput(value: unknown): OfficialValues {
   const source = recordOf(value), clean: OfficialValues = {};
   for (const [k, label] of officialInputs) {

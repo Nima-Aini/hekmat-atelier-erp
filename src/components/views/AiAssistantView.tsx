@@ -18,6 +18,11 @@ const welcome = (): ChatMsg => ({
   timestamp: timeLabel(),
 });
 
+const providerConnectionMessage = {
+  authentication_failed: "آخرین تلاش برای احراز هویت Gemini رد شد.",
+  temporarily_unavailable: "آخرین تلاش برای اتصال به Gemini موفق نبود.",
+} as const;
+
 export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjectId }) => {
   const [mode, setMode] = useState<"chat" | "analysis">("chat");
   const [messages, setMessages] = useState<ChatMsg[]>([welcome()]);
@@ -33,7 +38,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
   const [phrase, setPhrase] = useState("");
   const [checkRequired, setCheckRequired] = useState(false);
   const [providerMessage, setProviderMessage] = useState("");
-  const [provider, setProvider] = useState<{ configured: boolean; lastModel: string | null; lastSuccess: string | null } | null>(null);
+  const [provider, setProvider] = useState<{ configured: boolean; lastModel: string | null; lastSuccess: string | null; connection?: string } | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
   const [analysisError, setAnalysisError] = useState("");
   const chatBottomRef = useRef<HTMLDivElement>(null);
@@ -170,7 +175,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       if (typeof provider?.lastModel !== "string") throw new AIRequestError("نتیجه آزمون قابل خواندن نیست.");
       setProvider(provider);
       setProviderMessage("ارتباط با Gemini برقرار است.");
-    } catch (error) { setProviderMessage(error instanceof AIRequestError ? error.message : "آزمون ارتباط انجام نشد."); }
+    } catch (error) {
+      setProviderMessage(error instanceof AIRequestError ? error.message : "آزمون ارتباط انجام نشد.");
+      await requestAI({ action: "provider_status" }).then(({ provider }) => {
+        if (typeof provider?.configured === "boolean") setProvider(provider);
+      }).catch(() => undefined);
+    }
     finally { setProviderBusy(false); }
   };
 
@@ -267,6 +277,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ selectedProjec
       <summary className="cursor-pointer font-bold">تنظیمات اتصال دستیار</summary>
       <p>انتخاب خودکار مدل Gemini</p>
       {provider && <p>{provider.configured ? "کلید اتصال در سرور ثبت شده است." : "کلید اتصال در سرور تنظیم نشده است."}</p>}
+      {provider?.connection && Object.hasOwn(providerConnectionMessage, provider.connection) &&
+        <p>{providerConnectionMessage[provider.connection as keyof typeof providerConnectionMessage]}</p>}
       {provider?.lastSuccess && <p>آخرین اتصال موفق {new Date(provider.lastSuccess).toLocaleString("fa-IR")} · {provider.lastModel}</p>}
       <button className="atelier-button-secondary" disabled={providerBusy} onClick={() => void testProvider()}>آزمون اتصال Gemini</button>
       {providerMessage && <p role="status">{providerMessage}</p>}

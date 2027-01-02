@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { LogIn, ShieldCheck, KeyRound, User } from "lucide-react";
 
@@ -10,6 +10,10 @@ export default function EmployeeLoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [passwordChanged, setPasswordChanged] = useState(false);
+  useEffect(() => {
+    setPasswordChanged(new URLSearchParams(window.location.search).get("passwordChanged") === "1");
+  }, []);
 
   const handleLogin = async (userToSubmit?: string, passToSubmit?: string) => {
     const u = userToSubmit || username;
@@ -70,6 +74,11 @@ export default function EmployeeLoginPage() {
           onSubmit={submit}
           className="rounded-3xl border border-red-950 bg-[#0b0b0d]/95 backdrop-blur-md p-6 sm:p-8 space-y-4 shadow-2xl"
         >
+          {passwordChanged && (
+            <p role="status" className="rounded-xl border border-emerald-800 p-3 text-sm text-emerald-300" dir="rtl">
+              رمز عبور با موفقیت تغییر کرد. لطفاً با رمز عبور جدید وارد شوید.
+            </p>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
               <User className="h-3.5 w-3.5 text-red-400" />

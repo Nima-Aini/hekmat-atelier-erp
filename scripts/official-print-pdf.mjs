@@ -3,11 +3,22 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import { renderOfficialContract } from "../src/lib/officialContractPrint.ts";
+import { renderOfficialContract, renderOfflineOfficialContract } from "../src/lib/officialContractPrint.ts";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
 const browser = await chromium.launch({ executablePath: process.env.UX_CHROMIUM_PATH, args: ["--no-sandbox"] });
+function assertTwoA3Pages(pdf) {
+  const bytes = pdf.toString("latin1");
+  assert.match(bytes, /^%PDF-/);
+  assert.equal([...bytes.matchAll(/\/Type\s*\/Page\b/g)].length, 2);
+  const boxes = [...bytes.matchAll(/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/g)];
+  assert.equal(boxes.length, 2);
+  for (const [, width, height] of boxes) {
+    assert.ok(Math.abs(Number(width) - 297 * 72 / 25.4) < 1, `A3 width: ${width}`);
+    assert.ok(Math.abs(Number(height) - 420 * 72 / 25.4) < 1, `A3 height: ${height}`);
+  }
+}
 try {
   const page = await browser.newPage({ viewport: {width: 390, height: 844} });
   const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRlmAAAAASUVORK5CYII=";
@@ -55,16 +66,28 @@ try {
     console.log("Both fardis-v1 JPEG SHA-256 digests verified.");
   }
   const pdf = await page.pdf({ path: process.env.OFFICIAL_PRINT_PDF_PATH || "/tmp/atelier-official-A3-sample.pdf", preferCSSPageSize: true, printBackground: true });
-  const bytes = pdf.toString("latin1");
-  assert.match(bytes, /^%PDF-/);
-  assert.equal([...bytes.matchAll(/\/Type\s*\/Page\b/g)].length, 2);
-  const boxes = [...bytes.matchAll(/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/g)];
-  assert.equal(boxes.length, 2);
-  for (const [, width, height] of boxes) {
-    assert.ok(Math.abs(Number(width) - 297 * 72 / 25.4) < 1, `A3 width: ${width}`);
-    assert.ok(Math.abs(Number(height) - 420 * 72 / 25.4) < 1, `A3 height: ${height}`);
-  }
+  assertTwoA3Pages(pdf);
   console.log("Official preview produced two A3 portrait PDF pages with blank optional slots.");
+  const offline = await browser.newPage({ offline: true, serviceWorkers: "block", viewport: { width: 390, height: 844 } });
+  const remoteRequests = [];
+  offline.on("request", request => { if (/^https?:/i.test(request.url())) remoteRequests.push(request.url()); });
+  await offline.setContent(renderOfflineOfficialContract({
+    ...snapshot, templateVersion: "fardis-v1", customerName: "نسخهٔ تاریخی ساختگی", customerAddress: "نشانی ثابت",
+  }, "0022", images));
+  assert.equal(await offline.locator(".paper").count(), 2);
+  assert.equal(await offline.locator('[data-field="serial"]').textContent(), "۰۰۲۲");
+  assert.equal(await offline.locator('[data-field="customerName"]').textContent(), "نسخهٔ تاریخی ساختگی");
+  assert.equal(await offline.locator('[data-field="customerAddress"]').textContent(), "نشانی ثابت");
+  assert.equal(await offline.locator("[contenteditable], a[href], #download").count(), 0);
+  assert.notEqual(await offline.locator(".paper").first().evaluate(element => element.style.transform), "");
+  const fetchBlocked = await offline.evaluate(async () => {
+    try { await fetch("https://offline-print.invalid"); return false; }
+    catch { return true; }
+  });
+  assert.equal(fetchBlocked, true);
+  assert.deepEqual(remoteRequests, []);
+  assertTwoA3Pages(await offline.pdf({ preferCSSPageSize: true, printBackground: true }));
+  console.log("Read-only offline revision produced two A3 portrait pages without network access.");
 } finally {
   await browser.close();
 }
