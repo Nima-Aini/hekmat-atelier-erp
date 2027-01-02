@@ -1,4 +1,5 @@
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink, truncate } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -65,4 +66,46 @@ it("reports an absent manifest, and rejects unsafe paths or manifest files", asy
 it("bounds the size of the manifest", async () => {
   await writeFile(join(directory, "issued.json"), Buffer.alloc(512 * 1024 + 1));
   await expect(inspectArchive(root, tenant)).rejects.toThrow("Invalid archive manifest");
+});
+
+it("verifies indexed file content with a bounded read and leaves originals untouched", async () => {
+  const content = Buffer.from("%PDF-1.7 synthetic archive bytes");
+  const digest = createHash("sha256").update(content).digest("hex");
+  const changed = Buffer.from("%PDF-1.7 different synthetic bytes");
+  const oversized = join(directory, missing + ".pdf");
+  const original = join(directory, "signed-original.pdf");
+  await Promise.all([
+    writeFile(join(directory, "issued.json"), JSON.stringify(
+      [digest, hash, missing].map(sha256 => ({ ...record, sha256 })),
+    )),
+    writeFile(join(directory, digest + ".pdf"), content),
+    writeFile(join(directory, hash + ".pdf"), changed),
+    writeFile(oversized, ""),
+    writeFile(original, "original test bytes"),
+  ]);
+  await truncate(oversized, 8 * 1024 * 1024 + 1);
+  expect(await inspectArchive(root, tenant)).not.toHaveProperty("integrity");
+  const report = await inspectArchive(root, tenant, { verifyDigests: true });
+  expect(report).toMatchObject({
+    indexedOfficialPdfs: 3,
+    unclassifiedPdfs: 1,
+    integrity: { verified: 1, mismatch: 1, deferred: 1, unstable: 0, bytesRead: content.length + changed.length },
+  });
+  expect(JSON.stringify(report)).not.toContain(digest);
+  expect(await readFile(original, "utf8")).toBe("original test bytes");
+  expect(await readFile(join(directory, hash + ".pdf"))).toEqual(changed);
+});
+
+it("defers files after the total verification budget is consumed", async () => {
+  const entries = Array.from({ length: 9 }, (_, i) => ({
+    ...record, sha256: (i + 1).toString(16).padStart(64, "0"),
+  }));
+  for (const { sha256 } of entries) {
+    const file = join(directory, sha256 + ".pdf");
+    await writeFile(file, "");
+    await truncate(file, 8 * 1024 * 1024);
+  }
+  await writeFile(join(directory, "issued.json"), JSON.stringify(entries));
+  const { integrity } = await inspectArchive(root, tenant, { verifyDigests: true });
+  expect(integrity).toEqual({ verified: 0, mismatch: 8, deferred: 1, unstable: 0, bytesRead: 64 * 1024 * 1024 });
 });

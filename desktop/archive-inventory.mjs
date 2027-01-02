@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { createHash } from "node:crypto";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,6 +8,8 @@ const manifestName = "issued.json";
 const manifestLimit = 512 * 1024;
 const digestPattern = /^[a-f0-9]{64}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const generatedPdfLimit = 8 * 1024 * 1024;
+const verificationBudget = 64 * 1024 * 1024;
 
 async function readManifest(directory) {
   const file = await open(join(directory, manifestName),
@@ -30,8 +33,36 @@ async function readManifest(directory) {
   }
 }
 
+async function checkPdfDigest(path, expected, listed, remaining) {
+  if (listed.size > generatedPdfLimit || listed.size > remaining) return { result: "deferred", bytes: 0 };
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = await file.stat();
+    if (!before.isFile() || before.ino !== listed.ino || before.dev !== listed.dev ||
+      before.size !== listed.size || before.mtimeMs !== listed.mtimeMs || before.ctimeMs !== listed.ctimeMs) {
+      return { result: "unstable", bytes: 0 };
+    }
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let bytes = 0;
+    while (bytes < before.size) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, before.size - bytes), bytes);
+      if (!bytesRead) return { result: "unstable", bytes };
+      bytes += bytesRead;
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+    const after = await file.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {
+      return { result: "unstable", bytes };
+    }
+    return { result: hash.digest("hex") === expected ? "verified" : "mismatch", bytes };
+  } finally {
+    await file.close();
+  }
+}
+
 // Trusted operator input only. Never return names, contract IDs or document content.
-export async function inspectArchive(root, tenant) {
+export async function inspectArchive(root, tenant, { verifyDigests = false } = {}) {
   if (!isAbsolute(root) || !/^(?:legacy|ws-[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(tenant)) {
     throw new Error("An absolute archive root and valid tenant are required");
   }
@@ -43,6 +74,7 @@ export async function inspectArchive(root, tenant) {
     skippedNonRegularEntries: 0, manifest: "missing",
   };
   const indexed = new Set();
+  const integrity = { verified: 0, mismatch: 0, deferred: 0, unstable: 0, bytesRead: 0 };
   try {
     const entries = await readManifest(directory);
     report.manifest = "present";
@@ -65,7 +97,8 @@ export async function inspectArchive(root, tenant) {
   }
 
   for await (const entry of await opendir(directory)) {
-    const meta = await lstat(join(directory, entry.name));
+    const file = join(directory, entry.name);
+    const meta = await lstat(file);
     if (!meta.isFile()) {
       report.skippedNonRegularEntries++;
       continue;
@@ -75,18 +108,28 @@ export async function inspectArchive(root, tenant) {
     report.allocatedBytes += meta.blocks * 512;
     if (!/\.pdf$/i.test(entry.name)) continue;
     report.pdfs++;
-    if (indexed.delete(entry.name)) report.indexedOfficialPdfs++;
-    else report.unclassifiedPdfs++;
+    if (!indexed.delete(entry.name)) {
+      report.unclassifiedPdfs++;
+      continue;
+    }
+    report.indexedOfficialPdfs++;
+    if (verifyDigests) {
+      const checked = await checkPdfDigest(file, entry.name.slice(0, 64), meta, verificationBudget - integrity.bytesRead);
+      integrity[checked.result]++;
+      integrity.bytesRead += checked.bytes;
+    }
   }
   report.missingIndexedPdfs = indexed.size;
-  return report;
+  return verifyDigests ? { ...report, integrity } : report;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const [root, tenant, ...extra] = process.argv.slice(2);
-    if (!root || !tenant || extra.length) throw new Error("Expected archive root and tenant");
-    console.log(JSON.stringify(await inspectArchive(root, tenant)));
+    const [root, tenant, option, ...extra] = process.argv.slice(2);
+    if (!root || !tenant || extra.length || (option && option !== "--verify-digests")) {
+      throw new Error("Expected archive root, tenant and optional --verify-digests");
+    }
+    console.log(JSON.stringify(await inspectArchive(root, tenant, { verifyDigests: option === "--verify-digests" })));
   } catch {
     console.error("Could not read the archive inventory. Check the directory and manifest.");
     process.exitCode = 1;
