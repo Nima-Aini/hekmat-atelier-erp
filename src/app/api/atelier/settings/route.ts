@@ -13,7 +13,7 @@ import { listAtelierCatalog, saveCatalog } from "@/services/studio/catalog";
 import { listExpenseCategories, saveExpenseCategory } from "@/services/studio/expenseCategories";
 export async function GET() {
   try {
-    await requireAnyPermission([
+    const actor = await requireAnyPermission([
       "settings.view", "studio.view", "studio.contract.view", "studio.contract.manage",
       "studio.daily_visits.view", "studio.daily_visits.manage", "studio.reservations.view",
       "studio.planning.view", "studio.calendar.view", "studio.personnel.view",
@@ -21,6 +21,7 @@ export async function GET() {
     ]);
     return NextResponse.json({
       success: true,
+      canChangeManagerPassword: actor.roleCode === "admin",
       ...await getAtelierConfigState(),
       projectTypes: await listProjectTypes(true),
       catalog: await listAtelierCatalog(true),

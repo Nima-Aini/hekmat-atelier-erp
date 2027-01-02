@@ -23,7 +23,9 @@ import { normalizeSerial, persianDigits } from "@/lib/officialContract";
 import { officialPageUploadLimit, readOfficialResponse, type OfficialPage, type OfficialReadiness } from "@/lib/officialReadiness";
 
 import { AppearanceSettings } from "./AppearanceSettings";
+import { ManagerPasswordSettings } from "./ManagerPasswordSettings";
 
+const ACCOUNT_SECURITY = "امنیت حساب کاربری";
 const TABS = [
   "ظاهر و رنگ‌بندی",
   "اطلاعات آتلیه",
@@ -61,6 +63,7 @@ export function FinalSettingsView() {
     [expenseCategories, setExpenseCategories] = useState<any[]>([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
+    [canChangeManagerPassword, setCanChangeManagerPassword] = useState(false),
     [saving, setSaving] = useState(false),
     [officialSaveState,setOfficialSaveState] = useState({revision:0,ok:false,text:""}),
     [system, setSystem] = useState<"status" | "backup" | "audit">("status");
@@ -76,6 +79,7 @@ export function FinalSettingsView() {
         setCatalog(data.catalog || []);
         setDailyVisitTitles(data.dailyVisitTitles || []);
         setExpenseCategories(data.expenseCategories || []);
+        setCanChangeManagerPassword(data.canChangeManagerPassword === true);
         setError("");
       })
       .catch((reason) => setError(reason.message))
@@ -119,7 +123,7 @@ export function FinalSettingsView() {
           <p className="atelier-kicker">تنظیمات اختصاصی حکمت آتلیه</p>
           <h1 className="mt-1 text-2xl font-black">تنظیمات</h1>
         </div>
-        {!['ظاهر و رنگ‌بندی','نوع پروژه','آیتم‌ها','پکیج‌ها','عناوین مراجعات روزانه','مدیریت سیستم'].includes(tab) && (
+        {!['ظاهر و رنگ‌بندی','نوع پروژه','آیتم‌ها','پکیج‌ها','عناوین مراجعات روزانه','مدیریت سیستم',ACCOUNT_SECURITY].includes(tab) && (
           <button
             onClick={() => void save()}
             disabled={saving}
@@ -131,7 +135,7 @@ export function FinalSettingsView() {
         )}
       </div>
       <div className="flex gap-2 overflow-x-auto pb-1">
-        {TABS.map((item) => (
+        {(canChangeManagerPassword ? [...TABS, ACCOUNT_SECURITY] : TABS).map((item) => (
           <button
             key={item}
             onClick={() => setTab(item)}
@@ -143,6 +147,7 @@ export function FinalSettingsView() {
       </div>
       <section className="atelier-panel p-4 sm:p-6">
         {tab === "ظاهر و رنگ‌بندی" && <AppearanceSettings />}
+        {tab === ACCOUNT_SECURITY && canChangeManagerPassword && <ManagerPasswordSettings />}
         {tab === "اطلاعات آتلیه" && (
           <Grid>
             <Text

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Pool } from "pg";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
 const require = createRequire(import.meta.url);
 const { chromium, request: playwrightRequest } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
 const base = process.env.UX_BASE_URL || "http://127.0.0.1:3310";
@@ -1123,6 +1124,33 @@ try {
  await page.reload(); assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
  await verifyOverviewTheme(page, "dark");
  await verifySectionRendering(page, "dark");
+
+ const previousBrowserSession = await playwrightRequest.newContext({ storageState: await page.context().storageState() });
+ try {
+  const updatedPassword = `رمز مرورگر ساختگی ${randomUUID()}`;
+  await page.goto(`${base}/settings`);
+  await page.getByRole("button", { name: "امنیت حساب کاربری", exact: true }).click();
+  const currentPassword = page.getByLabel("رمز عبور فعلی", { exact: true });
+  const newPassword = page.getByLabel("رمز عبور جدید", { exact: true });
+  const confirmation = page.getByLabel("تکرار رمز عبور جدید", { exact: true });
+  await currentPassword.fill(process.env.UX_ADMIN_PASSWORD);
+  await newPassword.fill(updatedPassword);
+  await confirmation.fill(updatedPassword);
+  await page.getByRole("button", { name: "نمایش رمز عبور جدید", exact: true }).click();
+  assert.equal(await newPassword.getAttribute("type"), "text");
+  await page.getByRole("button", { name: "نمایش رمز عبور جدید", exact: true }).click();
+  assert.equal(await newPassword.getAttribute("type"), "password");
+  await page.getByRole("button", { name: "ذخیره رمز عبور جدید", exact: true }).click();
+  await page.waitForURL(/employee-login\?passwordChanged=1/);
+  await page.getByRole("status").filter({ hasText: "رمز عبور با موفقیت تغییر کرد." }).waitFor();
+  assert.equal((await previousBrowserSession.get(`${base}/api/auth/employee-me`)).status(), 401);
+  await page.getByPlaceholder("نام کاربری یا شماره همراه").fill(process.env.UX_ADMIN_USERNAME);
+  await page.locator('input[type="password"]').fill(updatedPassword);
+  await page.getByRole("button", { name: "ورود به حساب کاربری" }).click();
+  await page.waitForURL(`${base}/dashboard`);
+ } finally {
+  await previousBrowserSession.dispose();
+ }
  assert.deepEqual(errors, []);
  console.log("UX browser smoke passed: authentication return URL, appearance persistence, contract deep links, time save/refresh, history and 390px mobile picker.");
 } finally {

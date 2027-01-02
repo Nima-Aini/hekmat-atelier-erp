@@ -15,6 +15,8 @@ export async function POST(req: Request) {
     const attemptKey = loginAttemptKey(username, clientAddress);
     await assertLoginAllowed(attemptKey);
 
+    // A login that reads the old credential must carry an issuance time from before any subsequent password change.
+    const issuedAt = Date.now();
     const [row] = await db
       .select({
         account: employeeAccounts,
@@ -52,7 +54,7 @@ export async function POST(req: Request) {
       role: { code: row.roleCode || row.employee.role || "visitor", name: row.roleName || "همکار" },
     });
 
-    response.cookies.set("employee_session", signSession(row.employee.id), {
+    response.cookies.set("employee_session", signSession(row.employee.id, issuedAt), {
       httpOnly: true,
       sameSite: "lax",
       secure: process.env.SECURE_COOKIES !== "false" && process.env.NODE_ENV === "production",
