@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLogs, equipmentReservations, invoices, payments, rentalEquipment, studioContractItems, studioContracts, studioInstallmentAllocations, studioInstallments, studioPlanningPersonnel, studioProjects } from "@/db/schema";
+import { auditLogs, equipmentReservations, invoiceItems, invoices, payments, rentalEquipment, studioContractItems, studioContracts, studioInstallmentAllocations, studioInstallments, studioPlanningPersonnel, studioProjects } from "@/db/schema";
 import { ApiError, assertUuid } from "@/lib/apiError";
 import { fixedMoney, moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import type { EmployeeContext } from "@/services/access";
@@ -162,8 +162,27 @@ export async function applyContractAmendment(
       contractId, title: item.title?.trim() || `اصلاحیه ${position + 1}`, quantity: item.quantity, unitPrice: item.unitPrice, position,
       updatedAt: new Date(), createdAt: new Date(),
     }));
+    const previousInvoiceItems = await tx.select().from(invoiceItems)
+      .where(eq(invoiceItems.invoiceId, row.invoice.id)).orderBy(invoiceItems.createdAt, invoiceItems.id).for("update");
+    const zero = BigInt(0);
+    if (!previousInvoiceItems.length || row.invoice.employeeId || row.invoice.intermediaryEmployeeId ||
+        [row.invoice.taxTotal, row.invoice.lineDiscountsTotal, row.invoice.cogsTotal].some(value => units(value ?? "0") !== zero) ||
+        previousInvoiceItems.some(item => !item.isCustom || item.productId ||
+          units(item.lineCogs) !== zero || units(item.discountAmount ?? "0") !== zero) ||
+        previousInvoiceItems.reduce((sum, item) => sum + units(item.lineTotal), zero) !== units(row.invoice.subtotal)) {
+      throw new ApiError(409, "اقلام فاکتور پیش از اصلاح به تطبیق مالی نیاز دارند.");
+    }
+    const updatedInvoiceItems = items.map(item => {
+      const lineTotal = fixedMoney(units(item.quantity) * units(item.unitPrice) / BigInt(100));
+      return {
+        invoiceId: row.invoice.id, productNameSnapshot: item.title, isCustom: true,
+        quantity: item.quantity, unitPrice: item.unitPrice, lineTotal, lineCogs: "0.00", lineProfit: lineTotal,
+      };
+    });
     await tx.delete(studioContractItems).where(eq(studioContractItems.contractId, contractId));
     await tx.insert(studioContractItems).values(items);
+    await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, row.invoice.id));
+    await tx.insert(invoiceItems).values(updatedInvoiceItems);
     if (installments.length || schedule.length) {
       await tx.delete(studioInstallments).where(eq(studioInstallments.contractId, contractId));
       if (schedule.length) {
@@ -181,6 +200,7 @@ export async function applyContractAmendment(
       .where(eq(studioProjects.id, row.contract.studioProjectId));
     await tx.update(invoices).set({
       subtotal: preview.subtotal, invoiceDiscount: input.discountAmount, grandTotal: preview.total,
+      grossProfitTotal: preview.total,
       paidAmount: preview.received, balanceDue: preview.outstanding, paymentStatus: amendmentStatus(preview.received, preview.total),
       updatedAt: new Date(),
     }).where(eq(invoices.id, row.invoice.id));
@@ -188,6 +208,8 @@ export async function applyContractAmendment(
       requestKey: input.requestKey, reason: input.reason.trim(), previous: row.contract.totalAmount, next: preview.total,
       received: preview.received, outstanding: preview.outstanding, credit: preview.credit, invoiceId: row.invoice.id,
       installmentCount: schedule.length,
+      previousInvoiceItems,
+      updatedInvoiceItems,
     };
     await logAuditEvent("ATELIER_CONTRACT_AMENDED", "studio_contract", contractId, details, {
       userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName,

@@ -7,7 +7,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, pool } from "../src/db";
 import { migrateDatabase } from "../src/db/migrate";
 import {
-  accountBalanceAdjustments, accounts, atelierExpenseSources, auditLogs, customers, employeeProjectAssignments, employees, payments, equipmentReservations, expenses, invoices, rentalEquipment,
+  accountBalanceAdjustments, accounts, atelierExpenseSources, auditLogs, customers, employeeProjectAssignments, employees, payments, equipmentReservations, expenses, invoiceItems, invoices, rentalEquipment,
   studioProjects,
   studioCalendarEvents, studioContractItems, studioContracts, studioCustomers, studioDailyVisits, studioEquipment,
   studioInstallmentAllocations, studioInstallments, studioPersonnel, studioPlanningPersonnel, studioProjectPayments, studioProjectTypes, studioReservations,
@@ -228,9 +228,18 @@ describe("Final Iranian atelier workflow", () => {
     expect(after.paidAmount).toBe(before.paidAmount);
     expect(after.grandTotal).toBe("1000000.00");
     expect(after.balanceDue).toBe("1000000.00");
+    const lines = await db.select().from(invoiceItems).where(eq(invoiceItems.invoiceId, approved.invoiceId!));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ productNameSnapshot: "خدمت اصلاح‌شده", unitPrice: "600000.00", lineTotal: "1200000.00" });
+    expect(after.subtotal).toBe(lines[0].lineTotal);
     expect((await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, draft.id))).length).toBe(2);
     expect((await db.select().from(payments).where(eq(payments.invoiceId, approved.invoiceId!))).length).toBe(0);
-    expect(await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, draft.id), eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED")))).toHaveLength(1);
+    const events = await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, draft.id), eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED")));
+    expect(events).toHaveLength(1);
+    expect(events[0].details).toMatchObject({
+      previousInvoiceItems: [{ productNameSnapshot: "خدمت اولیه", lineTotal: "1000000.00" }],
+      updatedInvoiceItems: [{ productNameSnapshot: "خدمت اصلاح‌شده", lineTotal: "1200000.00" }],
+    });
   });
 
   it("blocks amendment when installment allocations or active planning would be orphaned", async () => {
