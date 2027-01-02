@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ApiError, apiError, assertUuidWithMessage } from "@/lib/apiError";
 import { NextResponse } from "next/server";
 import { assertAIAdministrator, canAccessPermission, getEmployeeContext } from "@/services/access";
-import { queryAIAssistant, chatWithAI, geminiStatus, testGemini, interpretDraftMessage, type ChatMessage } from "@/services/ai";
+import { queryAIAssistant, chatWithAI, testGemini, interpretDraftMessage, type ChatMessage } from "@/services/ai";
 import { availableAIOperations, cancelAIOperation, isAIReadOperation, prepareAIOperation, executeAIOperation, getAIOperationStatus } from "@/services/aiOperations";
 
 import { activeCreationDraft, cancelCreationDraft, continueCreationDraft, recognizeCreation, startContractFields, startReservationFields, startCreationDraft, isEditDraft, resumeCreationDraft, draftCatalog, contractTypeOptions, suspendedContractOptions, startCustomerForContract, startNaturalCustomerEdit, recoverContractCustomer } from "@/services/aiCreationDrafts";
@@ -14,6 +14,7 @@ import { moneyUnits, fixedMoney } from "@/lib/contractPaymentPlan";
 import { managementReports } from "@/lib/aiBusinessContract";
 import { toLatinDigits } from "@/lib/dateUtils";
 import { geminiRequest } from "@/services/geminiRouter";
+import { geminiStatus } from "@/services/geminiRuntime";
 
 export async function POST(req: Request) {
   const requestId = randomUUID();

@@ -5,7 +5,14 @@ export const LIVE_STATUSES = [
   "REQUESTED", "PROVISIONING", "DATABASE_READY", "MANAGER_READY", "STARTING", "VERIFYING", "ACTIVE", "FAILED", "SUSPENDED",
 ] as const;
 export type LiveStatus = typeof LIVE_STATUSES[number];
-export type LiveAtelier = { id: string; label: string; status: LiveStatus; error?: string; desktop?: "preparing"|"review"|"ready"|"off"; approval?: boolean; offlineAllowed?: boolean; offlineReason?: string };
+const geminiStates = ["not_configured", "unverified", "connected", "authentication_failed", "temporarily_unavailable"] as const;
+export type RuntimeGeminiState = (typeof geminiStates)[number] | "runtime_unavailable";
+
+export function runtimeGeminiState(header: string | null): RuntimeGeminiState {
+  return geminiStates.find(state => state === header) ?? "runtime_unavailable";
+}
+
+export type LiveAtelier = { id: string; label: string; status: LiveStatus; error?: string; desktop?: "preparing"|"review"|"ready"|"off"; approval?: boolean; offlineAllowed?: boolean; offlineReason?: string; gemini?: RuntimeGeminiState };
 export const CONTROL_SOCKET = "/run/hekmat-atelier/control.sock";
 export const CONTROL_BODY_MAX = 16384;
 const CONTROL_REPLY_MAX = 512 * 1024;

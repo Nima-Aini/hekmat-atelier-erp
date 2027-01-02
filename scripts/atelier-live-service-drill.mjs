@@ -53,6 +53,15 @@ async function waitFor(status, ids) {
   }
   assert.fail("Timed out waiting for " + status);
 }
+async function checkPlatformGemini() {
+  if (staging) return;
+  const current = await jobs();
+  for (const id of ids) {
+    const job = current.find(row => row.id === id);
+    assert.equal(job?.gemini, "unverified", "Expected a configured runtime before any Gemini request");
+  }
+}
+
 function checkGemini() {
   if (!staging) execFileSync("sudo", [process.execPath, "scripts/atelier-gemini-check.mjs", "--runtimes"], {stdio:"inherit"});
 }
@@ -71,6 +80,7 @@ for (const id of ids) {
 }
 await waitFor("ACTIVE", ids);
 checkGemini();
+await checkPlatformGemini();
 const login = (id, password) => request("/api/auth/employee-login", "POST", { username: id, password });
 const alpha = signedCookie(await login("drill-alpha:manager", password), "__Host-hekmat_atelier_route");
 const beta = signedCookie(await login("drill-beta:manager", password), "__Host-hekmat_atelier_route");
@@ -283,6 +293,7 @@ const systemctl = (args, stdio = "ignore") => execFileSync(staging ? "systemctl"
 systemctl(["restart", "hekmat-atelier-operator.service", "hekmat-atelier-runtime@2.service"]);
 await waitFor("ACTIVE", ids);
 checkGemini();
+await checkPlatformGemini();
 assert.equal((await login("drill-beta:manager", password)).status, 200);
 assert.equal((await login("drill-alpha:manager-renamed", patch.password)).status, 200);
 if (staging) {
@@ -323,6 +334,7 @@ if (!staging) {
   }
   await waitFor("ACTIVE", ids);
   await awaitCredentials();
+  await checkPlatformGemini();
   console.log("Both tenant runtimes received the rotated and restored synthetic credentials.");
 
   const username = "drill-alpha:manager-renamed";
