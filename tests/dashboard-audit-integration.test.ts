@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 const state = vi.hoisted(() => ({ actorId: "da000000-0000-4000-8000-000000000001", deniedProject: "", allowed: [] as string[] }));
 vi.mock("@/services/access", async () => {
   const { ApiError } = await import("../src/lib/apiError");
@@ -168,6 +168,47 @@ describe("Production audit regression on disposable database", () => {
     expect((await getFinalDashboard(state.allowed, false, { range, actor })).overview.contractCount).toBe(301);
     expect(await listContracts(undefined, state.allowed)).toHaveLength(1);
   });
+  it("retains complete ordering and search through the last page of 10,000 authorized contracts", async () => {
+    const prefix = "AUDIT-DEEP-PAGE-";
+    const contractNumber = (position: number) => prefix + String(position).padStart(5, "0");
+    await db.execute(sql`
+      INSERT INTO studio_contracts (contract_number, studio_project_id, project_type_id, status, program_date, delivery_commitment_date)
+      SELECT ${prefix} || lpad(position::text, 5, '0'), ${a.project.id}::uuid, ${a.projectTypeId}::uuid,
+        CASE WHEN position % 2 = 0 THEN 'completed' ELSE 'in_progress' END,
+        '2040-01-01'::timestamp + position * interval '1 minute', '2040-02-01'::timestamp
+      FROM generate_series(1, 10000) AS position
+    `);
+    await db.insert(studioContracts).values({
+      contractNumber: contractNumber(10001), studioProjectId: b.project.id, projectTypeId: b.projectTypeId,
+      status: "completed", programDate: new Date("2040-03-01T00:00:00Z"),
+      deliveryCommitmentDate: new Date("2040-03-02T00:00:00Z"),
+    });
+    try {
+      const read = async (page: number, search = prefix) => {
+        const response = await readContracts(new NextRequest(
+          `http://localhost/api/atelier/contracts?status=approved&page=${page}&pageSize=200&sort=date_asc&search=${encodeURIComponent(search)}`,
+        ));
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      const started = performance.now();
+      const last = await read(50);
+      const duration = Math.round(performance.now() - started);
+      const first = await read(1);
+      const prior = await read(49);
+      expect(first.contracts[0].contractNumber).toBe(contractNumber(1));
+      expect(prior.contracts.at(-1).contractNumber).toBe(contractNumber(9800));
+      expect(last.contracts.map((row: { contractNumber: string }) => row.contractNumber))
+        .toEqual(Array.from({ length: 200 }, (_, index) => contractNumber(9801 + index)));
+      expect(last.hasMore).toBe(false);
+      expect((await read(51)).contracts).toEqual([]);
+      expect((await read(1, prefix + "۱۰۰۰۰")).contracts.map((row: { contractNumber: string }) => row.contractNumber))
+        .toEqual([contractNumber(10000)]);
+      console.info(`Synthetic contract page 50: ${duration} ms (10,000 authorized rows)`);
+    } finally {
+      await db.delete(studioContracts).where(sql`strpos(${studioContracts.contractNumber}, ${prefix}) = 1`);
+    }
+  }, 30000);
   it("counts all authorized contracts in a Tehran calendar month and excludes both adjacent months", async () => {
     const start = jalaliToGregorian({ year: 1410, month: 1, day: 1 });
     const end = jalaliToGregorian({ year: 1410, month: 2, day: 1 });
