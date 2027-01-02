@@ -194,7 +194,7 @@ describe("Final Iranian atelier workflow", () => {
   });
 
   it("applies an approved amendment atomically and idempotently without creating a receipt", async () => {
-    const { applyContractAmendment } = await import("../src/services/studio/contractAmendment");
+    const { applyContractAmendment, previewAmendmentAmounts } = await import("../src/services/studio/contractAmendment");
     const draft = await createPendingContract(actor, {
       idempotencyKey: randomUUID(), projectTypeId: typeId, customerName: "اصلاحیه ساختگی",
       mobile: `0917${Date.now().toString().slice(-7)}`, programDate: tomorrow(),
@@ -202,6 +202,7 @@ describe("Final Iranian atelier workflow", () => {
       paidAmount: 0,
     });
     const approved = await approveContract(actor, draft.id);
+    await db.update(invoices).set({ status: "corrected" }).where(eq(invoices.id, approved.invoiceId!));
     const [before] = await db.select().from(invoices).where(eq(invoices.id, approved.invoiceId!));
     const [current] = await db.select().from(studioContracts).where(eq(studioContracts.id, draft.id));
     const input = {
@@ -211,16 +212,25 @@ describe("Final Iranian atelier workflow", () => {
       discountAmount: "200000.00", expectedDeposit: "0.00",
       paymentPlan: { expectedDeposit: "0.00", dueDates: ["2030-01-01T10:00:00.000Z", "2030-02-01T10:00:00.000Z"] },
     };
-    const result = await applyContractAmendment(actor, draft.id, input);
+    for (const permission of ["studio.contract.manage", "studio.finance.manage"]) {
+      const limited = { ...actor, permissions: new Set([permission]) };
+      await expect(applyContractAmendment(limited, draft.id, input)).rejects.toMatchObject({ status: 403 });
+    }
+    await expect(previewAmendmentAmounts(actor, draft.id, input)).resolves.toMatchObject({ invoiceId: approved.invoiceId });
+    const results = await Promise.all([applyContractAmendment(actor, draft.id, input), applyContractAmendment(actor, draft.id, input)]);
+    expect(results.map(result => result.idempotent).sort()).toEqual([false, true]);
+    const result = results.find(item => !item.idempotent);
     expect(result).toMatchObject({ idempotent: false, total: "1000000.00", received: "0.00", outstanding: "1000000.00", installmentCount: 2 });
     const replay = await applyContractAmendment(actor, draft.id, input);
     expect(replay.idempotent).toBe(true);
     const [after] = await db.select().from(invoices).where(eq(invoices.id, approved.invoiceId!));
+    expect(after.status).toBe("corrected");
     expect(after.paidAmount).toBe(before.paidAmount);
     expect(after.grandTotal).toBe("1000000.00");
     expect(after.balanceDue).toBe("1000000.00");
     expect((await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, draft.id))).length).toBe(2);
     expect((await db.select().from(payments).where(eq(payments.invoiceId, approved.invoiceId!))).length).toBe(0);
+    expect(await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, draft.id), eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED")))).toHaveLength(1);
   });
 
   it("blocks amendment when installment allocations or active planning would be orphaned", async () => {
@@ -266,6 +276,25 @@ describe("Final Iranian atelier workflow", () => {
     const [planningCurrent] = await db.select().from(studioContracts).where(eq(studioContracts.id, planningContract.id));
     await expect(applyContractAmendment(actor, planningContract.id, proposal(planningCurrent.updatedAt.toISOString()))).rejects.toThrow("تخصیص برنامه‌ریزی");
     expect((await db.select().from(studioPlanningPersonnel).where(eq(studioPlanningPersonnel.id, planning.id))).length).toBe(1);
+
+    const equipmentContract = await make("حفاظت تجهیز ساختگی");
+    const [equipmentItem] = await db.select().from(studioContractItems).where(eq(studioContractItems.contractId, equipmentContract.id)).limit(1);
+    const equipment = await createStudioEquipment({ title: "تجهیز آزمون اصلاحیه", category: "camera", serialNumber: randomUUID(), currentHealthStatus: "healthy", locationType: "in_studio" });
+    const from = tomorrow(), to = new Date(+from + 3600000);
+    const [reserve] = await db.insert(equipmentReservations).values({
+      equipmentId: equipment.id, studioProjectId: equipmentContract.project.id, contractItemId: equipmentItem.id,
+      reservedFrom: from, reservedTo: to,
+    }).returning();
+    const [equipmentCurrent] = await db.select().from(studioContracts).where(eq(studioContracts.id, equipmentContract.id));
+    await expect(applyContractAmendment(actor, equipmentContract.id, proposal(equipmentCurrent.updatedAt.toISOString()))).rejects.toThrow("وابستگی تجهیز یا اجاره");
+    expect(await db.select().from(equipmentReservations).where(eq(equipmentReservations.id, reserve.id))).toHaveLength(1);
+    await db.delete(equipmentReservations).where(eq(equipmentReservations.id, reserve.id));
+    const [rental] = await db.insert(rentalEquipment).values({
+      studioProjectId: equipmentContract.project.id, contractItemId: equipmentItem.id,
+      itemTitle: "اجارهٔ ساختگی", rentalCompany: "شرکت ساختگی", pickupDate: from, returnDate: to,
+    }).returning();
+    await expect(applyContractAmendment(actor, equipmentContract.id, proposal(equipmentCurrent.updatedAt.toISOString()))).rejects.toThrow("وابستگی تجهیز یا اجاره");
+    expect(await db.select().from(rentalEquipment).where(eq(rentalEquipment.id, rental.id))).toHaveLength(1);
   });
 
   it("plans every contract item with wage snapshots and conflict protection", async () => {

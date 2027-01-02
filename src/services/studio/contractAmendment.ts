@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLogs, invoices, payments, studioContractItems, studioContracts, studioInstallmentAllocations, studioInstallments, studioPlanningPersonnel, studioProjects } from "@/db/schema";
+import { auditLogs, equipmentReservations, invoices, payments, rentalEquipment, studioContractItems, studioContracts, studioInstallmentAllocations, studioInstallments, studioPlanningPersonnel, studioProjects } from "@/db/schema";
 import { ApiError, assertUuid } from "@/lib/apiError";
 import { fixedMoney, moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
 import type { EmployeeContext } from "@/services/access";
@@ -48,13 +48,13 @@ export function amendmentAmounts(previous: string, receipts: string[], proposal:
 }
 
 export async function previewAmendmentAmounts(actor: EmployeeContext, id: string, proposal: AmendmentPrice) {
-  if (!actor.permissions.has("*")) throw new ApiError(403, "دسترسی اصلاح قرارداد وجود ندارد.");
+  requireAmendmentPermission(actor);
   assertUuid(id);
   return db.transaction(async tx => {
     const [row] = await tx.select({ contract: studioContracts, invoice: invoices }).from(studioContracts)
       .innerJoin(invoices, eq(invoices.id, studioContracts.invoiceId))
       .where(eq(studioContracts.id, id)).limit(1);
-    if (!row || !["signed", "in_progress", "completed"].includes(row.contract.status) || row.invoice.status !== "issued")
+    if (!row || !["signed", "in_progress", "completed"].includes(row.contract.status) || !["issued", "corrected"].includes(row.invoice.status))
       throw new ApiError(409, "قرارداد تأییدشده با فاکتور فعال یافت نشد.");
     const posted = await tx.select({ amount: payments.amount, kind: payments.paymentType }).from(payments)
       .where(and(eq(payments.invoiceId, row.invoice.id), eq(payments.status, "completed")));
@@ -62,7 +62,7 @@ export async function previewAmendmentAmounts(actor: EmployeeContext, id: string
     if (posted.some(p => p.kind !== "customer_receipt")
       || units(row.invoice.grandTotal) !== units(preview.previous)
       || units(row.invoice.paidAmount) !== units(preview.received)
-      || units(row.invoice.balanceDue) + units(preview.received) !== units(preview.previous))
+      || units(row.invoice.balanceDue) !== outstandingUnits(preview.previous, preview.received))
       throw new ApiError(409, "فاکتور و دریافت‌ها پیش از اصلاح باید تطبیق داده شوند.");
     return { ...preview, invoiceId: row.invoice.id, revision: row.contract.updatedAt.toISOString() };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
@@ -76,9 +76,14 @@ export type ContractAmendmentInput = AmendmentPrice & {
 };
 
 function requireAmendmentPermission(actor: EmployeeContext) {
-  if (!actor.permissions.has("*") && !actor.permissions.has("studio.finance.manage") && !actor.permissions.has("studio.contract.manage")) {
+  if (!actor.permissions.has("*")) {
     throw new ApiError(403, "دسترسی ثبت اصلاح قرارداد وجود ندارد.");
   }
+}
+
+function outstandingUnits(total: string, received: string) {
+  const amount = units(total) - units(received);
+  return amount > BigInt(0) ? amount : BigInt(0);
 }
 
 function amendmentStatus(received: string, total: string) {
@@ -100,16 +105,17 @@ export async function applyContractAmendment(
     throw new ApiError(422, "کلید یکتای اصلاح قرارداد معتبر نیست.");
   }
   return db.transaction(async tx => {
+    const [row] = await tx.select({ contract: studioContracts, invoice: invoices })
+      .from(studioContracts).innerJoin(invoices, eq(invoices.id, studioContracts.invoiceId))
+      .where(eq(studioContracts.id, contractId)).for("update").limit(1);
+    if (!row) throw new ApiError(409, "قرارداد تأییدشده با فاکتور فعال یافت نشد.");
     const [prior] = await tx.select({ details: auditLogs.details })
       .from(auditLogs)
       .where(and(eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED"), eq(auditLogs.entityId, contractId), sql`(${auditLogs.details}->>'requestKey') = ${input.requestKey}`))
       .limit(1);
     if (prior) return { idempotent: true, details: prior.details };
 
-    const [row] = await tx.select({ contract: studioContracts, invoice: invoices })
-      .from(studioContracts).innerJoin(invoices, eq(invoices.id, studioContracts.invoiceId))
-      .where(eq(studioContracts.id, contractId)).for("update").limit(1);
-    if (!row || !["signed", "in_progress", "completed"].includes(row.contract.status) || row.invoice.status !== "issued") {
+    if (!["signed", "in_progress", "completed"].includes(row.contract.status) || !["issued", "corrected"].includes(row.invoice.status)) {
       throw new ApiError(409, "قرارداد تأییدشده با فاکتور فعال یافت نشد.");
     }
     if (row.contract.updatedAt.toISOString() !== input.expectedRevision) {
@@ -119,20 +125,26 @@ export async function applyContractAmendment(
       .from(payments).where(and(eq(payments.invoiceId, row.invoice.id), eq(payments.status, "completed")));
     if (posted.some(p => p.kind !== "customer_receipt")
       || units(row.invoice.grandTotal) !== units(row.contract.totalAmount)
-      || units(row.invoice.paidAmount) !== posted.reduce((sum, p) => sum + units(p.amount), BigInt(0))) {
+      || units(row.invoice.paidAmount) !== posted.reduce((sum, p) => sum + units(p.amount), BigInt(0))
+      || units(row.invoice.balanceDue) !== outstandingUnits(row.contract.totalAmount, row.invoice.paidAmount)) {
       throw new ApiError(409, "فاکتور و دریافت‌ها پیش از اصلاح باید تطبیق داده شوند.");
     }
     const preview = amendmentAmounts(row.contract.totalAmount, posted.map(p => p.amount), input);
     const itemRows = await tx.select({ id: studioContractItems.id }).from(studioContractItems)
-      .where(eq(studioContractItems.contractId, contractId));
+      .where(eq(studioContractItems.contractId, contractId)).for("update");
     if (itemRows.length) {
       const itemIds = itemRows.map(item => item.id);
       const [planned] = await tx.select({ id: studioPlanningPersonnel.id }).from(studioPlanningPersonnel)
-        .where(and(inArray(studioPlanningPersonnel.contractItemId, itemIds), eq(studioPlanningPersonnel.status, "active"))).limit(1);
-      if (planned) throw new ApiError(409, "این قرارداد تخصیص برنامه‌ریزی فعال دارد و پیش از اصلاح باید برنامه‌ریزی آن بررسی شود.");
+        .where(inArray(studioPlanningPersonnel.contractItemId, itemIds)).limit(1);
+      if (planned) throw new ApiError(409, "این قرارداد تخصیص برنامه‌ریزی دارد و پیش از اصلاح باید برنامه‌ریزی آن بررسی شود.");
+      const [reserved] = await tx.select({ id: equipmentReservations.id }).from(equipmentReservations)
+        .where(inArray(equipmentReservations.contractItemId, itemIds)).limit(1);
+      const [rented] = await tx.select({ id: rentalEquipment.id }).from(rentalEquipment)
+        .where(inArray(rentalEquipment.contractItemId, itemIds)).limit(1);
+      if (reserved || rented) throw new ApiError(409, "این قرارداد وابستگی تجهیز یا اجاره دارد و اقلام آن باید در مسیر حفظ وابستگی‌ها اصلاح شوند.");
     }
     const installments = await tx.select().from(studioInstallments)
-      .where(eq(studioInstallments.contractId, contractId)).orderBy(studioInstallments.position);
+      .where(eq(studioInstallments.contractId, contractId)).orderBy(studioInstallments.position).for("update");
     if (installments.length && !input.paymentPlan) {
       throw new ApiError(409, "این قرارداد برنامه اقساط دارد و اصلاح آن باید با برنامهٔ جدید اقساط انجام شود.");
     }

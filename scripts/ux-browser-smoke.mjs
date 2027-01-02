@@ -1125,10 +1125,11 @@ try {
  await verifyOverviewTheme(page, "dark");
  await verifySectionRendering(page, "dark");
 
- const lifecycleId = approved.contract.id;
+ const lifecycleId = id;
  const { rows: [priorOfficial] } = await auditPool.query(
-  "SELECT status,official_serial,official_snapshot FROM studio_contracts WHERE id=$1", [lifecycleId],
+  "SELECT contract_number,status,official_serial,official_snapshot FROM studio_contracts WHERE id=$1", [lifecycleId],
  );
+ assert.ok(priorOfficial, "The synthetic contract used for lifecycle verification must exist");
  const historicalId = randomUUID();
  try {
   await auditPool.query(`
@@ -1143,7 +1144,7 @@ try {
     lifecycleId,status,"9531",JSON.stringify({ templateVersion:"fardis-v1",customerName:"مشتری ساختگی گردش سند" }),
    ]);
    await page.goto(`${base}/contracts?status=%22approved%22`);
-   const card = page.locator("article").filter({ hasText: contractSaved.contract.contractNumber });
+   const card = page.locator("article").filter({ hasText: priorOfficial.contract_number });
    await card.getByText(caption, { exact: true }).waitFor();
    assert.equal(await card.getByRole("link", { name: "چاپ قرارداد رسمی A3" }).getAttribute("href"),
     `/api/atelier/contracts/${lifecycleId}/official`);
