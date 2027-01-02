@@ -1149,7 +1149,8 @@ try {
  const amendCard = page.locator("article").filter({ hasText: priorOfficial.contract_number });
  await amendCard.getByRole("button", { name: "ویرایش قرارداد تأییدشده", exact: true }).click();
  const amendmentDialog = page.getByRole("dialog", { name: "ویرایش قرارداد تأییدشده", exact: true });
- await amendmentDialog.getByLabel("قیمت واحد ردیف 1", { exact: true }).fill("۱۲۰۰۰");
+ await amendmentDialog.getByLabel("تعداد ردیف 1", { exact: true }).fill("۲");
+ await amendmentDialog.getByLabel("قیمت واحد ردیف 1", { exact: true }).fill("۶۰۰۰");
  await amendmentDialog.getByLabel("دلیل اصلاح", { exact: true }).fill("آزمون ساختگی اصلاح قرارداد");
  await amendmentDialog.getByRole("button", { name: "پیش‌نمایش اصلاحیه", exact: true }).click();
  await amendmentDialog.getByText("مبلغ جدید", { exact: true }).waitFor();

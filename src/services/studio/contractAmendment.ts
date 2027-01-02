@@ -60,6 +60,7 @@ type AmendmentTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 function planItemChanges(contractId: string, proposal: AmendmentPrice, itemRows: ContractItem[]) {
   const previousItems = new Map(itemRows.map(item => [item.id, item]));
   const retainedIds = new Set<string>();
+  const reshapedIds: string[] = [];
   const items = proposal.items.map((item, position) => {
     if (item.itemId === undefined) {
       return { contractId, title: item.title?.trim() || `اصلاحیه ${position + 1}`, quantity: item.quantity, unitPrice: item.unitPrice, position };
@@ -69,17 +70,18 @@ function planItemChanges(contractId: string, proposal: AmendmentPrice, itemRows:
     if (!previous || retainedIds.has(previous.id)) {
       throw new ApiError(422, "شناسهٔ ردیف حفظ‌شده معتبر نیست یا تکرار شده است.");
     }
-    if ((item.title !== undefined && item.title.trim() !== previous.title) || units(item.quantity) !== units(previous.quantity)) {
-      throw new ApiError(409, "برای ردیف حفظ‌شده فقط تغییر قیمت یا ترتیب مجاز است.");
-    }
+    const title = item.title === undefined || item.title === previous.title ? previous.title : item.title.trim();
+    if (!title) throw new ApiError(422, "عنوان ردیف حفظ‌شده الزامی است.");
+    const quantity = fixedMoney(units(item.quantity));
+    if (title !== previous.title || units(quantity) !== units(previous.quantity)) reshapedIds.push(previous.id);
     retainedIds.add(previous.id);
     return {
-      id: previous.id, contractId, title: previous.title, quantity: previous.quantity, unitPrice: item.unitPrice,
+      id: previous.id, contractId, title, quantity, unitPrice: item.unitPrice,
       position, description: previous.description, notes: previous.notes,
     };
   });
   const removed = itemRows.filter(item => !retainedIds.has(item.id));
-  return { items, removed };
+  return { items, removed, reshapedIds };
 }
 
 async function readItemDependencies(tx: AmendmentTransaction, itemIds: string[]) {
@@ -136,6 +138,15 @@ function confirmationSnapshot(
   ])).digest("hex");
 }
 
+function assertItemShapeAllowed(
+  reshapedIds: string[], dependencies: Awaited<ReturnType<typeof readItemDependencies>>,
+) {
+  const reshaped = new Set(reshapedIds);
+  if (dependencies.some(link => link.itemId && reshaped.has(link.itemId))) {
+    throw new ApiError(409, "نام و تعداد قلم دارای وابستگی قابل تغییر نیست. قیمت یا ترتیب آن را تغییر دهید.");
+  }
+}
+
 export async function previewAmendmentAmounts(actor: EmployeeContext, id: string, proposal: AmendmentPrice) {
   requireAmendmentPermission(actor);
   assertUuid(id);
@@ -157,8 +168,9 @@ export async function previewAmendmentAmounts(actor: EmployeeContext, id: string
     assertAmendableInvoiceItems(row.invoice, lines);
     const itemRows = await tx.select().from(studioContractItems)
       .where(eq(studioContractItems.contractId, id)).orderBy(studioContractItems.position, studioContractItems.id);
-    const { items, removed } = planItemChanges(id, proposal, itemRows);
+    const { items, removed, reshapedIds } = planItemChanges(id, proposal, itemRows);
     const dependencies = await readItemDependencies(tx, itemRows.map(item => item.id));
+    assertItemShapeAllowed(reshapedIds, dependencies);
     const linksByItem = new Map<string, Set<"personnel" | "equipment" | "rental">>();
     for (const link of dependencies) {
       if (!link.itemId) continue;
@@ -299,9 +311,10 @@ export async function applyContractAmendment(
     const preview = amendmentAmounts(row.contract.totalAmount, posted.map(p => p.amount), input);
     const itemRows = await tx.select().from(studioContractItems)
       .where(eq(studioContractItems.contractId, contractId)).for("update");
-    const { items, removed } = planItemChanges(contractId, input, itemRows);
+    const { items, removed, reshapedIds } = planItemChanges(contractId, input, itemRows);
     const removedIds = removed.map(item => item.id);
-    const dependencies = await readItemDependencies(tx, removedIds);
+    const dependencies = await readItemDependencies(tx, [...removedIds, ...reshapedIds]);
+    assertItemShapeAllowed(reshapedIds, dependencies);
     if (dependencies.some(row => row.type === "personnel")) {
       throw new ApiError(409, "این قرارداد تخصیص برنامه‌ریزی دارد و پیش از اصلاح باید برنامه‌ریزی آن بررسی شود.");
     }
@@ -331,7 +344,7 @@ export async function applyContractAmendment(
     if (newItems.length) await tx.insert(studioContractItems).values(newItems);
     for (const item of items) {
       if (item.id) {
-        await tx.update(studioContractItems).set({ unitPrice: item.unitPrice, position: item.position, updatedAt: new Date() })
+        await tx.update(studioContractItems).set({ title: item.title, quantity: item.quantity, unitPrice: item.unitPrice, position: item.position, updatedAt: new Date() })
           .where(eq(studioContractItems.id, item.id));
       }
     }

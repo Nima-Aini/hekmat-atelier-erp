@@ -63,7 +63,7 @@ export function ContractAmendmentDialog({ contract, onClose, onSaved }: {
     const expectedDeposit = normalize(deposit);
     const proposal: AmendmentPrice = {
       items: items.map(({ itemId, title, quantity, unitPrice }) => ({
-        itemId, title: itemId ? undefined : title, quantity: normalize(quantity), unitPrice: normalize(unitPrice),
+        itemId, title, quantity: normalize(quantity), unitPrice: normalize(unitPrice),
       })),
       discountAmount: normalize(discount), expectedDeposit, paymentPlan: { expectedDeposit, dueDates },
     };
@@ -99,8 +99,8 @@ export function ContractAmendmentDialog({ contract, onClose, onSaved }: {
       {!review ? <fieldset disabled={busy} className="space-y-4">
         <legend className="atelier-label">اقلام قرارداد</legend>
         {items.map((item, index) => <div key={item.key} className="atelier-panel grid gap-2 p-3 sm:grid-cols-4">
-          <label><span className="atelier-label">عنوان ردیف {index + 1}</span><input required readOnly={Boolean(item.itemId)} className={inputClass} value={item.title ?? ""} onChange={event => updateItem(item.key, { title: event.target.value })} /></label>
-          <label><span className="atelier-label">تعداد ردیف {index + 1}</span><input required inputMode="decimal" readOnly={Boolean(item.itemId)} className={inputClass} value={item.quantity} onChange={event => updateItem(item.key, { quantity: event.target.value })} /></label>
+          <label><span className="atelier-label">عنوان ردیف {index + 1}</span><input required className={inputClass} value={item.title ?? ""} onChange={event => updateItem(item.key, { title: event.target.value })} /></label>
+          <label><span className="atelier-label">تعداد ردیف {index + 1}</span><input required inputMode="decimal" className={inputClass} value={item.quantity} onChange={event => updateItem(item.key, { quantity: event.target.value })} /></label>
           <label><span className="atelier-label">قیمت واحد ردیف {index + 1}</span><input required inputMode="decimal" className={inputClass} value={item.unitPrice} onChange={event => updateItem(item.key, { unitPrice: event.target.value })} /></label>
           <button type="button" className="atelier-button-secondary self-end" onClick={() => setItems(rows => rows.filter(row => row.key !== item.key))}>حذف ردیف {index + 1}</button>
         </div>)}

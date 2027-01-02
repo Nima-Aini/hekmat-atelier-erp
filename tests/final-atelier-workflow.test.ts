@@ -208,7 +208,7 @@ describe("Final Iranian atelier workflow", () => {
     const input = {
       expectedRevision: current.updatedAt.toISOString(), reason: "اصلاح قیمت خدمت ساختگی",
       requestKey: `amendment-${randomUUID()}`,
-      items: [{ title: "خدمت اصلاح‌شده", quantity: "2.00", unitPrice: "600000.00" }],
+      items: [{ itemId: approved.items[0].id, title: "خدمت اصلاح‌شده", quantity: "2.00", unitPrice: "600000.00" }],
       discountAmount: "200000.00", expectedDeposit: "0.00",
       paymentPlan: { expectedDeposit: "0.00", dueDates: ["2030-01-01T10:00:00.000Z", "2030-02-01T10:00:00.000Z"] },
     };
@@ -253,6 +253,9 @@ describe("Final Iranian atelier workflow", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({ productNameSnapshot: "خدمت اصلاح‌شده", unitPrice: "600000.00", lineTotal: "1200000.00" });
     expect(after.subtotal).toBe(lines[0].lineTotal);
+    expect(await db.select().from(studioContractItems).where(eq(studioContractItems.contractId, draft.id))).toMatchObject([
+      { id: approved.items[0].id, title: "خدمت اصلاح‌شده", quantity: "2.00", unitPrice: "600000.00" },
+    ]);
     expect((await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, draft.id))).length).toBe(2);
     expect((await db.select().from(payments).where(eq(payments.invoiceId, approved.invoiceId!))).length).toBe(0);
     const events = await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, draft.id), eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED")));
@@ -346,9 +349,9 @@ describe("Final Iranian atelier workflow", () => {
     await expect(applyContractAmendment(actor, equipmentContract.id, {
       ...retained, items: [{ ...retained.items[0], itemId: item.id }],
     })).rejects.toMatchObject({ status: 422 });
-    await expect(applyContractAmendment(actor, equipmentContract.id, {
-      ...retained, items: [{ ...retained.items[0], quantity: "2.00" }],
-    })).rejects.toMatchObject({ status: 409 });
+    const linkedQuantity = { ...retained, items: [{ ...retained.items[0], quantity: "2.00" }] };
+    await expect(previewAmendmentAmounts(actor, equipmentContract.id, linkedQuantity)).rejects.toMatchObject({ status: 409 });
+    await expect(applyContractAmendment(actor, equipmentContract.id, linkedQuantity)).rejects.toMatchObject({ status: 409 });
     await expect(previewAmendmentAmounts(actor, equipmentContract.id, proposal(equipmentCurrent.updatedAt.toISOString())))
       .resolves.toMatchObject({ itemChanges: {
         proposed: [{ itemId: null, title: "خدمت جدید" }],
