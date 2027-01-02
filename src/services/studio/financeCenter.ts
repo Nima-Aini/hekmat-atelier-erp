@@ -234,7 +234,7 @@ export async function saveContractInstallments(actor: EmployeeContext, contractI
     const [lockedContract] = await tx.select().from(studioContracts).where(eq(studioContracts.id, contractId)).for("update").limit(1);
     if (!lockedContract || lockedContract.status !== "signed") throw new ApiError(404, "قرارداد تأییدشده یافت نشد.");
     const [project] = await tx.select({ coreProjectId: studioProjects.projectId }).from(studioProjects).where(eq(studioProjects.id, lockedContract.studioProjectId)).limit(1);
-    const [invoice] = lockedContract.invoiceId ? await tx.select({ balance: invoices.balanceDue, total: invoices.grandTotal }).from(invoices).where(eq(invoices.id, lockedContract.invoiceId)).limit(1) : [];
+    const [invoice] = lockedContract.invoiceId ? await tx.select({ balance: invoices.balanceDue, total: invoices.grandTotal }).from(invoices).where(eq(invoices.id, lockedContract.invoiceId)).for("update").limit(1) : [];
     await assertFinanceScope(actor, project?.coreProjectId);
     const current = await tx.select().from(studioInstallments).where(eq(studioInstallments.contractId, contractId));
     const allocations = current.length ? await tx.select().from(studioInstallmentAllocations).where(inArray(studioInstallmentAllocations.installmentId, current.map((r) => r.id))) : [];
@@ -244,25 +244,43 @@ export async function saveContractInstallments(actor: EmployeeContext, contractI
     if (total > n(invoice?.total || lockedContract.totalAmount)) throw new ApiError(422, "جمع اقساط از مبلغ نهایی قرارداد بیشتر است.");
     const currentById = new Map(current.map((row) => [row.id, row]));
     const submittedIds = new Set<string>();
-    const result = [];
     for (const value of values) {
-      if (value.id) {
-        assertUuid(value.id); const existing = currentById.get(value.id);
-        if (!existing) throw new ApiError(422, "یکی از اقساط متعلق به این قرارداد نیست.");
-        if (submittedIds.has(value.id)) throw new ApiError(422, "قسط تکراری در برنامه ارسال شده است.");
-        submittedIds.add(value.id);
-        const paid = allocations.filter((row) => row.installmentId === value.id).reduce((sum, row) => sum + n(row.amount), 0);
-        if (n(value.amount) < paid) throw new ApiError(422, `مبلغ «${value.title}» از دریافتی ثبت‌شده آن کمتر است.`);
-        const [updated] = await tx.update(studioInstallments).set({ title: value.title, amount: value.amount, dueDate: value.dueDate, position: value.position, updatedAt: new Date() }).where(eq(studioInstallments.id, value.id)).returning();
-        result.push(updated);
-      } else {
-        const [created] = await tx.insert(studioInstallments).values({ contractId, title: value.title, amount: value.amount, dueDate: value.dueDate, position: value.position }).returning();
-        result.push(created);
+      if (!value.id) continue;
+      assertUuid(value.id);
+      if (!currentById.has(value.id)) throw new ApiError(422, "یکی از اقساط متعلق به این قرارداد نیست.");
+      if (submittedIds.has(value.id)) throw new ApiError(422, "قسط تکراری در برنامه ارسال شده است.");
+      submittedIds.add(value.id);
+      const paid = allocations.filter(row => row.installmentId === value.id).reduce((sum, row) => sum + n(row.amount), 0);
+      if (n(value.amount) < paid) throw new ApiError(422, `مبلغ «${value.title}» از دریافتی ثبت‌شده آن کمتر است.`);
+    }
+    const removed = current.filter(row => !submittedIds.has(row.id));
+    for (const row of removed) {
+      if (allocations.some(allocation => allocation.installmentId === row.id)) {
+        throw new ApiError(409, `قسط «${row.title}» دریافت دارد و قابل حذف نیست.`);
       }
     }
-    for (const existing of current) if (!submittedIds.has(existing.id)) {
-      if (allocations.some((row) => row.installmentId === existing.id)) throw new ApiError(409, `قسط «${existing.title}» دریافت دارد و قابل حذف نیست.`);
-      await tx.delete(studioInstallments).where(eq(studioInstallments.id, existing.id));
+    if (removed.length) {
+      await tx.delete(studioInstallments).where(inArray(studioInstallments.id, removed.map(row => row.id)));
+    }
+    // Move changing positions out of the final range before swapping or inserting rows.
+    const occupied = new Set(current.map(row => row.position));
+    let temporaryPosition = -1;
+    for (const value of values) {
+      if (!value.id || currentById.get(value.id)?.position === value.position) continue;
+      while (occupied.has(temporaryPosition)) temporaryPosition -= 1;
+      await tx.update(studioInstallments).set({ position: temporaryPosition }).where(eq(studioInstallments.id, value.id));
+      temporaryPosition -= 1;
+    }
+    const result = [];
+    for (const { id, ...value } of values) {
+      if (id) {
+        const [updated] = await tx.update(studioInstallments).set({ ...value, updatedAt: new Date() })
+          .where(eq(studioInstallments.id, id)).returning();
+        result.push(updated);
+      } else {
+        const [created] = await tx.insert(studioInstallments).values(value).returning();
+        result.push(created);
+      }
     }
     await logAuditEvent("ATELIER_INSTALLMENTS_UPDATED", "studio_contract", contractId, { count: result.length, total }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName }, tx);
     return result;

@@ -415,6 +415,21 @@ describe("Final Iranian atelier workflow", () => {
     const changedDue = new Date(Date.now() + 3 * 86400000);
     await saveContractInstallments(actor, contract.id, [{ id: installments[0].id, title: "روز مراسم", amount: 25_000_000, dueDate: changedDue }, { id: installments[1].id, title: "تحویل فایل", amount: 30_000_000, dueDate: later }]);
     expect(Math.floor(+new Date((await db.select().from(studioInstallments).where(eq(studioInstallments.id, installments[0].id)))[0].dueDate) / 1000)).toBe(Math.floor(+changedDue / 1000));
+    const retained = { id: installments[0].id, title: "روز مراسم", amount: 25_000_000, dueDate: changedDue };
+    const unpaid = { id: installments[1].id, title: "تحویل فایل", amount: 30_000_000, dueDate: later };
+    await expect(saveContractInstallments(actor, contract.id, [unpaid, retained])).resolves.toMatchObject([
+      { id: unpaid.id, position: 0 }, { id: retained.id, position: 1 },
+    ]);
+    await expect(saveContractInstallments(actor, contract.id, [{ title: "قسط جایگزین", amount: 30_000_000, dueDate: later }]))
+      .rejects.toMatchObject({ status: 409 });
+    const replaced = await saveContractInstallments(actor, contract.id, [
+      { title: "قسط جایگزین", amount: 30_000_000, dueDate: later }, retained,
+    ]);
+    expect(replaced).toMatchObject([{ title: "قسط جایگزین", position: 0 }, { id: retained.id, position: 1 }]);
+    expect(replaced[0].id).not.toBe(unpaid.id);
+    expect(await db.select().from(studioInstallmentAllocations).where(eq(studioInstallmentAllocations.installmentId, retained.id)))
+      .toMatchObject([{ amount: "5000000.00" }]);
+
     const before = Number((await db.select().from(accounts).where(eq(accounts.id, accountId)))[0].balance), target = before + 1_234_567;
     const adjustment = await adjustAtelierAccountBalance(actor, accountId, { newBalance: target, reason: "اصلاح مغایرت موجودی بانک", idempotencyKey: randomUUID() });
     expect(Number(adjustment.delta)).toBe(1_234_567);
