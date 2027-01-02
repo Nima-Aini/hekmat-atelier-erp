@@ -229,7 +229,7 @@ export async function recordAtelierReceipt(actor: EmployeeContext, input: Record
   if (!table) throw new ApiError(400, "منبع دریافت نامعتبر است.");
   return db.transaction(async (tx) => {
     const [row] = await tx.select().from(table).where(eq(table.id, sourceId)).for("update").limit(1);
-    if (!row?.invoiceId || !row.customerId) throw new ApiError(422, "اتصال مالی رکورد کامل نیست.");
+    if (!row?.invoiceId || !row.customerId || (sourceType === "reservation" && row.status === "converted")) throw new ApiError(422, "اتصال مالی رکورد کامل نیست.");
     const payment = await postCanonicalReceipt(tx, { requestKey: `atelier-${sourceType}-receipt:${key}`, requestHash: hash({ sourceType, sourceId, amount, accountId, paidAt: paidAt.toISOString() }), customerId: row.customerId, invoiceId: row.invoiceId, accountId, amount, paymentDate: paidAt, paymentMethod: String(input.paymentMethod || "card_transfer"), referenceNumber: String(input.referenceNumber || "") || null, notes: String(input.notes || "") || null }, { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName });
     const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, row.invoiceId)).limit(1);
     await tx.update(table).set({ paidAmount: invoice!.paidAmount, updatedAt: new Date() }).where(eq(table.id, sourceId));

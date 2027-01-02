@@ -1820,6 +1820,8 @@ export async function listReservations(reporting = false, actor?: EmployeeContex
   const conditions = [await reservationScope(actor)];
   if (filters.status && ["pending", "completed", "cancelled", "converted"].includes(filters.status)) {
     conditions.push(eq(studioReservations.status, filters.status));
+  } else {
+    conditions.push(ne(studioReservations.status, "converted"));
   }
   if (filters.from) conditions.push(gte(studioReservations.reservedAt, filters.from));
   if (filters.to) conditions.push(lt(studioReservations.reservedAt, filters.to));
@@ -1890,7 +1892,7 @@ export async function assertReservationTimeSlot(date: Date, client: typeof db | 
   const overlap = or(gt(studioReservations.reservedUntil, date),
     strict || until ? and(sql`${studioReservations.reservedUntil} IS NULL`, gte(studioReservations.reservedAt, date)) : undefined);
   const [existing] = await client.select({ id: studioReservations.id }).from(studioReservations)
-    .where(and(start, overlap, sql`${studioReservations.status} <> 'cancelled'`, excludeId ? ne(studioReservations.id, excludeId) : undefined)).limit(1);
+    .where(and(start, overlap, sql`${studioReservations.status} NOT IN ('cancelled', 'converted')`, excludeId ? ne(studioReservations.id, excludeId) : undefined)).limit(1);
   if (existing) throw new ApiError(409, "برای این تاریخ و ساعت رزرو فعال ثبت شده است. ساعت دیگری انتخاب کنید.", "AI_RESERVATION_TIME_CONFLICT");
 }
 
@@ -1942,7 +1944,7 @@ export async function saveReservation(
     if (id) {
       assertUuid(id);
       const [existing] = await tx.select().from(studioReservations).where(and(eq(studioReservations.id, id), await (await import("./reservationAccess")).reservationScope(actor))).for("update").limit(1);
-      if (!existing || existing.status === "cancelled") throw new ApiError(404, "رزرو یافت نشد.");
+      if (!existing || ["cancelled", "converted"].includes(existing.status)) throw new ApiError(404, "رزرو یافت نشد.");
       if (value.expectedRevision !== undefined && value.expectedRevision !== existing.updatedAt.toISOString()) throw new ApiError(409, "رزرو پس از تهیه پیشنهاد تغییر کرده است. پیش‌نمایش تازه بگیرید.", "AI_RECORD_REVISION_CHANGED");
       await (await import("./reservationAccess")).assertReservationManage(actor, id, tx);
       if (requestedDuration === null && existing.reservedUntil) reservedUntil = new Date(+vals.reservedAt + (+existing.reservedUntil - +existing.reservedAt));
@@ -2009,7 +2011,7 @@ async function hardDeleteReservation(actor: EmployeeContext, id: string, action:
   await (await import("./reservationAccess")).assertReservationAccess(actor, id);
   return db.transaction(async (tx) => {
     const [current] = await tx.select().from(studioReservations).where(and(eq(studioReservations.id, id), await (await import("./reservationAccess")).reservationScope(actor))).for("update").limit(1);
-    if (!current) throw new ApiError(404, "رزرو یافت نشد.");
+    if (!current || current.status === "converted") throw new ApiError(404, "رزرو یافت نشد.");
     await logAuditEvent(
       action,
       "studio_reservation",
@@ -2058,10 +2060,13 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
       if (reservation.ownerEmployeeId !== actor.employeeId) throw new ApiError(403, "دسترسی حذف رزرو وجود ندارد.");
       await (await import("./reservationAccess")).assertReservationManage(actor, id, tx);
     }
-    const [existingVisit] = await tx.select({ id: studioDailyVisits.id }).from(studioDailyVisits)
+    const [existingVisit] = await tx.select().from(studioDailyVisits)
       .where(eq(studioDailyVisits.idempotencyKey, key)).limit(1);
-    if (existingVisit) {
-      throw new ApiError(409, "برای این رزرو از قبل مراجعه‌ای وجود دارد و پیوند آن نیاز به بررسی دارد.", "RESERVATION_CONVERSION_REQUIRES_RECONCILIATION");
+    if (reservation.status === "converted" && existingVisit && reservation.convertedVisitId === existingVisit.id) {
+      return { ...existingVisit, remainingAmount: Number(existingVisit.price) - Number(existingVisit.paidAmount) };
+    }
+    if (existingVisit || reservation.status === "converted" || reservation.convertedVisitId) {
+      throw new ApiError(409, "پیوند مراجعهٔ قبلی با رزرو نیاز به بررسی دارد.", "RESERVATION_CONVERSION_REQUIRES_RECONCILIATION");
     }
     const [existingInvoice] = await tx.select({ id: invoices.id }).from(invoices)
       .where(eq(invoices.requestKey, "atelier-daily_visit:" + key)).limit(1);
@@ -2088,7 +2093,13 @@ export async function convertReservationToDailyVisit(actor: EmployeeContext, id:
       { userId: actor.employeeId, employeeId: actor.employeeId, userName: actor.employeeName },
       tx,
     );
-    await tx.delete(studioReservations).where(eq(studioReservations.id, id));
+    const convertedAt = new Date();
+    await tx.update(studioReservations).set({
+      status: "converted", convertedVisitId: visit.id, completedAt: convertedAt,
+      completedById: actor.employeeId, updatedAt: convertedAt,
+    }).where(eq(studioReservations.id, id));
+    await tx.update(equipmentReservations).set({ status: "cancelled", updatedAt: convertedAt })
+      .where(and(eq(equipmentReservations.studioReservationId, id), eq(equipmentReservations.status, "reserved")));
     return visit;
   });
 }

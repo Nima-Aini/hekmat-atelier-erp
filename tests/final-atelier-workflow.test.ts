@@ -596,7 +596,13 @@ describe("Final Iranian atelier workflow", () => {
     expect(firstPage).toHaveLength(1);
     expect(secondPage).toHaveLength(1);
     expect(firstPage[0].id).not.toBe(secondPage[0].id);
-    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, convertible.id))).toHaveLength(0);
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, convertible.id)))
+      .toMatchObject([{ status: "converted", convertedVisitId: converted.id, completedById: actorId }]);
+    expect((await listReservations(undefined, actor)).some(row => row.id === convertible.id)).toBe(false);
+    expect(await listReservations(undefined, actor, { status: "converted" })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: convertible.id, convertedVisitId: converted.id })]),
+    );
+    await expect(completeReservation(actor, convertible.id)).rejects.toMatchObject({ status: 404 });
     expect((await convertReservationToDailyVisit(actor, convertible.id, { price: 100_000, paidAmount: 0 })).id).toBe(converted.id);
     const simpleCustomers = await db.select().from(customers).where(sql`${customers.mobile} IN (${visitMobile},${reservationMobile})`);
     expect(simpleCustomers).toHaveLength(1);
@@ -606,16 +612,36 @@ describe("Final Iranian atelier workflow", () => {
   it("converts one reservation exactly once under concurrent requests", async () => {
     const reservation = await saveReservation(actor, {
       title: "رزرو هم‌زمانی",
-      date: tomorrow(),
+      date: new Date("2047-05-01T10:00:00Z"),
+      durationMinutes: 45,
       customerName: "هم‌زمانی تست",
       mobile: `0988${Date.now().toString().slice(-7)}`,
     });
+    const equipment = await createStudioEquipment({ title: "تجهیز تبدیل رزرو", category: "camera", serialNumber: randomUUID(), currentHealthStatus: "healthy", locationType: "in_studio" });
+    const [allocation] = await db.insert(equipmentReservations).values({
+      equipmentId: equipment.id, studioReservationId: reservation.id,
+      reservedFrom: reservation.reservedAt, reservedTo: reservation.reservedUntil!,
+    }).returning();
     const [first, second] = await Promise.all([
       convertReservationToDailyVisit(actor, reservation.id, { price: 250_000, paidAmount: 0 }),
       convertReservationToDailyVisit(actor, reservation.id, { price: 250_000, paidAmount: 0 }),
     ]);
     expect(first.id).toBe(second.id);
-    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id))).toHaveLength(0);
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id)))
+      .toMatchObject([{ status: "converted", convertedVisitId: first.id }]);
+    const replacement = await saveReservation(actor, {
+      title: "رزرو مجدد همین بازه",
+      date: reservation.reservedAt,
+      strictTimeSlot: true,
+      durationMinutes: 45,
+      customerName: reservation.customerName,
+      mobile: reservation.mobile,
+    });
+    expect(replacement.id).not.toBe(reservation.id);
+    expect(await db.select().from(equipmentReservations).where(eq(equipmentReservations.id, allocation.id)))
+      .toMatchObject([{ status: "cancelled", studioReservationId: reservation.id }]);
+    const { reservationConversionIssues } = await import("../src/services/studio/reconciliation");
+    expect((await reservationConversionIssues(actor)).some(row => row.reservation_id === reservation.id)).toBe(false);
     expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.id, first.id))).toHaveLength(1);
     expect((await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, reservation.id), eq(auditLogs.action, "RESERVATION_CONVERTED_TO_DAILY_VISIT")))).length).toBe(1);
   });
@@ -721,7 +747,8 @@ describe("Final Iranian atelier workflow", () => {
     const key = "reservation-conversion:" + reservation.id;
     await expect(convertReservationToDailyVisit(actor, reservation.id, { ...input, mobile: "0938" + suffix }))
       .rejects.toThrow("شماره تماس با مشتری متصل");
-    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id))).toHaveLength(1);
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id)))
+      .toMatchObject([{ status: "pending", convertedVisitId: null }]);
     expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key))).toHaveLength(0);
     expect(await db.select().from(invoices).where(eq(invoices.requestKey, "atelier-daily_visit:" + key))).toHaveLength(0);
     const visit = await convertReservationToDailyVisit(actor, reservation.id, input);
@@ -828,7 +855,8 @@ describe("Final Iranian atelier workflow", () => {
       await expect(convertReservationToDailyVisit(actor, reservation.id, { price: 250000, paidAmount: 100000, accountId })).rejects.toThrow("synthetic audit interruption");
     } finally { spy.mockRestore(); }
     expect(await balance()).toBe(before);
-    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id))).toHaveLength(1);
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id)))
+      .toMatchObject([{ status: "pending", convertedVisitId: null }]);
     expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key))).toHaveLength(0);
     expect(await db.select().from(invoices).where(eq(invoices.requestKey, "atelier-daily_visit:" + key))).toHaveLength(0);
     expect(await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, reservation.id), eq(auditLogs.action, "RESERVATION_CONVERTED_TO_DAILY_VISIT")))).toHaveLength(0);

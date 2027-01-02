@@ -29,7 +29,7 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
       status: studioReservations.status,
       updatedAt: studioReservations.updatedAt,
     }).from(studioReservations).where(and(eq(studioReservations.id, id), await reservationScope(actor))).limit(1);
-    if (!reservation || reservation.status === "cancelled") throw new ApiError(404, "رزرو یافت نشد.");
+    if (!reservation || ["cancelled", "converted"].includes(reservation.status)) throw new ApiError(404, "رزرو یافت نشد.");
     return NextResponse.json({ success: true, reservation }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return apiError(error, "دریافت رزرو");

@@ -81,7 +81,7 @@ export function customerWhere(f: Filters) {
   }
   if (category === "reservation" || (range && basis === "reservation")) {
     const normalized = digits(sql`c.mobile`);
-    conditions.push(sql`exists (select 1 from studio_reservations r where
+    conditions.push(sql`exists (select 1 from studio_reservations r where r.status <> 'converted' and
       (r.customer_id=c.id or (r.customer_id is null and ${normalized} ~ '^09[0-9]{9}$' and ${digits(sql`r.mobile`)}=${normalized}))
       and ${basis === "reservation" ? during(sql`r.reserved_at`) : sql`true`})`);
   }

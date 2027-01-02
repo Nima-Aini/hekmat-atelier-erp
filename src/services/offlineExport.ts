@@ -193,9 +193,9 @@ const queries: Record<Module, string> = {
  UNION ALL SELECT e.id,e.title,e.start_time,e.end_time,e.location,e.status FROM studio_calendar_events e
  JOIN studio_projects p ON p.id=e.studio_project_id WHERE ${scope} AND e.contract_id IS NULL AND (e.owner_employee_id IS NULL OR e.owner_employee_id=$2 OR $1 IS NULL)`,
   reservations: `SELECT r.id,r.title,r.reserved_at date,r.reserved_until "end",r.status,r.customer_name person,r.mobile
- FROM studio_reservations r WHERE $1::boolean OR r.owner_employee_id=$2::uuid OR r.viewer_employee_ids @> jsonb_build_array($2::uuid::text)
+ FROM studio_reservations r WHERE r.status <> 'converted' AND ($1::boolean OR r.owner_employee_id=$2::uuid OR r.viewer_employee_ids @> jsonb_build_array($2::uuid::text)
  OR EXISTS(SELECT 1 FROM studio_personnel sp WHERE sp.employee_id=$2 AND (sp.id=r.assigned_personnel_id OR r.shared_personnel_ids @> jsonb_build_array(sp.id::text)))
- OR EXISTS(SELECT 1 FROM reservation_managers rm JOIN studio_personnel sp ON sp.id=rm.personnel_id WHERE rm.reservation_id=r.id AND sp.employee_id=$2 AND sp.status='active')`,
+ OR EXISTS(SELECT 1 FROM reservation_managers rm JOIN studio_personnel sp ON sp.id=rm.personnel_id WHERE rm.reservation_id=r.id AND sp.employee_id=$2 AND sp.status='active'))`,
   finance: `SELECT c.id,c.contract_number title,c.contract_date date,'contract' kind,c.total_amount amount,NULL::numeric paid,NULL::numeric balance,c.discount_amount discount,c.deposit_amount deposit,c.id "contractId",c.status,NULL::text method
  ${projects} WHERE ${scope} AND ${visible}
  UNION ALL SELECT i.id,i.invoice_number,i.invoice_date,'invoice',i.grand_total,i.paid_amount,i.balance_due,i.invoice_discount,NULL,c.id,i.status,NULL

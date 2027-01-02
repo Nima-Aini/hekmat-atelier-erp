@@ -75,7 +75,7 @@ export async function assertPersonnelScheduleAvailable(
 
 export async function assertPersonnelReservationAvailable(tx: Transaction, personnelId: string, start: Date, end: Date, excludedId?: string) {
   const [reservation] = await tx.select({ id: studioReservations.id }).from(studioReservations).where(and(
-    eq(studioReservations.assignedPersonnelId, personnelId), ne(studioReservations.status, "cancelled"),
+    eq(studioReservations.assignedPersonnelId, personnelId), sql`${studioReservations.status} NOT IN ('cancelled', 'converted')`,
     lt(studioReservations.reservedAt, end), gt(studioReservations.reservedUntil, start),
     excludedId ? ne(studioReservations.id, excludedId) : undefined,
   )).limit(1);
