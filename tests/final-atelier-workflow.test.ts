@@ -862,6 +862,53 @@ describe("Final Iranian atelier workflow", () => {
     expect(await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, reservation.id), eq(auditLogs.action, "RESERVATION_CONVERTED_TO_DAILY_VISIT")))).toHaveLength(0);
   });
 
+  it.each(["transition", "commit"] as const)("rolls back a paid conversion when PostgreSQL rejects the %s", async phase => {
+    const mobile = "0990" + Date.now().toString().slice(-7);
+    const reservation = await saveReservation(actor, {
+      title: "بازگشت تراکنش در پایگاه", date: tomorrow(), customerName: "آزمایش خطای پایگاه", mobile,
+    });
+    const equipment = await createStudioEquipment({ title: "تجهیز آزمون بازگشت", category: "camera", serialNumber: randomUUID(), currentHealthStatus: "healthy", locationType: "in_studio" });
+    const [allocation] = await db.insert(equipmentReservations).values({
+      equipmentId: equipment.id, studioReservationId: reservation.id,
+      reservedFrom: reservation.reservedAt, reservedTo: new Date(+reservation.reservedAt + 3600000),
+    }).returning();
+    const [before] = await db.select({ balance: accounts.balance }).from(accounts).where(eq(accounts.id, accountId));
+    const receipts = () => db.select({ id: payments.id }).from(payments).where(eq(payments.accountId, accountId)).orderBy(payments.id);
+    const previousReceipts = await receipts();
+    const key = "reservation-conversion:" + reservation.id;
+    const invoiceKey = "atelier-daily_visit:" + key;
+    await db.execute(sql`CREATE FUNCTION reject_synthetic_reservation_conversion() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'synthetic database conversion interruption' USING ERRCODE = 'P0001'; END;
+    $$`);
+    try {
+      if (phase === "transition") {
+        await db.execute(sql`CREATE TRIGGER reject_synthetic_reservation_conversion
+          BEFORE UPDATE ON studio_reservations
+          FOR EACH ROW WHEN (NEW.status = 'converted') EXECUTE FUNCTION reject_synthetic_reservation_conversion()`);
+      } else {
+        await db.execute(sql`CREATE CONSTRAINT TRIGGER reject_synthetic_reservation_conversion
+          AFTER UPDATE ON studio_reservations DEFERRABLE INITIALLY DEFERRED
+          FOR EACH ROW WHEN (NEW.status = 'converted') EXECUTE FUNCTION reject_synthetic_reservation_conversion()`);
+      }
+      const result = await convertReservationToDailyVisit(actor, reservation.id, { price: 250000, paidAmount: 100000, accountId })
+        .then(() => null, (error: Error) => error);
+      const databaseError = result?.cause ?? result;
+      expect(databaseError).toMatchObject({ message: "synthetic database conversion interruption", code: "P0001" });
+    } finally {
+      await db.execute(sql`DROP TRIGGER IF EXISTS reject_synthetic_reservation_conversion ON studio_reservations`);
+      await db.execute(sql`DROP FUNCTION reject_synthetic_reservation_conversion()`);
+    }
+    expect(await db.select({ balance: accounts.balance }).from(accounts).where(eq(accounts.id, accountId))).toEqual([before]);
+    expect(await db.select().from(studioReservations).where(eq(studioReservations.id, reservation.id)))
+      .toMatchObject([{ status: "pending", convertedVisitId: null }]);
+    expect(await db.select().from(equipmentReservations).where(eq(equipmentReservations.id, allocation.id)))
+      .toMatchObject([{ status: "reserved", studioReservationId: reservation.id }]);
+    expect(await db.select().from(studioDailyVisits).where(eq(studioDailyVisits.idempotencyKey, key))).toHaveLength(0);
+    expect(await db.select().from(invoices).where(eq(invoices.requestKey, invoiceKey))).toHaveLength(0);
+    expect(await receipts()).toEqual(previousReceipts);
+    expect(await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, reservation.id), eq(auditLogs.action, "RESERVATION_CONVERTED_TO_DAILY_VISIT")))).toHaveLength(0);
+  });
+
   it("reports incomplete historical links without repairing them or revealing them to limited roles", async () => {
     const { reservationConversionIssues } = await import("../src/services/studio/reconciliation");
     const id = randomUUID();

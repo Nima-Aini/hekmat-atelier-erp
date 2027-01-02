@@ -910,6 +910,29 @@ try {
  const reservationRead = await (await page.request.get(`${base}/api/atelier/reservations/${reservationId}`)).json();
  assert.equal(reservationRead.reservation.title, "رزرو اصلاح‌شده");
 
+ const reservationSearch = new URLSearchParams({ query: JSON.stringify(reservationRead.reservation.title) });
+ await page.goto(`${base}/reservations?${reservationSearch}`);
+ const reservationCard = page.locator("article").filter({ has: page.getByRole("heading", { name: reservationRead.reservation.title, exact: true }) });
+ await reservationCard.getByRole("button", { name: "انتقال به مراجعه روزانه" }).click();
+ const conversion = page.waitForResponse(response => response.url().endsWith(`/api/atelier/reservations/${reservationId}`) && response.request().method() === "PUT");
+ await page.getByRole("dialog").getByRole("button", { name: "ذخیره", exact: true }).click();
+ const conversionResponse = await conversion;
+ assert.ok(conversionResponse.ok(), await conversionResponse.text());
+ const convertedVisit = (await conversionResponse.json()).reservation;
+ assert.ok(convertedVisit.id);
+ await reservationCard.waitFor({ state: "hidden" });
+ const history = page.getByRole("combobox", { name: "وضعیت رزرو" });
+ await history.selectOption("converted");
+ await reservationCard.getByText("تبدیل‌شده", { exact: true }).waitFor();
+ assert.equal(await reservationCard.getByRole("button", { name: /ویرایش|حذف|انتقال/ }).count(), 0);
+ await reservationCard.getByRole("button", { name: "نمایش", exact: true }).click();
+ const historyDialog = page.getByRole("dialog", { name: "جزئیات رزرو" });
+ await historyDialog.getByText("زمان تبدیل", { exact: true }).waitFor();
+ const historyResponse = await page.request.get(`${base}/api/atelier/reservations?status=converted&search=${encodeURIComponent(reservationRead.reservation.title)}`);
+ assert.ok(historyResponse.ok(), await historyResponse.text());
+ assert.deepEqual((await historyResponse.json()).reservations.map(row => [row.id, row.convertedVisitId]), [[reservationId, convertedVisit.id]]);
+
+
 
  // Reproduce the old downstream error independently of the confirmation UUID.
  const paymentInput = { sourceType: "manual", title: "دریافت تست دستیار", amount: 1000 };

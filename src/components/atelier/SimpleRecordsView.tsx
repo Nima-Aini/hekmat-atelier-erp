@@ -47,6 +47,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
   const recordsController = useRef<AbortController | null>(null);
   const [reservationFilter, setReservationFilter] = useUrlState("reservationFilter", "all");
   const [reservationPerson, setReservationPerson] = useUrlState("reservationPerson", "");
+  const [reservationStatus, setReservationStatus] = useUrlState("reservationStatus", "active", value => ["active", "converted"].includes(value));
   const [permissions, setPermissions] = useState<string[]>([]);
   const hasPermission = (permission: string) => permissions.includes("*") || permissions.includes(permission);
   const canCreate = reservation ? (hasPermission("studio.reservations.create") || hasPermission("studio.reservations.manage")) : hasPermission("studio.daily_visits.manage");
@@ -64,7 +65,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
     if (page === 1) setLoading(true);
     else setLoadingMore(true);
     setError("");
-    const params = reservation ? `?scope=${reservationFilter}&personnel=${encodeURIComponent(reservationPerson)}&page=${page}&pageSize=100&search=${encodeURIComponent(serverSearch)}` : `?from=${encodeURIComponent(visitStart)}&to=${encodeURIComponent(visitEnd)}&page=${page}&pageSize=100&search=${encodeURIComponent(serverSearch)}&payment=${encodeURIComponent(serverPayment)}`;
+    const params = reservation ? `?scope=${reservationFilter}&status=${reservationStatus === "converted" ? "converted" : ""}&personnel=${encodeURIComponent(reservationPerson)}&page=${page}&pageSize=100&search=${encodeURIComponent(serverSearch)}` : `?from=${encodeURIComponent(visitStart)}&to=${encodeURIComponent(visitEnd)}&page=${page}&pageSize=100&search=${encodeURIComponent(serverSearch)}&payment=${encodeURIComponent(serverPayment)}`;
     fetch(`/api/atelier/${kind}${params}`, { cache: "no-store", signal: controller.signal })
       .then((r) => r.json())
       .then((data) => {
@@ -80,7 +81,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
       })
       .catch((reason) => { if (!controller.signal.aborted) setError(reason.message); })
       .finally(() => { if (!controller.signal.aborted) { setLoading(false); setLoadingMore(false); } });
-  }, [kind, reservation, reservationFilter, reservationPerson, visitStart, visitEnd, serverSearch, serverPayment]);
+  }, [kind, reservation, reservationFilter, reservationPerson, reservationStatus, visitStart, visitEnd, serverSearch, serverPayment]);
   useEffect(() => { load(); return () => recordsController.current?.abort(); }, [load]);
   useEffect(() => {
     Promise.all([
@@ -98,7 +99,8 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
     const listener = (event: Event) => {
       const id = (event as CustomEvent).detail?.id;
       const found = records.find((record) => record.id === id);
-      if (found) setEditing(found);
+      if (found?.status === "converted") setViewing(found);
+      else if (found) setEditing(found);
     };
     window.addEventListener("akma:navigate-item", listener);
     return () => window.removeEventListener("akma:navigate-item", listener);
@@ -147,13 +149,19 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
               : "این اطلاعات مشتری رسمی قرارداد ایجاد نمی‌کند."}
           </p>
         </div>
-        {canCreate && <button onClick={() => setEditing("new")} className="atelier-button">
+        {canCreate && (!reservation || reservationStatus !== "converted") && <button onClick={() => setEditing("new")} className="atelier-button">
           <Plus className="h-4 w-4" />
           {reservation ? "رزرو جدید" : "مراجعه جدید"}
         </button>}
       </div>
       {!reservation && <DashboardRangeFilter selection={visitSelection} onChange={setVisitSelection} context="مراجعات روزانه" />}
       {reservation && <select className="atelier-input" aria-label="فیلتر پرسنل رزرو" value={reservationPerson} onChange={e => setReservationPerson(e.target.value)}><option value="">همه پرسنل</option>{personnel.map(person => <option key={person.id} value={person.id}>{person.fullName}</option>)}</select>}
+      {reservation && (
+        <select className="atelier-input" aria-label="وضعیت رزرو" value={reservationStatus} onChange={event => setReservationStatus(event.target.value)}>
+          <option value="active">رزروهای جاری</option>
+          <option value="converted">سابقهٔ تبدیل به مراجعه</option>
+        </select>
+      )}
       {reservation && <select className="atelier-input" aria-label="محدوده رزروها" value={reservationFilter} onChange={e => setReservationFilter(e.target.value)}><option value="all">همه رزروهای مجاز</option><option value="mine">رزروهای من</option><option value="shared">اشتراک‌گذاری‌شده</option></select>}
       <div className="atelier-panel grid gap-3 p-3 sm:grid-cols-2 xl:grid-cols-[1fr_auto_auto]">
         <label className="relative">
@@ -186,75 +194,78 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
       ) : error ? (
         <ErrorState text={error} retry={load} />
       ) : !filtered.length ? (
-        <EmptyState text={reservation ? `هنوز ${title} ثبت نشده است.` : "در بازه انتخاب‌شده مراجعه‌ای ثبت نشده است."} />
+        <EmptyState text={reservation ? (reservationStatus === "converted" ? "رزرو تبدیل‌شده‌ای یافت نشد." : `هنوز ${title} ثبت نشده است.`) : "در بازه انتخاب‌شده مراجعه‌ای ثبت نشده است."} />
       ) : (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {filtered.map((row) => (
-            <article key={row.id} className="atelier-panel p-4">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h2 className="font-black">{row.title}</h2>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    {row.customerName} • {row.mobile}
-                  </p>
+          {filtered.map((row) => {
+            const converted = reservation && row.status === "converted";
+            return (
+              <article key={row.id} className="atelier-panel p-4">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h2 className="font-black">{row.title}</h2>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      {row.customerName} • {row.mobile}
+                    </p>
+                  </div>
+                  {reservation && (
+                    <span
+                      className={`rounded-full px-2 py-1 text-[10px] ${row.status === "completed" || converted ? "bg-emerald-950 text-emerald-400" : "bg-orange-950 text-orange-400"}`}
+                    >
+                      {converted ? "تبدیل‌شده" : row.status === "completed" ? "تکمیل شده" : "در انتظار"}
+                    </span>
+                  )}
                 </div>
-                {reservation && (
-                  <span
-                    className={`rounded-full px-2 py-1 text-[10px] ${row.status === "completed" ? "bg-emerald-950 text-emerald-400" : "bg-orange-950 text-orange-400"}`}
-                  >
-                    {row.status === "completed" ? "تکمیل شده" : "در انتظار"}
+                <p className="mt-4 text-xs text-zinc-400">
+                  {toJalaliDate(reservation ? row.reservedAt : row.visitDate, {
+                    showTime: reservation,
+                  })}
+                </p>
+                {!reservation && <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-black/30 p-3 text-[10px]">
+                  <span>
+                    قیمت<b className="block text-zinc-200">{money(row.price)}</b>
                   </span>
+                  <span>
+                    پرداخت
+                    <b className="block text-emerald-400">
+                      {money(row.paidAmount)}
+                    </b>
+                  </span>
+                  <span>
+                    مانده
+                    <b className="block text-red-400">
+                      {money(row.remainingAmount)}
+                    </b>
+                  </span>
+                </div>}
+                {!reservation && (
+                  <div className="mt-3 rounded-xl border border-zinc-900 bg-black/20 p-3 text-xs">
+                    <div className="flex justify-between text-zinc-500"><span>هزینه پرسنل</span><b className="text-orange-300">{money(row.personnelCost)}</b></div>
+                    <div className="mt-2 flex justify-between text-zinc-500"><span>سود اولیه</span><b className={Number(row.preliminaryProfit || 0) >= 0 ? "text-emerald-400" : "text-red-400"}>{money(row.preliminaryProfit)}</b></div>
+                    {!!row.personnelAssignments?.length && <p className="mt-2 text-[10px] leading-5 text-zinc-600">{row.personnelAssignments.map((item: any) => `${item.personnelNameSnapshot} — ${item.workTitle}`).join("، ")}</p>}
+                  </div>
                 )}
-              </div>
-              <p className="mt-4 text-xs text-zinc-400">
-                {toJalaliDate(reservation ? row.reservedAt : row.visitDate, {
-                  showTime: reservation,
-                })}
-              </p>
-              {!reservation && <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-black/30 p-3 text-[10px]">
-                <span>
-                  قیمت<b className="block text-zinc-200">{money(row.price)}</b>
-                </span>
-                <span>
-                  پرداخت
-                  <b className="block text-emerald-400">
-                    {money(row.paidAmount)}
-                  </b>
-                </span>
-                <span>
-                  مانده
-                  <b className="block text-red-400">
-                    {money(row.remainingAmount)}
-                  </b>
-                </span>
-              </div>}
-              {!reservation && (
-                <div className="mt-3 rounded-xl border border-zinc-900 bg-black/20 p-3 text-xs">
-                  <div className="flex justify-between text-zinc-500"><span>هزینه پرسنل</span><b className="text-orange-300">{money(row.personnelCost)}</b></div>
-                  <div className="mt-2 flex justify-between text-zinc-500"><span>سود اولیه</span><b className={Number(row.preliminaryProfit || 0) >= 0 ? "text-emerald-400" : "text-red-400"}>{money(row.preliminaryProfit)}</b></div>
-                  {!!row.personnelAssignments?.length && <p className="mt-2 text-[10px] leading-5 text-zinc-600">{row.personnelAssignments.map((item: any) => `${item.personnelNameSnapshot} — ${item.workTitle}`).join("، ")}</p>}
+                <div className="mt-4 flex gap-2">
+                  <button onClick={() => setViewing(row)} className="atelier-button-secondary flex-1"><Eye className="h-4 w-4" />نمایش</button>
+                  {canEdit && !converted && <button
+                    onClick={() => setEditing(row)}
+                    className="atelier-button-secondary flex-1"
+                  >
+                    <Edit3 className="h-4 w-4" />
+                    ویرایش
+                  </button>}
+                  {!reservation && canReceive && Number(row.remainingAmount) > 0 && <button onClick={() => setPaying(row)} className="atelier-button flex-1"><Banknote className="h-4 w-4" />ثبت پرداخت</button>}
+                  {reservation && !converted && canEdit && canDelete && hasPermission("studio.daily_visits.manage") && <button onClick={() => setConverting(row)} className="atelier-button flex-1">انتقال به مراجعه روزانه</button>}
+                  {canDelete && !converted && <button
+                    onClick={() => void remove(row)}
+                    className={reservation ? "atelier-button-secondary flex-1 !border-red-900 text-red-300" : "atelier-icon-button text-red-400"}
+                  >
+                    <Trash2 className="h-4 w-4" />{reservation && "حذف"}
+                  </button>}
                 </div>
-              )}
-              <div className="mt-4 flex gap-2">
-                <button onClick={() => setViewing(row)} className="atelier-button-secondary flex-1"><Eye className="h-4 w-4" />نمایش</button>
-                {canEdit && <button
-                  onClick={() => setEditing(row)}
-                  className="atelier-button-secondary flex-1"
-                >
-                  <Edit3 className="h-4 w-4" />
-                  ویرایش
-                </button>}
-                {!reservation && canReceive && Number(row.remainingAmount) > 0 && <button onClick={() => setPaying(row)} className="atelier-button flex-1"><Banknote className="h-4 w-4" />ثبت پرداخت</button>}
-                {reservation && canEdit && canDelete && hasPermission("studio.daily_visits.manage") && <button onClick={() => setConverting(row)} className="atelier-button flex-1">انتقال به مراجعه روزانه</button>}
-                {canDelete && <button
-                  onClick={() => void remove(row)}
-                  className={reservation ? "atelier-button-secondary flex-1 !border-red-900 text-red-300" : "atelier-icon-button text-red-400"}
-                >
-                  <Trash2 className="h-4 w-4" />{reservation && "حذف"}
-                </button>}
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
       {hasMore && !loading && <button type="button" className="atelier-button-secondary mx-auto" disabled={loadingMore} onClick={() => load(loadedPage + 1)}>{loadingMore ? "در حال بارگذاری…" : "نمایش مراجعات بیشتر"}</button>}
@@ -292,7 +303,7 @@ export function SimpleRecordsView({ kind }: { kind: Kind }) {
         />
       )}
       {converting && <RecordForm reservation={false} initial={{ ...converting, visitDate: converting.reservedAt, price: 0, paidAmount: 0, personnelAssignments: [] }} accounts={accounts} personnel={personnel} dailyVisitTitles={dailyVisitTitles} saving={saving} onClose={() => setConverting(null)} onSave={async (dailyVisit) => { setSaving(true); try { const data = await fetch(`/api/atelier/reservations/${converting.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "convert_to_daily_visit", dailyVisit }) }).then((response) => response.json()); if (!data.success) throw new Error(data.error || "انتقال انجام نشد."); setConverting(null); atelierToast("رزرو به مراجعه روزانه منتقل شد.", "success"); load(); } catch (reason) { atelierToast(reason instanceof Error ? reason.message : "انتقال انجام نشد.", "error"); } finally { setSaving(false); } }} />}
-      {viewing && <AtelierModal title={reservation ? "جزئیات رزرو" : "جزئیات مراجعه روزانه"} onClose={() => setViewing(null)} wide><div className="space-y-5"><div className="grid gap-3 sm:grid-cols-2"><p><span className="text-zinc-500">عنوان:</span> {viewing.title}</p><p><span className="text-zinc-500">مشتری:</span> {viewing.customerName} — {viewing.mobile}</p><p><span className="text-zinc-500">تاریخ:</span> {toJalaliDate(reservation ? viewing.reservedAt : viewing.visitDate, { showTime: reservation })}</p><p><span className="text-zinc-500">توضیحات:</span> {viewing.notes || "—"}</p></div>{!reservation && <><div className="grid gap-3 rounded-2xl border border-red-900 bg-red-950/20 p-5 text-base sm:grid-cols-2 lg:grid-cols-5"><b>کل: {money(viewing.price)}</b><b className="text-emerald-400">دریافت: {money(viewing.paidAmount)}</b><b className="text-red-400">مانده: {money(viewing.remainingAmount)}</b><b className="text-orange-300">هزینه پرسنل: {money(viewing.personnelCost)}</b><b>سود: {money(viewing.preliminaryProfit)}</b></div><section><h3 className="font-black">پرسنل</h3>{viewing.personnelAssignments?.map((row: any) => <p key={row.id} className="mt-2 text-sm">{row.personnelNameSnapshot} — {row.workTitle} — {money(row.wageSnapshot)}</p>) || null}</section><section><h3 className="font-black">تاریخچه پرداخت‌ها</h3>{viewing.paymentHistory?.map((row: any) => <p key={row.id} className="mt-2 rounded-xl border border-zinc-800 p-3 text-sm">{toJalaliDate(row.paymentDate)} — {money(row.amount)} — {row.accountName} — {row.notes || "بدون توضیح"}</p>)}{!viewing.paymentHistory?.length && <p className="mt-2 text-sm text-zinc-600">پرداختی ثبت نشده است.</p>}</section></>}</div></AtelierModal>}
+      {viewing && <AtelierModal title={reservation ? "جزئیات رزرو" : "جزئیات مراجعه روزانه"} onClose={() => setViewing(null)} wide><div className="space-y-5"><div className="grid gap-3 sm:grid-cols-2"><p><span className="text-zinc-500">عنوان:</span> {viewing.title}</p><p><span className="text-zinc-500">مشتری:</span> {viewing.customerName} — {viewing.mobile}</p><p><span className="text-zinc-500">تاریخ:</span> {toJalaliDate(reservation ? viewing.reservedAt : viewing.visitDate, { showTime: reservation })}</p><p><span className="text-zinc-500">توضیحات:</span> {viewing.notes || "—"}</p>{reservation && viewing.status === "converted" && viewing.completedAt && <p><span className="text-zinc-500">زمان تبدیل</span> {toJalaliDate(viewing.completedAt, { showTime: true })}</p>}</div>{!reservation && <><div className="grid gap-3 rounded-2xl border border-red-900 bg-red-950/20 p-5 text-base sm:grid-cols-2 lg:grid-cols-5"><b>کل: {money(viewing.price)}</b><b className="text-emerald-400">دریافت: {money(viewing.paidAmount)}</b><b className="text-red-400">مانده: {money(viewing.remainingAmount)}</b><b className="text-orange-300">هزینه پرسنل: {money(viewing.personnelCost)}</b><b>سود: {money(viewing.preliminaryProfit)}</b></div><section><h3 className="font-black">پرسنل</h3>{viewing.personnelAssignments?.map((row: any) => <p key={row.id} className="mt-2 text-sm">{row.personnelNameSnapshot} — {row.workTitle} — {money(row.wageSnapshot)}</p>) || null}</section><section><h3 className="font-black">تاریخچه پرداخت‌ها</h3>{viewing.paymentHistory?.map((row: any) => <p key={row.id} className="mt-2 rounded-xl border border-zinc-800 p-3 text-sm">{toJalaliDate(row.paymentDate)} — {money(row.amount)} — {row.accountName} — {row.notes || "بدون توضیح"}</p>)}{!viewing.paymentHistory?.length && <p className="mt-2 text-sm text-zinc-600">پرداختی ثبت نشده است.</p>}</section></>}</div></AtelierModal>}
       {paying && <DailyVisitPaymentForm visit={paying} accounts={accounts} onClose={() => setPaying(null)} onSaved={() => { setPaying(null); load(); }} />}
     </div>
   );
