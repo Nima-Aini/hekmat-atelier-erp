@@ -899,6 +899,7 @@ export async function approveContract(
         officialSerial,
         studioProjectId: contract.studioProjectId,
         total: contract.totalAmount,
+        postedDeposit,
       },
       {
         userId: actor.employeeId,
@@ -937,11 +938,32 @@ export async function issueApprovedOfficialContract(actor: EmployeeContext, cont
     if (!customer) throw new ApiError(409, "پروندهٔ مشتری قرارداد یافت نشد.");
     const installments = await tx.select({ amount: studioInstallments.amount, dueDate: studioInstallments.dueDate })
       .from(studioInstallments).where(eq(studioInstallments.contractId, contractId)).orderBy(asc(studioInstallments.position));
+    const [invoice] = await tx.select({ paidAmount: invoices.paidAmount, status: invoices.status }).from(invoices)
+      .where(eq(invoices.id, contract.invoiceId)).for("update").limit(1);
+    if (!invoice || !["issued", "corrected"].includes(invoice.status)) {
+      throw new ApiError(409, "فاکتور فعال قرارداد برای صدور سند یافت نشد.");
+    }
+    const [approval] = await tx.select({ details: auditLogs.details }).from(auditLogs)
+      .where(and(eq(auditLogs.entityType, "studio_contract"), eq(auditLogs.entityId, contractId),
+        eq(auditLogs.action, "ATELIER_CONTRACT_APPROVED"))).orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(1);
+    const approvalDetails = recordOf(approval?.details);
+    let initialReceipt = "0.00";
+    if (approvalDetails.invoiceId === contract.invoiceId && typeof approvalDetails.postedDeposit === "string") {
+      initialReceipt = approvalDetails.postedDeposit;
+    } else {
+      const [amendment] = await tx.select({ id: auditLogs.id }).from(auditLogs)
+        .where(and(eq(auditLogs.entityType, "studio_contract"), eq(auditLogs.entityId, contractId),
+          eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED"))).limit(1);
+      if (!amendment) initialReceipt = contract.depositAmount;
+    }
+    if (moneyUnits(initialReceipt, "پیش‌پرداخت اول") > moneyUnits(invoice.paidAmount, "دریافت ثبت‌شده")) {
+      initialReceipt = "0.00";
+    }
     const snapshot = prepareOfficialContract({
       details: contract.officialDetails, config, customerName: customer.name, customerMobile: customer.mobile,
       customerAddress: contractCustomerFields(config).find(field => field.key === "address")?.print ? customer.address : null, contractDate: contract.contractDate, programDate: contract.programDate,
       venue: contract.executionLocation,
-      amount: contract.totalAmount, paid: contract.depositAmount,
+      amount: contract.totalAmount, paid: initialReceipt,
       plan: metadata.__paymentPlan ? parseContractPlan(metadata.__paymentPlan, contract.totalAmount) : null,
       installments,
     });

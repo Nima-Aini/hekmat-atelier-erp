@@ -96,10 +96,27 @@ describe("official Fardis contracts",()=>{
     expect(await approveContract(actor,c.id)).toMatchObject({status:"signed",officialSerial:null});
     const settings = await getAtelierConfig();
     await saveAtelierConfig(actor, {...settings,contract:{officialStart:"0020",officialEnd:"0020"}});
+    const { applyContractAmendment } = await import("@/services/studio/contractAmendment");
+    const { saveContractInstallments } = await import("@/services/studio/financeCenter");
+    const dates = ["2035-06-10T08:30:00.000Z", "2035-06-25T10:00:00.000Z"];
+    await applyContractAmendment(actor, bad.id, {
+      expectedRevision: ordinary.updatedAt.toISOString(), requestKey: randomUUID(), reason: "بیعانه توافقی ساختگی",
+      items: ordinary.items.map(item => ({ itemId: item.id, quantity: item.quantity, unitPrice: item.unitPrice })),
+      discountAmount: "0.00", expectedDeposit: "3000000.00", paymentPlan: { expectedDeposit: "3000000.00", dueDates: dates },
+    });
+    const previousInstallments = await db.select().from(studioInstallments).where(eq(studioInstallments.contractId, bad.id))
+      .orderBy(studioInstallments.position);
+    await saveContractInstallments(actor, bad.id, previousInstallments.map((row, index) => ({
+      id: row.id, amount: index === 0 ? "5000000.00" : "2000000.00", dueDate: dates[index],
+    })));
     const issued = await issueApprovedOfficialContract(actor,bad.id);
     expect(issued).toEqual({serial:"0020"});
     expect(await issueApprovedOfficialContract(actor,bad.id)).toEqual(issued);
-    expect((await approveContract(actor,bad.id)).invoiceId).toBe(ordinary.invoiceId);
+    const issuedContract = await approveContract(actor,bad.id);
+    expect(issuedContract.invoiceId).toBe(ordinary.invoiceId);
+    expect(issuedContract.officialSnapshot?.firstNumber).toBeUndefined();
+    expect(issuedContract.officialSnapshot?.printWarnings).toContain("شرایط پیش‌چاپ‌شده");
+    expect(await db.select().from(payments).where(eq(payments.invoiceId, ordinary.invoiceId!))).toHaveLength(0);
     const log=await db.select().from(auditLogs).where(and(eq(auditLogs.action,"ATELIER_OFFICIAL_SERIAL_CHANGED"),eq(auditLogs.entityId,aa.id)));
     expect(log).toHaveLength(1);
     const duplicate=await db.execute(sql`SELECT count(*)::int AS n FROM atelier_official_serial_history WHERE contract_id = ${aa.id}::uuid`);
