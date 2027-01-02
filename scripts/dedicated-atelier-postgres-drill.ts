@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -103,6 +104,55 @@ async function verifyRecoveredDocument(client: Client, fixture: Awaited<ReturnTy
   assert(!html.includes(fixture.current.customerName));
 }
 
+async function seedRecoveryConversion(client: Client, workspaceId: string) {
+  const reservationId = randomUUID();
+  const key = "reservation-conversion:" + reservationId;
+  const title = "تبدیل ساختگی " + workspaceId;
+  const { rows: [conversion] } = await client.query<{ visit_id: string; invoice_id: string }>(`
+    WITH customer AS (
+      INSERT INTO customers (code, name, mobile)
+      VALUES ('NATIVE-CONVERSION', $3, '09000000992') RETURNING id, name, mobile
+    ), invoice AS (
+      INSERT INTO invoices (invoice_number, request_key, customer_id)
+      SELECT 'NATIVE-CONVERSION', 'atelier-daily_visit:' || $2, id FROM customer RETURNING id, customer_id
+    ), visit AS (
+      INSERT INTO studio_daily_visits (title, visit_date, customer_name, mobile, customer_id, invoice_id, idempotency_key)
+      SELECT $3, CURRENT_TIMESTAMP, customer.name, customer.mobile, customer.id, invoice.id, $2 FROM customer
+      JOIN invoice ON invoice.customer_id = customer.id RETURNING id, customer_id, invoice_id
+    ), reservation AS (
+      INSERT INTO studio_reservations (id, title, reserved_at, customer_name, mobile, customer_id, status, converted_visit_id, completed_at)
+      SELECT $1, $3, CURRENT_TIMESTAMP, customer.name, customer.mobile, customer.id, 'converted', visit.id, CURRENT_TIMESTAMP
+      FROM customer JOIN visit ON visit.customer_id = customer.id RETURNING id, converted_visit_id
+    ), event AS (
+      INSERT INTO audit_logs (entity_type, entity_id, action, details)
+      SELECT 'studio_reservation', id, 'RESERVATION_CONVERTED_TO_DAILY_VISIT', jsonb_build_object('dailyVisitId', converted_visit_id)
+      FROM reservation RETURNING entity_id
+    )
+    SELECT visit.id AS visit_id, visit.invoice_id FROM visit CROSS JOIN event
+  `, [reservationId, key, title]);
+  return { reservationId, key, title, visitId: conversion.visit_id, invoiceId: conversion.invoice_id };
+}
+
+async function verifyRecoveredConversion(client: Client, fixture: Awaited<ReturnType<typeof seedRecoveryConversion>>) {
+  const { rows } = await client.query(`
+    SELECT r.status, r.title, v.id AS visit_id, v.idempotency_key, i.id AS invoice_id, i.request_key,
+      a.details->>'dailyVisitId' AS audited_visit_id
+    FROM studio_reservations r
+    JOIN studio_daily_visits v ON v.id = r.converted_visit_id AND v.customer_id = r.customer_id
+    JOIN invoices i ON i.id = v.invoice_id AND i.customer_id = v.customer_id
+    JOIN audit_logs a ON a.entity_type = 'studio_reservation' AND a.entity_id = r.id
+      AND a.action = 'RESERVATION_CONVERTED_TO_DAILY_VISIT'
+    WHERE r.id = $1 AND r.completed_at IS NOT NULL
+  `, [fixture.reservationId]);
+  assert.deepEqual(rows, [{
+    status: "converted", title: fixture.title, visit_id: fixture.visitId, idempotency_key: fixture.key,
+    invoice_id: fixture.invoiceId, request_key: "atelier-daily_visit:" + fixture.key, audited_visit_id: fixture.visitId,
+  }]);
+  await assert.rejects(client.query("DELETE FROM studio_daily_visits WHERE id = $1", [fixture.visitId]), {
+    constraint: "studio_reservations_converted_visit_id_fkey",
+  });
+}
+
 async function nativeBackupDrill(manifest: WorkspaceManifest, client: Client) {
   const destination = manifest.database + "_restore";
   const archive = join(manifest.environment.BACKUP_LOCAL_PATH, "recovery.dump");
@@ -112,6 +162,7 @@ async function nativeBackupDrill(manifest: WorkspaceManifest, client: Client) {
   await client.query("CREATE TABLE public.drill_recovery (workspace text PRIMARY KEY)");
   await client.query("INSERT INTO public.drill_recovery VALUES ($1)", [manifest.id]);
   const document = await seedRecoveryDocument(client, manifest.id);
+  const conversion = await seedRecoveryConversion(client, manifest.id);
   // Bind the new destination separately. The backup must never replace its identity.
   await nativeTool("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "--exclude-table=public.platform_workspace_binding", "--file", archive], source);
   assert.equal((await readFile(archive)).subarray(0, 5).toString(), "PGDMP");
@@ -151,6 +202,7 @@ async function nativeBackupDrill(manifest: WorkspaceManifest, client: Client) {
     assert.deepEqual((await restored.query("SELECT id FROM public.app_migrations ORDER BY id")).rows,
       (await client.query("SELECT id FROM public.app_migrations ORDER BY id")).rows);
     await verifyRecoveredDocument(restored, document);
+    await verifyRecoveredConversion(restored, conversion);
   } finally { await restored.end(); }
   return { ...manifest, database: destination };
 }
@@ -172,7 +224,7 @@ async function run() {
     }
     const [restoreAlpha, restoreBeta] = await Promise.all([nativeBackupDrill(alpha.manifest, alpha.client), nativeBackupDrill(beta.manifest, beta.client)]);
     await Promise.all([crossTenantConnection(alpha.manifest, restoreBeta), crossTenantConnection(beta.manifest, restoreAlpha)]);
-    console.log("Two empty migrated workspaces, idempotent provisioning, native database recovery, historical document reconstruction, and cross-workspace database grants verified.");
+    console.log("Two empty migrated workspaces, idempotent provisioning, native database recovery, historical document reconstruction, linked reservation recovery, and cross-workspace database grants verified.");
   } finally { await Promise.all([alpha.client.end(), beta.client.end()]); }
 }
 
