@@ -1,11 +1,19 @@
-import { beforeAll, afterAll, expect, it } from "vitest";
+import { beforeAll, afterAll, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { migrateDatabase } from "@/db/migrate";
-import { employees, studioPersonnel, studioReservations } from "@/db/schema";
+import { employeeAccounts, employeePermissions, employees, permissions, roles, studioDailyVisits, studioPersonnel, studioReservations } from "@/db/schema";
 import { listReservations } from "@/services/studio/finalWorkflow";
 import type { EmployeeContext } from "@/services/access";
+import { signSession } from "@/services/employeeAuth";
+import { GET as getReservations } from "@/app/api/atelier/reservations/route";
+
+const session = vi.hoisted(() => ({ value: "" }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: (name: string) => name === "employee_session" && session.value ? { value: session.value } : undefined }),
+}));
 
 const actorId = randomUUID();
 const otherId = randomUUID();
@@ -106,4 +114,49 @@ it("applies search and ownership filters before pagination", async () => {
   const mine = await listReservations(false, actor, { scope: "mine", limit: 500 });
   expect(mine.every(row => row.ownerEmployeeId === actorId)).toBe(true);
   expect(mine.some(row => row.ownerEmployeeId === otherId)).toBe(false);
+});
+
+
+it("scopes conversion history and exposes the visit link only to accounts allowed to read visits", async () => {
+  const title = "سابقهٔ تبدیل ساختگی محدود";
+  const [reservationView, visitView] = await Promise.all([
+    db.select().from(permissions).where(eq(permissions.code, "studio.reservations.view")).then(rows => rows[0]),
+    db.select().from(permissions).where(eq(permissions.code, "studio.daily_visits.view")).then(rows => rows[0]),
+  ]);
+  const [visibleVisit, hiddenVisit] = await db.insert(studioDailyVisits).values([
+    { title, visitDate: new Date(base), customerName: "آزمایشی الف", mobile: "09000007120" },
+    { title, visitDate: new Date(base + hour), customerName: "آزمایشی ب", mobile: "09000007121" },
+  ]).returning();
+  const [visible, hidden] = await db.insert(studioReservations).values([
+    { title, reservedAt: visibleVisit.visitDate, customerName: visibleVisit.customerName, mobile: visibleVisit.mobile,
+      status: "converted", convertedVisitId: visibleVisit.id, ownerEmployeeId: actorId },
+    { title, reservedAt: hiddenVisit.visitDate, customerName: hiddenVisit.customerName, mobile: hiddenVisit.mobile,
+      status: "converted", convertedVisitId: hiddenVisit.id, ownerEmployeeId: otherId },
+  ]).returning();
+  ids.push(visible.id, hidden.id);
+  const [role] = await db.insert(roles).values({ code: randomUUID(), name: "نقش محدود سابقهٔ رزرو" }).returning();
+  await db.insert(employeeAccounts).values({ employeeId: actorId, roleId: role.id, username: randomUUID(), passwordHash: "fixture-no-password-login" });
+  await db.insert(employeePermissions).values({ employeeId: actorId, permissionId: reservationView.id });
+  session.value = signSession(actorId);
+  try {
+    const request = (status: string) => new NextRequest("http://localhost/api/atelier/reservations?" + new URLSearchParams({ status, search: title, pageSize: "1" }));
+    const current = await getReservations(request(""));
+    expect(await current.json()).toMatchObject({ total: 0, reservations: [] });
+    const history = await getReservations(request("converted"));
+    expect(history.status).toBe(200);
+    expect(history.headers.get("cache-control")).toBe("private, no-store");
+    const result = await history.json();
+    expect(result).toMatchObject({ total: 1, hasMore: false, reservations: [{ id: visible.id, status: "converted" }] });
+    expect(result.reservations[0]).not.toHaveProperty("convertedVisitId");
+    await db.insert(employeePermissions).values({ employeeId: actorId, permissionId: visitView.id });
+    expect(await (await getReservations(request("converted"))).json())
+      .toMatchObject({ total: 1, reservations: [{ id: visible.id, convertedVisitId: visibleVisit.id }] });
+  } finally {
+    session.value = "";
+    await db.delete(employeePermissions).where(eq(employeePermissions.employeeId, actorId));
+    await db.delete(employeeAccounts).where(eq(employeeAccounts.employeeId, actorId));
+    await db.delete(roles).where(eq(roles.id, role.id));
+    await db.delete(studioReservations).where(inArray(studioReservations.id, [visible.id, hidden.id]));
+    await db.delete(studioDailyVisits).where(inArray(studioDailyVisits.id, [visibleVisit.id, hiddenVisit.id]));
+  }
 });

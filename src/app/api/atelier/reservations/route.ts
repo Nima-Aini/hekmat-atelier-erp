@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ApiError, apiError } from "@/lib/apiError";
 import { db } from "@/db";
 import { studioPersonnel } from "@/db/schema";
-import { requireAnyPermission, requirePermission } from "@/services/access";
+import { canAccessPermission, requireAnyPermission, requirePermission } from "@/services/access";
 import {
   listReservations,
   saveReservation,
@@ -33,16 +33,21 @@ export async function GET(req: NextRequest) {
       limit: pageSize,
       offset: (page - 1) * pageSize,
     });
+    const canReadLinkedVisit = params.get("status") === "converted" && (
+      await canAccessPermission(actor, "studio.daily_visits.view") ||
+      await canAccessPermission(actor, "studio.daily_visits.manage") ||
+      await canAccessPermission(actor, "studio.view")
+    );
     return NextResponse.json({
       success: true,
-      reservations: rows,
+      reservations: canReadLinkedVisit ? rows : rows.map(({ convertedVisitId: _visitId, ...row }) => row),
       page,
       pageSize,
       hasMore: rows.hasMore,
       total: rows.total,
       canManagePermissions: actor.permissions.has("*"),
       personnelOptions: await db.select({ id: studioPersonnel.id, fullName: studioPersonnel.fullName, employeeId: studioPersonnel.employeeId, status: studioPersonnel.status }).from(studioPersonnel),
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return apiError(error, "دریافت رزروها");
   }
