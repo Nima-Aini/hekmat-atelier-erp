@@ -20,6 +20,7 @@ import {
 } from "@/lib/dateUtils";
 import { AtelierModal } from "./AtelierModal";
 import { OfficialContractHistory } from "./OfficialContractHistory";
+import { ContractAmendmentHistory } from "./ContractAmendmentHistory";
 import { ContractAmendmentDialog } from "./ContractAmendmentDialog";
 import { ContractCancellationDialog } from "./ContractCancellationDialog";
 import { EmptyState, ErrorState, LoadingState } from "./StatusView";
@@ -86,6 +87,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
   const [serialContract, setSerialContract] = useState<{id:string; officialSerial:string} | null>(null);
   const [historyContract, setHistoryContract] = useState<string | null>(null);
   const [printing, setPrinting] = useState<any | null>(null);
+  const [amendmentHistory, setAmendmentHistory] = useState<string | null>(null);
   const [amending, setAmending] = useState<Parameters<typeof ContractAmendmentDialog>[0]["contract"] | null>(null);
   const [cancelling, setCancelling] = useState<any | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
@@ -286,6 +288,9 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
                   {permissions.includes("*") && isIssuedContractStatus(contract.status) && contract.invoiceId && (
                     <button type="button" className="atelier-button-secondary" onClick={() => setAmending(contract)}>ویرایش قرارداد تأییدشده</button>
                   )}
+                  {isIssuedContractStatus(contract.status) && contract.totalAmount != null && (
+                    <button type="button" className="atelier-button-secondary" onClick={() => setAmendmentHistory(contract.id)}>سوابق اصلاح قرارداد</button>
+                  )}
                   {canEdit && <button
                     onClick={() => void openContract(contract.id)}
                     className="atelier-button-secondary flex-1"
@@ -334,6 +339,7 @@ export function ContractsView({ onNavigateFinance }: { onNavigateFinance?: (cont
           </div>
         )}
         {hasMore && !loading && <button type="button" className="atelier-button-secondary mx-auto block" onClick={() => void load(loadedPage + 1)}>بارگذاری قراردادهای بیشتر</button>}
+        {amendmentHistory && <ContractAmendmentHistory key={amendmentHistory} contractId={amendmentHistory} onClose={() => setAmendmentHistory(null)} />}
         {amending && <ContractAmendmentDialog contract={amending} onClose={() => setAmending(null)} onSaved={() => { setAmending(null); void load(); }} />}
         {cancelling && <ContractCancellationDialog contract={cancelling} onClose={() => setCancelling(null)} onSaved={() => { setCancelling(null); void load(); }} />}
         {editing && (

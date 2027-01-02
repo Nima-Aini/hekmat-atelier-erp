@@ -1168,6 +1168,13 @@ try {
   status: "signed", invoice_id: lifecycleApprovalBody.contract.invoiceId,
   total_amount: "12000.00", grand_total: "12000.00", paid_amount: "0.00",
  });
+ await amendCard.getByRole("button", { name: "سوابق اصلاح قرارداد", exact: true }).click();
+ const amendmentHistory = page.getByRole("dialog", { name: "سوابق اصلاح قرارداد", exact: true });
+ await amendmentHistory.getByText("آزمون ساختگی اصلاح قرارداد", { exact: true }).waitFor();
+ await amendmentHistory.getByText("اقلام فاکتور قبل و بعد", { exact: true }).click();
+ assert.equal(await amendmentHistory.getByText("خدمت ساختگی گردش سند", { exact: false }).count(), 2);
+ await amendmentHistory.getByRole("button", { name: "بستن", exact: true }).click();
+
 
  const historicalId = randomUUID();
  try {

@@ -194,7 +194,7 @@ describe("Final Iranian atelier workflow", () => {
   });
 
   it("applies an approved amendment atomically and idempotently without creating a receipt", async () => {
-    const { applyContractAmendment, previewAmendmentAmounts } = await import("../src/services/studio/contractAmendment");
+    const { applyContractAmendment, listContractAmendments, previewAmendmentAmounts } = await import("../src/services/studio/contractAmendment");
     const draft = await createPendingContract(actor, {
       idempotencyKey: randomUUID(), projectTypeId: typeId, customerName: "اصلاحیه ساختگی",
       mobile: `0917${Date.now().toString().slice(-7)}`, programDate: tomorrow(),
@@ -257,6 +257,14 @@ describe("Final Iranian atelier workflow", () => {
     expect((await db.select().from(payments).where(eq(payments.invoiceId, approved.invoiceId!))).length).toBe(0);
     const events = await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, draft.id), eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED")));
     expect(events).toHaveLength(1);
+    const history = await listContractAmendments(actor, draft.id);
+    expect(history).toMatchObject({ hasMore: false, amendments: [{
+      reason: input.reason, previous: "1000000.00", next: "1000000.00", received: "0.00",
+      invoiceId: approved.invoiceId,
+      previousInvoiceItems: [{ title: "خدمت اولیه", total: "1000000.00" }],
+      updatedInvoiceItems: [{ title: "خدمت اصلاح‌شده", total: "1200000.00" }],
+    }] });
+    expect(history.amendments[0]).not.toHaveProperty("requestKey");
     expect(events[0].details).toMatchObject({
       previousInvoiceItems: [{ productNameSnapshot: "خدمت اولیه", lineTotal: "1000000.00" }],
       updatedInvoiceItems: [{ productNameSnapshot: "خدمت اصلاح‌شده", lineTotal: "1200000.00" }],
@@ -795,6 +803,7 @@ describe("Final Iranian atelier workflow", () => {
   });
 
   it("requires finance permission on the same project for both official history and archive", async () => {
+    const { listContractAmendments } = await import("../src/services/studio/contractAmendment");
     const [target] = await db.select({ projectId: studioProjects.projectId }).from(studioContracts)
       .innerJoin(studioProjects, eq(studioContracts.studioProjectId, studioProjects.id)).where(eq(studioContracts.id, contract.id));
     if (!target?.projectId) throw new Error("Synthetic project fixture missing");
@@ -804,14 +813,17 @@ describe("Final Iranian atelier workflow", () => {
     try {
       await db.insert(employeeProjectAssignments).values({ employeeId, projectId: target.projectId });
       await expect(listOfficialContractRevisions(limited, contract.id)).rejects.toMatchObject({ status: 403 });
+      await expect(listContractAmendments(limited, contract.id)).rejects.toMatchObject({ status: 403 });
       await expect(listOfficialContractArchive(limited, contract.id)).rejects.toMatchObject({ status: 403 });
       await expect(getOfficialContractForPrint(limited, contract.id)).rejects.toMatchObject({ status: 403 });
 
       limited.permissions.add("studio.finance.view");
+      await expect(listContractAmendments(limited, contract.id)).resolves.toMatchObject({ amendments: [], hasMore: false });
       await expect(listOfficialContractArchive(limited, contract.id)).resolves.toMatchObject({ contractId: contract.id });
       await db.update(employeeProjectAssignments).set({ permissionSet: { "studio.finance.view": false } })
         .where(eq(employeeProjectAssignments.employeeId, employeeId));
       await expect(listOfficialContractRevisions(limited, contract.id)).rejects.toMatchObject({ status: 403 });
+      await expect(listContractAmendments(limited, contract.id)).rejects.toMatchObject({ status: 403 });
     } finally {
       await db.delete(employees).where(eq(employees.id, employeeId));
     }

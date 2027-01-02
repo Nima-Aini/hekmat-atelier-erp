@@ -1,7 +1,20 @@
 import { NextResponse } from "next/server";
-import { apiError } from "@/lib/apiError";
+import { apiError, pageNumber } from "@/lib/apiError";
 import { requireStudioResourceAccess } from "@/services/studio/access";
-import { applyContractAmendment, previewAmendmentAmounts } from "@/services/studio/contractAmendment";
+import { applyContractAmendment, listContractAmendments, previewAmendmentAmounts } from "@/services/studio/contractAmendment";
+
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await params;
+    const { actor } = await requireStudioResourceAccess("contract", id, "studio.contract.view");
+    const page = pageNumber(new URL(request.url).searchParams.get("page"), 1);
+    return NextResponse.json({ success: true, ...await listContractAmendments(actor, id, page) }, {
+      headers: { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
+    });
+  } catch (error) {
+    return apiError(error, "سوابق اصلاح قرارداد");
+  }
+}
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {

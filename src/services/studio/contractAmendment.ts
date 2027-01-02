@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, equipmentReservations, invoiceItems, invoices, payments, rentalEquipment, studioContractItems, studioContracts, studioInstallmentAllocations, studioInstallments, studioPlanningPersonnel, studioProjects } from "@/db/schema";
 import { ApiError, assertUuid } from "@/lib/apiError";
 import { fixedMoney, moneyUnits, parseContractPlan, splitInstallments } from "@/lib/contractPaymentPlan";
-import type { EmployeeContext } from "@/services/access";
+import { canAccessPermission, type EmployeeContext } from "@/services/access";
+import { recordOf } from "@/lib/officialContract";
 import { logAuditEvent } from "@/services/audit";
 
 export type AmendmentPrice = {
@@ -218,6 +219,43 @@ function assertAmendableInvoiceItems(
   }
 }
 
+export async function listContractAmendments(actor: EmployeeContext, contractId: string, page = 1) {
+  assertUuid(contractId);
+  const pageSize = 25;
+  return db.transaction(async tx => {
+    const [contract] = await tx.select({ projectId: studioProjects.projectId }).from(studioContracts)
+      .innerJoin(studioProjects, eq(studioProjects.id, studioContracts.studioProjectId))
+      .where(eq(studioContracts.id, contractId)).limit(1);
+    if (!contract) throw new ApiError(404, "قرارداد یافت نشد.");
+    if (!await canAccessPermission(actor, "studio.contract.view", contract.projectId, tx) ||
+        !await canAccessPermission(actor, "studio.finance.view", contract.projectId, tx)) {
+      throw new ApiError(403, "مشاهدهٔ سوابق اصلاحیه به مجوز مشاهدهٔ قرارداد و اطلاعات مالی همان پروژه نیاز دارد.");
+    }
+    const rows = await tx.select({ id: auditLogs.id, actor: auditLogs.userName, createdAt: auditLogs.createdAt, details: auditLogs.details })
+      .from(auditLogs).where(and(eq(auditLogs.entityType, "studio_contract"), eq(auditLogs.entityId, contractId),
+        eq(auditLogs.action, "ATELIER_CONTRACT_AMENDED"))).orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(pageSize + 1).offset((page - 1) * pageSize);
+    return {
+      hasMore: rows.length > pageSize,
+      amendments: rows.slice(0, pageSize).map(({ details, ...row }) => {
+        const data = recordOf(details);
+        const string = (key: string) => typeof data[key] === "string" ? data[key] as string : null;
+        const lines = (key: string) => Array.isArray(data[key]) ? data[key].map(recordOf).map(item => ({
+          title: typeof item.productNameSnapshot === "string" ? item.productNameSnapshot : "",
+          quantity: typeof item.quantity === "string" ? item.quantity : null,
+          unitPrice: typeof item.unitPrice === "string" ? item.unitPrice : null,
+          total: typeof item.lineTotal === "string" ? item.lineTotal : null,
+        })) : [];
+        return { ...row, reason: string("reason"), previous: string("previous"), next: string("next"),
+          received: string("received"), outstanding: string("outstanding"), credit: string("credit"),
+          invoiceId: string("invoiceId"), officialSerial: string("officialSerial"), officialRevisionId: string("officialRevisionId"),
+          previousInvoiceItems: lines("previousInvoiceItems"), updatedInvoiceItems: lines("updatedInvoiceItems"),
+        };
+      }),
+    };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
 export async function applyContractAmendment(
   actor: EmployeeContext,
   contractId: string,
@@ -322,7 +360,13 @@ export async function applyContractAmendment(
       paidAmount: preview.received, balanceDue: preview.outstanding, paymentStatus: amendmentStatus(preview.received, preview.total),
       updatedAt: new Date(),
     }).where(eq(invoices.id, row.invoice.id));
+    const [officialRevision] = row.contract.officialSerial ? await tx.select({ id: auditLogs.id }).from(auditLogs)
+      .where(and(eq(auditLogs.entityType, "studio_contract"), eq(auditLogs.entityId, contractId),
+        eq(auditLogs.action, "ATELIER_OFFICIAL_PRESENTATION_CORRECTED"),
+        sql`${auditLogs.details}->>'serial' = ${row.contract.officialSerial}`))
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(1) : [];
     const details = {
+      officialSerial: row.contract.officialSerial, officialRevisionId: officialRevision?.id ?? null,
       requestKey: input.requestKey, reason: input.reason.trim(), previous: row.contract.totalAmount, next: preview.total,
       received: preview.received, outstanding: preview.outstanding, credit: preview.credit, invoiceId: row.invoice.id,
       installmentCount: schedule.length,
