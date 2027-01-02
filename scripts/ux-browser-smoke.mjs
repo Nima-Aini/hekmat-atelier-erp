@@ -1125,7 +1125,19 @@ try {
  await verifyOverviewTheme(page, "dark");
  await verifySectionRendering(page, "dark");
 
- const lifecycleId = id;
+ const lifecycleDraft = await page.request.post(`${base}/api/atelier/contracts`, { data: {
+  idempotencyKey: randomUUID(), projectTypeId: settings.projectTypes[0].id,
+  customerName: "مشتری ساختگی گردش سند", mobile: "09120000668",
+  programDate: "2035-06-22T09:00:00Z", items: [{ title: "خدمت ساختگی گردش سند", unitPrice: 10000 }],
+ } });
+ const lifecycleDraftBody = await lifecycleDraft.json();
+ assert.ok(lifecycleDraft.ok(), JSON.stringify(lifecycleDraftBody));
+ const lifecycleId = lifecycleDraftBody.contract.id;
+ const lifecycleApproval = await page.request.post(`${base}/api/atelier/contracts/${lifecycleId}/approve`);
+ const lifecycleApprovalBody = await lifecycleApproval.json();
+ assert.ok(lifecycleApproval.ok(), JSON.stringify(lifecycleApprovalBody));
+ assert.equal(lifecycleApprovalBody.contract.status, "signed");
+ assert.ok(lifecycleApprovalBody.contract.invoiceId);
  const { rows: [priorOfficial] } = await auditPool.query(
   "SELECT contract_number,status,official_serial,official_snapshot FROM studio_contracts WHERE id=$1", [lifecycleId],
  );
@@ -1140,9 +1152,10 @@ try {
    nextSnapshot:{templateVersion:"fardis-v1",customerName:"نسخهٔ تاریخی ساختگی"},
   })]);
   for (const [status, caption] of [["in_progress", "در حال اجرا"], ["completed", "تکمیل‌شده"]]) {
-   await auditPool.query("UPDATE studio_contracts SET status=$2,official_serial=$3,official_snapshot=$4::jsonb WHERE id=$1", [
+   const stateUpdate = await auditPool.query("UPDATE studio_contracts SET status=$2,official_serial=$3,official_snapshot=$4::jsonb WHERE id=$1", [
     lifecycleId,status,"9531",JSON.stringify({ templateVersion:"fardis-v1",customerName:"مشتری ساختگی گردش سند" }),
    ]);
+   assert.equal(stateUpdate.rowCount, 1);
    await page.goto(`${base}/contracts?status=%22approved%22`);
    const card = page.locator("article").filter({ hasText: priorOfficial.contract_number });
    await card.getByText(caption, { exact: true }).waitFor();
